@@ -32,24 +32,6 @@ shell user. Tests:
   row of exactly the steering text, then the last final answer ending with BANANA, with no other user turn). The
   harness never approves anything: an approval block on screen fails the scenario without being touched.
 
-`--app-test <Class>` runs one of the app's own instrumented tests (`app/src/androidTest`, runner
-`xyz.rycerz.apofis.test/androidx.test.runner.AndroidJUnitRunner`) instead of the `:e2e` module, with no server and no
-credential:
-
-- At mode entry the script runs itself again from an empty environment plus a fixed list (`APP_ENV`: paths, home,
-  locale, terminal, temp and runtime dirs, the ssh agent socket for logging in, and the harness's own settings), so no
-  child inherits a credential under any name. The real key is never read; a disposable value feeds the export scan.
-- Every ssh, including rsync's, turns off agent, X11 and (in this mode) all port forwarding on its command line,
-  whatever the ssh configuration says. No tunnel.
-- It builds the two APKs on the build host and uploads an explicit list (`app_upload_list`): the two APKs and the remote
-  stage's own tracked files (its script, `flake.nix`, `flake.lock`, the version catalog) into a cleared
-  `~/tmp/apofis-e2e/app-src`, from which the emulator shell starts as a path flake. Never a directory walk.
-- The test writes its files to the app's external files directory (`files/blur`), pulled with the device files; only
-  the fixed names in `APP_FILES` are staged, scanned and copied back like every other export.
-
-`ChatLookupE2eTest` (in `:e2e`, run with `--test`) checks the chat screen's tags and labels and types without
-sending: no model run.
-
 Set `APOFIS_E2E_HOST` to an SSH destination for an x86_64 emulator machine with Nix and KVM.
 
 ## What a run does
@@ -140,7 +122,6 @@ tools/emulator/run-e2e.sh --smoke                      # SmokeE2eTest and Harnes
 tools/emulator/run-e2e.sh --scenario stopDuringRun     # one survival scenario, one model run
 tools/emulator/run-e2e.sh --test 'SmokeE2eTest#connectViaLoopback'
 tools/emulator/run-e2e.sh --full                       # every e2e test: about 7 model runs, 15 minutes
-tools/emulator/run-e2e.sh --app-test BlurCostTest      # an instrumented test of the app itself; no tunnel, no key
 tools/emulator/run-e2e-selftest.sh                     # the script's own safeguards, locally: no host, no key
 ```
 
