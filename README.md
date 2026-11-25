@@ -4,6 +4,19 @@ Apofis is a native Android client (Kotlin, Jetpack Compose) for the Hermes Agent
 
 Apofis is an unofficial project. It is not affiliated with, endorsed by or connected to Hermes Agent or Kelivo.
 
+## What works
+
+- Chat with your Hermes agent, with replies streamed as they arrive.
+- Steer a running reply with a new message, and queue messages while a reply runs.
+- Send photos with a message.
+- Share text and images into the app from other apps, with a confirmation before anything is sent.
+- Slash commands from the composer.
+- A model choice per chat.
+- Temporary chats.
+- Notifications through ntfy.
+
+Images that Hermes itself produces show as a link tile or a file path, not inline.
+
 ## Requirements
 
 - An Android phone running Android 12 (API 31) or newer.
