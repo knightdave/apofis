@@ -263,134 +263,454 @@ check "  origin keeps the same tag" "$(origin_tag)" "$pushed"
 
 ### check-server-pin.sh
 pin_n=0
+pin_cases=0
+pin_writable_cases=0
+pin_error_cases=0
+pin_lines() {
+    pin_target=$1
+    shift
+    printf '%s\n' "$@" > "$pin_target"
+}
 pin_fresh() {
     pin_n=$((pin_n + 1)); p="$tmp/pin$pin_n"
     git init -q "$p"
     mkdir -p "$p/app/src/main/res/values" "$p/server/apofis-media" \
         "$p/app/src/main/kotlin/xyz/rycerz/apofis/media"
-    printf '    <string name="settings_source_url" translatable="false">https://github.com/knightdave/apofis</string>\n' \
-        > "$p/app/src/main/res/values/strings.xml"
-    printf 'name: apofis-media\nkind: standalone\n' > "$p/server/apofis-media/plugin.yaml"
-    printf 'def register(ctx):\n    pass\n' > "$p/server/apofis-media/__init__.py"
-    printf 'PROTOCOL = 1\n' > "$p/server/apofis-media/media_core.py"
-    printf 'const val APP_PROTOCOL = 1\n' > "$p/app/src/main/kotlin/xyz/rycerz/apofis/media/AddonStatus.kt"
+    pin_xml="$p/app/src/main/res/values/strings.xml"
+    pin_manifest="$p/server/apofis-media/plugin.yaml"
+    pin_init="$p/server/apofis-media/__init__.py"
+    pin_core="$p/server/apofis-media/media_core.py"
+    pin_kotlin="$p/app/src/main/kotlin/xyz/rycerz/apofis/media/AddonStatus.kt"
+    pin_lines "$pin_xml" '<resources>' \
+        '    <string name="settings_source_url" translatable="false">https://github.com/knightdave/apofis</string>' \
+        '</resources>'
+    pin_lines "$pin_manifest" 'name: apofis-media' 'version: 1.0.0' 'kind: standalone'
+    pin_lines "$pin_init" 'def register(ctx):' '    pass'
+    pin_lines "$pin_core" 'PROTOCOL = 1'
+    pin_lines "$pin_kotlin" 'package xyz.rycerz.apofis.media' '' \
+        'import xyz.rycerz.apofis.images.ImageFormat' '' \
+        '/** The protocol this app speaks. */' 'const val APP_PROTOCOL = 1' '' \
+        '/** The status of the add-on. */' 'enum class AddonStatus { READY, ERROR }' \
+        'data class AddonLimits(val format: ImageFormat)'
     git -C "$p" add -A; git -C "$p" commit -q -m 'valid pin inputs'
     pin_other=$(git -C "$p" rev-parse HEAD)
     git -C "$p" commit -q --allow-empty -m 'same inputs at HEAD'
     pin_sha=$(git -C "$p" rev-parse HEAD)
     pin_repo=knightdave/apofis
     pin_env="$tmp/pin$pin_n.env"; : > "$pin_env"
+    pin_unfinished=0
+    pin_env_absent=0
+    pin_path=$PATH
 }
 pin_commit() {
     git -C "$p" add -A; git -C "$p" commit -q -m "$1"
     pin_sha=$(git -C "$p" rev-parse HEAD)
 }
 pin_run() {
-    (cd "$p" && APOFIS_COMMIT=inherited GITHUB_REPOSITORY="$pin_repo" GITHUB_SHA="$pin_sha" \
-        GITHUB_ENV="$pin_env" sh "$here/check-server-pin.sh")
+    (cd "$p" && PATH="$pin_path" APOFIS_COMMIT=inherited GITHUB_REPOSITORY="$pin_repo" \
+        GITHUB_SHA="$pin_sha" GITHUB_ENV="$pin_env" "$here/check-server-pin.sh")
 }
 pin_unset() {
-    (cd "$p" && env -u GITHUB_ENV APOFIS_COMMIT=inherited GITHUB_REPOSITORY="$pin_repo" \
-        GITHUB_SHA="$pin_sha" sh "$here/check-server-pin.sh")
+    (cd "$p" && env -u GITHUB_ENV PATH="$pin_path" APOFIS_COMMIT=inherited \
+        GITHUB_REPOSITORY="$pin_repo" GITHUB_SHA="$pin_sha" "$here/check-server-pin.sh")
 }
-pin_added() { tail -n "+$((pin_before + 1))" "$pin_env"; }
-pin_warnings() { grep -c '^::warning::' "$tmp/out" || :; }
-pin_warning_text() { grep '^::warning::' "$tmp/out" || :; }
-pin_notices() { grep -c '^::notice::' "$tmp/out" || :; }
-pin_notice_text() { grep '^::notice::' "$tmp/out" || :; }
-pin_errors() { grep -c '^::error::' "$tmp/out" || :; }
-pin_error_text() { grep '^::error::' "$tmp/out" || :; }
+pin_snapshot() {
+    if [ "$pin_env_absent" = 1 ]; then
+        : > "$tmp/pin-before"
+    else
+        command cp "$pin_env" "$tmp/pin-before"
+    fi
+}
+pin_expected() {
+    command cp "$tmp/pin-before" "$tmp/pin-expected"
+    if [ "$pin_unfinished" = 1 ]; then printf '\n' >> "$tmp/pin-expected"; fi
+    printf 'APOFIS_COMMIT=%s\n' "$1" >> "$tmp/pin-expected"
+    if cmp -s "$tmp/pin-expected" "$pin_env"; then echo 0; else echo 1; fi
+}
+pin_output() {
+    printf '%s\n' "$1" > "$tmp/pin-expected-out"
+    if cmp -s "$tmp/pin-expected-out" "$tmp/out"; then echo 0; else echo 1; fi
+}
 pin_good() {
-    pin_before=0
+    pin_cases=$((pin_cases + 1)); pin_writable_cases=$((pin_writable_cases + 1))
+    pin_snapshot
     check "$1" "$(st pin_run)" 0
-    check "  $1: env line" "$(pin_added)" "APOFIS_COMMIT=$pin_sha"
-    check "  $1: one notice" "$(pin_notices)" 1
-    check "  $1: fixed notice" "$(pin_notice_text)" "::notice::APOFIS_COMMIT pinned to $pin_sha"
+    check "  $1: whole env file" "$(pin_expected "$pin_sha")" 0
+    check "  $1: complete output" "$(pin_output "::notice::APOFIS_COMMIT pinned to $pin_sha")" 0
 }
 pin_bad() {
-    pin_before=$(wc -l < "$pin_env")
+    pin_cases=$((pin_cases + 1)); pin_writable_cases=$((pin_writable_cases + 1))
+    pin_snapshot
     check "$1" "$(st pin_run)" 0
-    check "  $1: one empty line" "$(pin_added)" "APOFIS_COMMIT="
-    check "  $1: one warning" "$(pin_warnings)" 1
-    check "  $1: fixed warning" "$(pin_warning_text)" "::warning::APOFIS_COMMIT cleared: $2"
+    check "  $1: whole env file" "$(pin_expected "")" 0
+    check "  $1: complete output" \
+        "$(pin_output "::warning::APOFIS_COMMIT cleared: $2")" 0
 }
+pin_error() {
+    pin_cases=$((pin_cases + 1)); pin_error_cases=$((pin_error_cases + 1))
+    check "$1" "$(st "$2")" 1
+    check "  $1: complete output" \
+        "$(pin_output "::error::APOFIS_COMMIT could not be written")" 0
+}
+pin_bom() { sed -i '1s/^/\xef\xbb\xbf/' "$1"; }
+pin_recording_git() {
+    pin_stub="$tmp/pin-git-$pin_n"; mkdir "$pin_stub"
+    pin_real_git=$(command -v git)
+    pin_git_log="$tmp/pin-git-log-$pin_n"
+    cat > "$pin_stub/git" <<END
+#!/bin/sh
+printf '%s\n' "\$*" >> "$pin_git_log"
+exec "$pin_real_git" "\$@"
+END
+    chmod +x "$pin_stub/git"
+    pin_path="$pin_stub:$PATH"
+}
+pin_git_called() { if [ -e "$pin_git_log" ]; then echo 1; else echo 0; fi; }
 
 pin_fresh
-pin_good "pin: the canonical repository and HEAD write that SHA"
+pin_good "pin: canonical repository and HEAD with real-shape fixtures"
 
 pin_fresh; pin_repo=example/apofis
-printf 'APOFIS_COMMIT=%s\n' "$pin_other" > "$pin_env"
-pin_bad "pin: a wrong repository with an inherited APOFIS_COMMIT writes the empty line" "repository check failed"
-
-pin_fresh
-printf '    <string name="settings_source_url" translatable="false">https://github.com/example/apofis</string>\n' \
-    > "$p/app/src/main/res/values/strings.xml"
-pin_commit 'different source URL'
-pin_bad "pin: a settings_source_url that differs from the repository writes the empty line" "settings_source_url check failed"
+printf 'APOFIS_COMMIT=%s\nOTHER=one' "$pin_other" > "$pin_env"
+pin_unfinished=1
+pin_bad "pin: wrong repository, inherited old pin and unfinished OTHER record" "repository check failed"
 
 pin_fresh; pin_sha=$pin_other
-pin_bad "pin: a GITHUB_SHA that is not HEAD writes the empty line" "HEAD check failed"
+pin_bad "pin: other valid commit with identical tree is not HEAD" "HEAD check failed"
 
-pin_fresh; pin_sha=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-pin_bad "pin: a 40 uppercase hex GITHUB_SHA writes the empty line" "SHA syntax check failed"
+pin_fresh; pin_recording_git; pin_sha=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+pin_bad "pin: uppercase SHA" "SHA syntax check failed"
+check "  pin: uppercase SHA never reaches Git" "$(pin_git_called)" 0
+pin_fresh; pin_recording_git; pin_sha=HEAD
+pin_bad "pin: symbolic HEAD as candidate SHA" "SHA syntax check failed"
+check "  pin: symbolic HEAD never reaches Git" "$(pin_git_called)" 0
+pin_fresh; pin_recording_git
+pin_sha="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+"
+pin_bad "pin: forty characters containing a newline" "SHA syntax check failed"
+check "  pin: newline SHA never reaches Git" "$(pin_git_called)" 0
+pin_fresh; pin_recording_git; pin_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaag
+pin_bad "pin: forty characters containing a nonhex character" "SHA syntax check failed"
+check "  pin: nonhex SHA never reaches Git" "$(pin_git_called)" 0
 
-pin_fresh; pin_sha=HEAD
-pin_bad "pin: GITHUB_SHA=HEAD writes the empty line" "SHA syntax check failed"
-
-pin_fresh; printf 'PROTOCOL = 1\nPROTOCOL = 1\n' > "$p/server/apofis-media/media_core.py"
-pin_commit 'two protocol declarations'
-pin_bad "pin: two PROTOCOL lines write the empty line" "protocol check failed"
-
-pin_fresh; printf 'PROTOCOL = 1 # x\n' > "$p/server/apofis-media/media_core.py"
-pin_commit 'commented protocol declaration'
-pin_bad "pin: a trailing comment on PROTOCOL writes the empty line" "protocol check failed"
-
-pin_fresh; printf '    PROTOCOL = 1\n' > "$p/server/apofis-media/media_core.py"
-pin_commit 'indented protocol declaration'
-pin_bad "pin: an indented PROTOCOL line writes the empty line" "protocol check failed"
-
-pin_fresh; printf 'const val APP_PROTOCOL = 1\nconst val APP_PROTOCOL = 1\n' \
-    > "$p/app/src/main/kotlin/xyz/rycerz/apofis/media/AddonStatus.kt"
-pin_commit 'two app protocol declarations'
-pin_bad "pin: two APP_PROTOCOL lines write the empty line" "protocol check failed"
-
-pin_fresh; printf 'const val APP_PROTOCOL = 1 // x\n' \
-    > "$p/app/src/main/kotlin/xyz/rycerz/apofis/media/AddonStatus.kt"
-pin_commit 'commented app protocol declaration'
-pin_bad "pin: a malformed APP_PROTOCOL line writes the empty line" "protocol check failed"
-
-pin_fresh; printf 'PROTOCOL = 2\n' > "$p/server/apofis-media/media_core.py"
-pin_commit 'different protocol versions'
-pin_bad "pin: PROTOCOL unequal to APP_PROTOCOL writes the empty line" "protocol check failed"
-
-pin_fresh; printf 'kind: standalone\n' > "$p/server/apofis-media/plugin.yaml"
-pin_commit 'manifest without name'
-pin_bad "pin: a missing name: apofis-media writes the empty line" "plugin manifest check failed"
-
-pin_fresh; printf 'name: apofis-media\n' > "$p/server/apofis-media/plugin.yaml"
-pin_commit 'manifest without kind'
-pin_bad "pin: a missing kind: standalone writes the empty line" "plugin manifest check failed"
-
-pin_fresh; printf 'def other(ctx):\n    pass\n' > "$p/server/apofis-media/__init__.py"
-pin_commit 'no register entry point'
-pin_bad "pin: no def register(ctx line writes the empty line" "register check failed"
+pin_fresh; pin_lines "$pin_core" 'PROTOCOL = 2'
+pin_good "pin: working copy dirtied only: core"
+pin_fresh; pin_lines "$pin_xml" '<resources></resources>'
+pin_good "pin: working copy dirtied only: XML"
+pin_fresh; pin_lines "$pin_manifest" 'name: wrong'
+pin_good "pin: working copy dirtied only: manifest"
+pin_fresh; pin_lines "$pin_init" 'def other(ctx):' '    pass'
+pin_good "pin: working copy dirtied only: init"
+pin_fresh; pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 2'
+pin_good "pin: working copy dirtied only: Kotlin"
 
 pin_fresh; git -C "$p" rm -q --cached server/apofis-media/__init__.py
 git -C "$p" commit -q -m 'entry point absent at the commit'
 pin_sha=$(git -C "$p" rev-parse HEAD)
-pin_bad "pin: a file missing at the commit writes the empty line" "register check failed"
+pin_bad "pin: missing committed init with valid working copy" "register check failed"
+pin_fresh; command rm "$pin_init"; ln -s media_core.py "$pin_init"; pin_commit 'init is a symlink'
+pin_bad "pin: init path is a symlink" "register check failed"
 
-pin_fresh; printf 'PROTOCOL = 2\n' > "$p/server/apofis-media/media_core.py"
-pin_good "pin: a PROTOCOL changed only in the working tree is not read"
+pin_fresh; pin_lines "$pin_core" 'PROTOCOL = 2'; pin_commit 'unequal original head'
+git -C "$p" replace "$pin_sha" "$pin_other"
+pin_bad "pin: replacement ref cannot substitute an older matching tree" "protocol check failed"
 
-pin_fresh; pin_env="$tmp/pin-missing-$pin_n/env"
-check "pin: an unwritable GITHUB_ENV fails" "$(st pin_run)" 1
-check "  pin: an unwritable GITHUB_ENV: one error" "$(pin_errors)" 1
-check "  pin: an unwritable GITHUB_ENV: fixed error" "$(pin_error_text)" "::error::APOFIS_COMMIT could not be written"
+pin_fresh; pin_stub="$tmp/pin-show-$pin_n"; mkdir "$pin_stub"
+pin_real_git=$(command -v git)
+cat > "$pin_stub/git" <<END
+#!/bin/sh
+if [ "\$1" = show ]; then
+    "$pin_real_git" "\$@"
+    exit 1
+fi
+exec "$pin_real_git" "\$@"
+END
+chmod +x "$pin_stub/git"; pin_path="$pin_stub:$PATH"
+pin_bad "pin: Git producer emits valid XML bytes then exits nonzero" "settings_source_url check failed"
+
+pin_fresh; pin_stub="$tmp/pin-python-$pin_n"; mkdir "$pin_stub"
+printf '#!/bin/sh\nexit 127\n' > "$pin_stub/python3"; chmod +x "$pin_stub/python3"
+pin_path="$pin_stub:$PATH"
+pin_bad "pin: isolated checker unavailable on otherwise valid inputs" "settings_source_url check failed"
+
+pin_xml_reject() {
+    pin_fresh
+    case $1 in
+    wrong)
+        pin_lines "$pin_xml" '<resources>' \
+            '    <string name="settings_source_url" translatable="false">https://github.com/example/apofis</string>' \
+            '</resources>' ;;
+    comment)
+        pin_lines "$pin_xml" '<resources>' '<!--' \
+            '<string name="settings_source_url" translatable="false">https://github.com/knightdave/apofis</string>' \
+            '-->' '</resources>' ;;
+    commented_wrong)
+        pin_lines "$pin_xml" '<resources>' \
+            '<!-- <string name="settings_source_url" translatable="false">https://github.com/knightdave/apofis</string> -->' \
+            '<string translatable="false" name="settings_source_url">https://github.com/example/apofis</string>' \
+            '</resources>' ;;
+    empty_duplicate)
+        pin_lines "$pin_xml" '<resources>' \
+            '<string name="settings_source_url">https://github.com/knightdave/apofis</string>' \
+            '<string name="settings_source_url"></string>' '</resources>' ;;
+    same_line)
+        pin_lines "$pin_xml" '<resources>' \
+            '<string name="settings_source_url">https://github.com/knightdave/apofis</string><string name="settings_source_url">https://github.com/example/apofis</string>' \
+            '</resources>' ;;
+    typed_item)
+        pin_lines "$pin_xml" '<resources>' \
+            '<item name="settings_source_url" type="string">https://github.com/knightdave/apofis</item>' \
+            '</resources>' ;;
+    child_markup)
+        pin_lines "$pin_xml" '<resources>' \
+            '<string name="settings_source_url">https://github.com/<b>knightdave/apofis</b></string>' \
+            '</resources>' ;;
+    product)
+        pin_lines "$pin_xml" '<resources>' \
+            '<string name="settings_source_url">@product:string/settings_source_url</string>' '</resources>' ;;
+    malformed)
+        pin_lines "$pin_xml" '<resources>' \
+            '<string name="settings_source_url">https://github.com/knightdave/apofis</string>' ;;
+    doctype)
+        pin_lines "$pin_xml" '<!DOCTYPE resources>' '<resources>' \
+            '<string name="settings_source_url">https://github.com/knightdave/apofis</string>' '</resources>' ;;
+    whitespace)
+        pin_lines "$pin_xml" '<resources>' \
+            '<string name="settings_source_url"> https://github.com/knightdave/apofis </string>' '</resources>' ;;
+    nested)
+        pin_lines "$pin_xml" '<resources>' '<group>' \
+            '<string name="settings_source_url">https://github.com/knightdave/apofis</string>' \
+            '</group>' '</resources>' ;;
+    extra_attribute)
+        pin_lines "$pin_xml" '<resources>' \
+            '<string name="settings_source_url" product="phone">https://github.com/knightdave/apofis</string>' \
+            '</resources>' ;;
+    bad_translatable)
+        pin_lines "$pin_xml" '<resources>' \
+            '<string name="settings_source_url" translatable="yes">https://github.com/knightdave/apofis</string>' \
+            '</resources>' ;;
+    namespaced)
+        pin_lines "$pin_xml" '<resources xmlns:android="urn:android">' \
+            '<android:string name="settings_source_url">https://github.com/knightdave/apofis</android:string>' \
+            '</resources>' ;;
+    esac
+    pin_commit "XML $1"
+    pin_bad "pin: XML: $2" "settings_source_url check failed"
+}
+pin_xml_reject wrong 'wrong URL'
+pin_xml_reject comment 'sole canonical line inside multiline XML comment'
+pin_xml_reject commented_wrong 'commented canonical plus live wrong URL with reordered attributes'
+pin_xml_reject empty_duplicate 'second empty string'
+pin_xml_reject same_line 'two elements on one line'
+pin_xml_reject typed_item 'competing typed item'
+pin_xml_reject child_markup 'child markup'
+pin_xml_reject product 'product-qualified URL'
+pin_xml_reject malformed 'malformed XML'
+pin_xml_reject doctype 'DOCTYPE'
+pin_xml_reject whitespace 'whitespace around URL is not stripped'
+pin_xml_reject nested 'matching string is not a direct child'
+pin_xml_reject extra_attribute 'unexpected attribute'
+pin_xml_reject bad_translatable 'invalid translatable value'
+pin_xml_reject namespaced 'namespaced string is not unqualified'
+
+pin_fresh; pin_lines "$pin_xml" '<resources>' \
+    '<string translatable="false" name="settings_source_url">https://github.com/knightdave/apofis</string>' \
+    '</resources>'; pin_commit 'reordered XML attributes'
+pin_good "pin: XML reordered attributes"
+pin_fresh; pin_lines "$pin_xml" '<resources>' '<string' 'name="settings_source_url"' \
+    'translatable="false"' '>https://github.com/knightdave/apofis</string>' '</resources>'
+pin_commit 'XML attributes split over lines'
+pin_good "pin: XML attributes split over lines"
+pin_fresh; pin_lines "$pin_xml" '<resources>' \
+    '<!-- <string name="settings_source_url">https://github.com/example/apofis</string> -->' \
+    '<string name="settings_source_url">https://github.com/knightdave/apofis</string>' '</resources>'
+pin_commit 'stale commented XML example'
+pin_good "pin: commented stale example plus one live canonical value"
+
+pin_fresh; pin_lines "$pin_manifest" 'kind: standalone'; pin_commit 'manifest without name'
+pin_bad "pin: missing manifest name" "plugin manifest check failed"
+pin_fresh; pin_lines "$pin_manifest" 'name: apofis-media'; pin_commit 'manifest without kind'
+pin_bad "pin: missing manifest kind" "plugin manifest check failed"
+pin_fresh; pin_lines "$pin_manifest" '  name: apofis-media' 'kind: standalone'; pin_commit 'indented name'
+pin_bad "pin: indented required manifest key" "plugin manifest check failed"
+pin_fresh; pin_lines "$pin_manifest" 'name: apofis-media' '# kind: standalone'; pin_commit 'commented kind'
+pin_bad "pin: commented required manifest key" "plugin manifest check failed"
+pin_fresh; pin_lines "$pin_init" 'def other(ctx):' '    pass'; pin_commit 'no register prefix'
+pin_bad "pin: missing register prefix" "register check failed"
+pin_fresh; pin_lines "$pin_init" 'class Entry:' '    def register(ctx):' '        pass'; pin_commit 'indented register'
+pin_bad "pin: only an indented register method" "register check failed"
+
+pin_fresh; pin_lines "$pin_core" 'PROTOCOL = 0'; pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 0'
+pin_commit 'equal zero protocols'
+pin_good "pin: equal zero protocol values"
+pin_fresh; pin_lines "$pin_core" 'PROTOCOL = 420'; pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 420'
+pin_commit 'equal multi-digit protocols'
+pin_good "pin: equal multi-digit protocol values"
+pin_fresh; pin_lines "$pin_core" 'PROTOCOL = 1' '"""' 'PROTOCOL = 1' '"""'; pin_commit 'docstring example'
+pin_good "pin: matching declarations and an exact example line in a Python docstring"
+pin_fresh; pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 1'; pin_commit 'minimal Kotlin file'
+pin_good "pin: minimal declaration-only Kotlin fixture"
+pin_fresh; pin_lines "$pin_kotlin" '// const val APP_PROTOCOL = 9 is only an example' \
+    'const val APP_PROTOCOL = 1'; pin_commit 'single-line header comment'
+pin_good "pin: single-line Kotlin header comment containing a declaration example"
+
+pin_python_reject() {
+    pin_fresh
+    case $1 in
+    two) pin_lines "$pin_core" 'PROTOCOL = 1' 'PROTOCOL = 1' ;;
+    function) pin_lines "$pin_core" 'PROTOCOL = 1' 'def f():' '    PROTOCOL = 2' ;;
+    typed) pin_lines "$pin_core" 'PROTOCOL = 1' 'PROTOCOL: int = 2' ;;
+    augmented) pin_lines "$pin_core" 'PROTOCOL = 1' 'PROTOCOL += 1' ;;
+    chained) pin_lines "$pin_core" 'PROTOCOL = 1' 'OTHER = PROTOCOL = 2' ;;
+    tuple) pin_lines "$pin_core" 'PROTOCOL = 1' 'PROTOCOL, OTHER = 2, 0' ;;
+    multiline_target) pin_lines "$pin_core" 'PROTOCOL = 1' '(' '    PROTOCOL,' '    OTHER,' ') = (2, 0)' ;;
+    for_target) pin_lines "$pin_core" 'PROTOCOL = 1' 'for PROTOCOL in (2,):' '    pass' ;;
+    import_alias) pin_lines "$pin_core" 'PROTOCOL = 1' 'import math as PROTOCOL' ;;
+    deletion) pin_lines "$pin_core" 'PROTOCOL = 1' 'del PROTOCOL' ;;
+    indented_suite) pin_lines "$pin_core" 'if True:' '    PROTOCOL = 1' ;;
+    trailing) pin_lines "$pin_core" 'PROTOCOL = 1 # x' ;;
+    docstring) pin_lines "$pin_core" '"""' 'PROTOCOL = 1' '"""' ;;
+    read_only) pin_lines "$pin_core" 'PROTOCOL = 1' 'OTHER = PROTOCOL' ;;
+    star) pin_lines "$pin_core" 'PROTOCOL = 1' 'from math import *' ;;
+    cookie) pin_lines "$pin_core" '# coding: latin-1' 'PROTOCOL = 1' ;;
+    leading_zero) pin_lines "$pin_core" 'PROTOCOL = 01' ;;
+    trailing_space) pin_lines "$pin_core" 'PROTOCOL = 1 ' ;;
+    esac
+    pin_commit "Python $1"
+    pin_bad "pin: Python declaration: $2" "protocol check failed"
+}
+pin_python_reject two 'two plain declarations'
+pin_python_reject function 'valid plus indented assignment in a function'
+pin_python_reject typed 'valid plus typed assignment'
+pin_python_reject augmented 'valid plus augmented assignment'
+pin_python_reject chained 'valid plus chained assignment'
+pin_python_reject tuple 'valid plus tuple assignment'
+pin_python_reject multiline_target 'valid plus multiline target'
+pin_python_reject for_target 'valid plus for target'
+pin_python_reject import_alias 'valid plus import alias'
+pin_python_reject deletion 'valid plus deletion'
+pin_python_reject indented_suite 'sole Python line indented in a suite'
+pin_python_reject trailing 'trailing comment'
+pin_python_reject docstring 'sole match in a docstring'
+pin_python_reject read_only 'second Python read only'
+pin_python_reject star 'star import'
+pin_python_reject cookie 'source cookie selecting another encoding'
+pin_python_reject leading_zero 'leading zero'
+pin_python_reject trailing_space 'trailing space'
+
+pin_kotlin_reject() {
+    pin_fresh
+    case $1 in
+    two) pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 1' 'const val APP_PROTOCOL = 1' ;;
+    trailing) pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 1 // x' ;;
+    indented_copy) pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 1' '    const val APP_PROTOCOL = 2' ;;
+    nested_typed) pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 1' 'object Other {' \
+        '    const val APP_PROTOCOL: Int = 2' '}' ;;
+    nested_uninitialized) pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 1' 'interface Other {' \
+        '    val APP_PROTOCOL: Int' '}' ;;
+    nested_delegated) pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 1' 'object Other {' \
+        '    val APP_PROTOCOL by lazy { 2 }' '}' ;;
+    nested_plain) pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 1' 'object Other {' \
+        '    val APP_PROTOCOL = 2' '}' ;;
+    block_comment) pin_lines "$pin_kotlin" '/*' 'const val APP_PROTOCOL = 1' '*/' ;;
+    raw_string) pin_lines "$pin_kotlin" 'val text = """' 'const val APP_PROTOCOL = 1' '"""' ;;
+    object_member) pin_lines "$pin_kotlin" 'object Other {' 'const val APP_PROTOCOL = 1' '}' ;;
+    continuation) pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 1' '    + 0' ;;
+    earlier_declaration) pin_lines "$pin_kotlin" 'val OTHER = 0' 'const val APP_PROTOCOL = 1' ;;
+    multiline_kdoc) pin_lines "$pin_kotlin" '/**' ' * Documentation.' ' */' 'const val APP_PROTOCOL = 1' ;;
+    suffix_comment) pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 1' 'enum class Other { READY }' \
+        '// APP_PROTOCOL is mentioned again' ;;
+    longer_identifier) pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 1' 'enum class Other { READY }' \
+        'val OTHER_APP_PROTOCOL_NAME = 2' ;;
+    typed) pin_lines "$pin_kotlin" 'const val APP_PROTOCOL: Int = 1' ;;
+    leading_zero) pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 01' ;;
+    trailing_space) pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 1 ' ;;
+    esac
+    pin_commit "Kotlin $1"
+    pin_bad "pin: Kotlin declaration: $2" "protocol check failed"
+}
+pin_kotlin_reject two 'two plain declarations'
+pin_kotlin_reject trailing 'trailing comment'
+pin_kotlin_reject indented_copy 'valid plus indented copy'
+pin_kotlin_reject nested_typed 'valid plus nested typed property'
+pin_kotlin_reject nested_uninitialized 'valid plus nested uninitialized property'
+pin_kotlin_reject nested_delegated 'valid plus nested delegated property'
+pin_kotlin_reject nested_plain 'valid plus indented val assignment'
+pin_kotlin_reject block_comment 'constant only in multiline block comment'
+pin_kotlin_reject raw_string 'constant only in raw string'
+pin_kotlin_reject object_member 'unindented inside object'
+pin_kotlin_reject continuation 'multiline initializer continuation'
+pin_kotlin_reject earlier_declaration 'unrelated valid declaration before constant'
+pin_kotlin_reject multiline_kdoc 'multiline KDoc before constant'
+pin_kotlin_reject suffix_comment 'second mention in suffix comment'
+pin_kotlin_reject longer_identifier 'second mention in longer identifier'
+pin_kotlin_reject typed 'typed sole declaration'
+pin_kotlin_reject leading_zero 'leading zero'
+pin_kotlin_reject trailing_space 'trailing space'
+
+pin_fresh; pin_lines "$pin_core" 'PROTOCOL = 2'; pin_commit 'unequal protocols'
+pin_bad "pin: unequal canonical protocol numbers" "protocol check failed"
+pin_fresh; pin_lines "$pin_core" 'PROTOCOL = 00'; pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 00'
+pin_commit 'double zero protocols'
+pin_bad "pin: 00 in both protocol declarations" "protocol check failed"
+
+pin_fresh; sed -i 's/$/\r/' "$pin_xml" "$pin_manifest" "$pin_init" "$pin_core" "$pin_kotlin"
+pin_commit 'CRLF across all five'
+pin_good "pin: CRLF across all five files"
+pin_fresh; pin_bom "$pin_manifest"; pin_commit 'BOM on manifest'
+pin_good "pin: initial BOM on manifest"
+pin_fresh; pin_bom "$pin_xml"; pin_commit 'BOM on XML'
+pin_good "pin: initial UTF-8 BOM on XML"
+pin_fresh; pin_bom "$pin_init"; pin_commit 'BOM on init'
+pin_good "pin: initial UTF-8 BOM on init"
+pin_fresh; pin_bom "$pin_core"; pin_commit 'BOM on core'
+pin_good "pin: initial UTF-8 BOM on core"
+pin_fresh; pin_bom "$pin_kotlin"; pin_commit 'BOM on Kotlin'
+pin_good "pin: initial UTF-8 BOM on Kotlin"
+
+pin_fresh; printf 'name: apofis-media\nkind: standalone' > "$pin_manifest"; pin_commit 'unterminated manifest marker'
+pin_good "pin: manifest marker on final unterminated source line"
+pin_fresh; printf 'def register(ctx' > "$pin_init"; pin_commit 'unterminated register marker'
+pin_good "pin: register marker on final unterminated source line"
+pin_fresh; printf 'PROTOCOL = 1' > "$pin_core"; pin_commit 'unterminated Python declaration'
+pin_good "pin: Python declaration on final unterminated source line"
+pin_fresh; printf 'const val APP_PROTOCOL = 1' > "$pin_kotlin"; pin_commit 'unterminated Kotlin declaration'
+pin_good "pin: Kotlin declaration on final unterminated source line"
+pin_fresh; printf '<resources>\n<string name="settings_source_url">https://github.com/knightdave/apofis</string>\n</resources>' \
+    > "$pin_xml"; pin_commit 'unterminated XML root'
+pin_good "pin: XML closing root on final unterminated source line"
+
+pin_fresh; printf 'PROTOCOL = 1\nXY\000Z = 2\n' > "$pin_core"; pin_commit 'NUL in Python identifier'
+pin_bad "pin: NUL in Python identifier" "protocol check failed"
+pin_fresh; printf 'const val APP_PROTOCOL = 1\n// \377\n' > "$pin_kotlin"; pin_commit 'invalid UTF-8 in Kotlin'
+pin_bad "pin: invalid UTF-8 elsewhere in Kotlin" "protocol check failed"
+pin_fresh; printf 'name: apofis-media\nkind: standalone\nother\000key\n' > "$pin_manifest"
+pin_commit 'NUL away from manifest markers'
+pin_bad "pin: NUL away from marker in manifest" "plugin manifest check failed"
+pin_fresh; printf 'name: apofis-media\nkind: standalone\nother\357\273\277key\n' > "$pin_manifest"
+pin_commit 'interior BOM in manifest'
+pin_bad "pin: interior BOM in manifest" "plugin manifest check failed"
+pin_fresh; printf 'def register(ctx):\n    pass\rmore\n' > "$pin_init"; pin_commit 'bare CR in init'
+pin_bad "pin: bare CR in init" "register check failed"
 
 pin_fresh
-check "pin: an unset GITHUB_ENV fails" "$(st pin_unset)" 1
-check "  pin: an unset GITHUB_ENV: one error" "$(pin_errors)" 1
-check "  pin: an unset GITHUB_ENV: fixed error" "$(pin_error_text)" "::error::APOFIS_COMMIT could not be written"
+pin_good "pin: empty env"
+pin_fresh; command rm "$pin_env"; pin_env_absent=1
+pin_good "pin: absent creatable env"
+pin_fresh; printf 'OTHER=one\n' > "$pin_env"
+pin_good "pin: preserved prefix already ending in LF"
+pin_fresh; printf 'OTHER=one' > "$pin_env"; pin_unfinished=1
+pin_good "pin: nonempty unfinished prefix on success"
+
+pin_fresh; pin_env="$tmp/pin-missing-$pin_n/env"
+pin_error "pin: missing env parent" pin_run
+pin_fresh; pin_env=""
+pin_error "pin: empty env path" pin_run
+pin_fresh
+pin_error "pin: unset env" pin_unset
+pin_fresh; pin_env="$tmp/pin-directory-$pin_n"; mkdir "$pin_env"
+pin_error "pin: directory at env path" pin_run
+pin_fresh; pin_repo=example/apofis; pin_env="$tmp/pin-missing-$pin_n/env"
+pin_error "pin: failed append despite wrong repository" pin_run
 
 exit "$fail"
