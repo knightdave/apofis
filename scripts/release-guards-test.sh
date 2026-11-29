@@ -729,6 +729,10 @@ pin_bad "pin: unequal canonical protocol numbers" "protocol check failed"
 pin_fresh; pin_lines "$pin_core" 'PROTOCOL = 00'; pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 00'
 pin_commit 'double zero protocols'
 pin_bad "pin: 00 in both protocol declarations" "protocol check failed"
+# Python accepts 00 as a literal for zero: only its spelling rule keeps it from a canonical 0.
+pin_fresh; pin_lines "$pin_core" 'PROTOCOL = 00'; pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 0'
+pin_commit 'Python double zero against a canonical Kotlin zero'
+pin_bad "pin: Python double zero against a canonical Kotlin zero" "protocol check failed"
 
 pin_fresh; sed -i 's/$/\r/' "$pin_xml" "$pin_manifest" "$pin_init" "$pin_core" "$pin_kotlin"
 pin_commit 'CRLF across all five'
