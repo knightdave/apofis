@@ -25,7 +25,7 @@ Pictures the agent saves in the Hermes profile's `cache/generated/images/` or `c
 
 A link or hard link that resolves into one of these folders is served like any file there; the add-on trusts how you administer your Hermes home.
 
-To install, copy the command from Settings, Pictures when the row says "Add-on needed", run it on the gateway host as the account the gateway runs as, then run `hermes gateway restart` once. Never use `--force`. The full install, verify, update and rollback steps are in [server/apofis-media/README.md](server/apofis-media/README.md).
+To install, copy the command from Settings, Pictures when the row says "Add-on needed", and run it on the gateway host as the account the gateway runs as, with the gateway's `HERMES_HOME`. Run `hermes gateway restart` once only after the installer's output shows the expected Location under that home and `Plugin apofis-media enabled.`; otherwise stop without restarting. Never use `--force`. The full install, verify, update and rollback steps are in [server/apofis-media/README.md](server/apofis-media/README.md).
 
 ## Requirements
 

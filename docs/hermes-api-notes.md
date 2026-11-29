@@ -144,10 +144,12 @@ Apofis also sends the optional `instructions` field. Its value is one of two fix
 `RUN_INSTRUCTIONS` and `RUN_INSTRUCTIONS_READY` in
 `app/src/main/kotlin/xyz/rycerz/apofis/api/RunBody.kt`; the texts themselves are not repeated here.
 Apofis chooses the value once when it stores a new send and replays that same value unchanged.
-Hermes reads the field in `gateway/platforms/api_server_runs.py:447-481` and passes it as the run's
-ephemeral system prompt (`api_server_runs.py:825`). `agent/turn_context.py:1348-1356` appends it
-after Hermes's own API-server hint, which tells the model to assume plain text and to state plain
-paths on runs (`agent/prompt_builder.py:715-723`).
+Hermes reads the field in `gateway/platforms/api_server_runs.py:447-481`. On the normal agent path,
+it passes the field as the run's ephemeral system prompt (`api_server_runs.py:825`), and
+`agent/turn_context.py:1348-1356` appends it after Hermes's own API-server hint, which tells the
+model to assume plain text and to state plain paths on runs (`agent/prompt_builder.py:715-723`).
+A chat that a live desktop client owns does not get these instructions. What Apofis sends, stores
+and replays stays as described above.
 
 ### GET /v1/runs/{id}
 `{object: "hermes.run", model, runtime?, created_at, pending_controls: [], run_id, status,
@@ -397,7 +399,7 @@ routes under the profile's existing API key, with no `/p/<profile>` twin; a prox
 {"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png","jpeg","gif","webp"]}
 ```
 
-When the add-on cannot add the file route, its ping instead says not ready:
+If the ping route was registered but the file route could not be added, its ping instead says not ready:
 
 ```json
 {"name":"apofis-media","protocol":1,"ready":false,"reason":"hermes_incompatible"}
@@ -415,7 +417,7 @@ echo the request path:
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `bad_request` | The encoding, content type, length, JSON, path or request suffix check fails. |
+| 400 | `bad_request` | The encoding, content type, length, JSON or path check fails. |
 | 401 | Hermes's own body | The key is missing or wrong; Hermes uses `gateway_auth_failed`. |
 | 404 | `file_unavailable` | The file is missing, outside the two folders, refused by Hermes, not regular, or a link in the walked name. |
 | 413 | `too_large` | The file is over 10 MiB. |

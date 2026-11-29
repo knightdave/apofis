@@ -67,9 +67,9 @@ After the build, `scripts/check-signing-cert.sh` requires exactly one signer who
 
 ### The pin
 
-The release job writes `APOFIS_COMMIT` only when `scripts/check-server-pin.sh` passes. A
-`::warning::` from that script means the build shows no install command; that candidate is not
-handed to the owner.
+The release job writes a nonempty `APOFIS_COMMIT` only when every pin check of
+`scripts/check-server-pin.sh` passes. A `::warning::` from that script means the build shows no
+install command; that candidate is not handed to the owner.
 
 ### The candidate check
 
@@ -78,15 +78,18 @@ For a release that carries the add-on, the owner checks the candidate in this or
 1. **Start state.** The server URL has no `/p/<profile>` part, and any proxy forwards
    `/apofis-media/`. Settings, Pictures says "Add-on needed" and shows a command naming the
    candidate's `<SHA>`.
-2. **Install.** Run that command on the gateway host as the account the gateway runs as. Never add
-   `--force`.
-3. **Restart.** Run `hermes gateway restart` once.
+2. **Install.** Run that command on the gateway host as the account the gateway runs as, with the
+   gateway's `HERMES_HOME`. Never add `--force`.
+3. **Restart.** Continue only after the installer's output shows the expected Location under that
+   home and `Plugin apofis-media enabled.`; otherwise stop without restarting. Then run
+   `hermes gateway restart` once.
 4. **Ready.** In Settings, Pictures, Check again shows "Ready".
 5. **Verifier.** On the gateway host as the same account, run
-   `python3 -I <Location>/verify.py --port <API server port>`. V1 to V9 must all be PASS and the
-   exit status must be `exit=0`.
-6. **Phone picture.** With the owner's grant for one paid model turn, make a picture and show it on
-   the phone under its reply. It must still show and open offline after airplane mode is on, App
+   `python3 -I <Location>/verify.py --port <API server port>; echo "exit=$?"`. V1 to V9 must all be
+   PASS and the exit status must be `exit=0`.
+6. **Phone picture.** Immediately before the paid send, tap Check again and wait for "Ready".
+   With the owner's grant for one paid model turn, make a picture and show it on the phone under
+   its reply. It must still show and open offline after airplane mode is on, App
    info, Force stop, and the app and chat are opened again. Turn airplane mode off afterwards.
 7. **Clean up.** Remove the test picture with `rm -i`, then delete the chat used for the check.
 
