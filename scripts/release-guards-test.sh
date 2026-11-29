@@ -567,6 +567,7 @@ pin_python_reject() {
     for_target) pin_lines "$pin_core" 'PROTOCOL = 1' 'for PROTOCOL in (2,):' '    pass' ;;
     import_alias) pin_lines "$pin_core" 'PROTOCOL = 1' 'import math as PROTOCOL' ;;
     deletion) pin_lines "$pin_core" 'PROTOCOL = 1' 'del PROTOCOL' ;;
+    top_level_indented) pin_lines "$pin_core" '    PROTOCOL = 1' ;;
     indented_suite) pin_lines "$pin_core" 'if True:' '    PROTOCOL = 1' ;;
     trailing) pin_lines "$pin_core" 'PROTOCOL = 1 # x' ;;
     docstring) pin_lines "$pin_core" '"""' 'PROTOCOL = 1' '"""' ;;
@@ -589,6 +590,7 @@ pin_python_reject multiline_target 'valid plus multiline target'
 pin_python_reject for_target 'valid plus for target'
 pin_python_reject import_alias 'valid plus import alias'
 pin_python_reject deletion 'valid plus deletion'
+pin_python_reject top_level_indented 'sole top-level indented declaration'
 pin_python_reject indented_suite 'sole Python line indented in a suite'
 pin_python_reject trailing 'trailing comment'
 pin_python_reject docstring 'sole match in a docstring'
