@@ -520,7 +520,12 @@ pin_xml_reject() {
         pin_lines "$pin_xml" '<resources>' \
             '<item name="settings_source_url" type="string">https://github.com/knightdave/apofis</item>' \
             '</resources>' ;;
+    # The canonical text comes first and an empty child follows it, so only the child rule fails.
     child_markup)
+        pin_lines "$pin_xml" '<resources>' \
+            '<string name="settings_source_url">https://github.com/knightdave/apofis<b/></string>' \
+            '</resources>' ;;
+    child_text)
         pin_lines "$pin_xml" '<resources>' \
             '<string name="settings_source_url">https://github.com/<b>knightdave/apofis</b></string>' \
             '</resources>' ;;
@@ -564,6 +569,7 @@ pin_xml_reject same_line 'two elements on one line'
 pin_xml_reject typed_item 'competing typed item'
 pin_xml_reject sole_item 'typed item alone'
 pin_xml_reject child_markup 'child markup'
+pin_xml_reject child_text 'descendant text inside child markup'
 pin_xml_reject product 'product-qualified URL'
 pin_xml_reject malformed 'malformed XML'
 pin_xml_reject doctype 'DOCTYPE'
