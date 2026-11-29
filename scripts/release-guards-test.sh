@@ -353,19 +353,27 @@ pin_error() {
         "$(pin_output "::error::APOFIS_COMMIT could not be written")" 0
 }
 pin_bom() { sed -i '1s/^/\xef\xbb\xbf/' "$1"; }
+# Every argument is recorded with a NUL byte after it, so an argument holding a line feed
+# stays one record.
 pin_recording_git() {
     pin_stub="$tmp/pin-git-$pin_n"; mkdir "$pin_stub"
     pin_real_git=$(command -v git)
     pin_git_log="$tmp/pin-git-log-$pin_n"
     cat > "$pin_stub/git" <<END
 #!/bin/sh
-printf '%s\n' "\$*" >> "$pin_git_log"
+for argument; do printf '%s\0' "\$argument" >> "$pin_git_log"; done
 exec "$pin_real_git" "\$@"
 END
     chmod +x "$pin_stub/git"
     pin_path="$pin_stub:$PATH"
 }
-pin_git_called() { if [ -e "$pin_git_log" ]; then echo 1; else echo 0; fi; }
+# 1 when a recorded argument holds the candidate SHA. A call that leaves it out is allowed.
+pin_git_carries_candidate() {
+    [ -e "$pin_git_log" ] || { echo 0; return; }
+    if bash -c 'carry=1; while IFS= read -r -d "" argument; do
+            case $argument in *"$1"*) carry=0; break ;; esac
+        done; exit "$carry"' pin "$pin_sha" < "$pin_git_log"; then echo 1; else echo 0; fi
+}
 
 pin_fresh
 pin_good "pin: canonical repository and HEAD with real-shape fixtures"
@@ -391,18 +399,18 @@ pin_bad "pin: other valid commit with identical tree is not HEAD" "HEAD check fa
 
 pin_fresh; pin_recording_git; pin_sha=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 pin_bad "pin: uppercase SHA" "SHA syntax check failed"
-check "  pin: uppercase SHA never reaches Git" "$(pin_git_called)" 0
+check "  pin: uppercase SHA never reaches Git" "$(pin_git_carries_candidate)" 0
 pin_fresh; pin_recording_git; pin_sha=HEAD
 pin_bad "pin: symbolic HEAD as candidate SHA" "SHA syntax check failed"
-check "  pin: symbolic HEAD never reaches Git" "$(pin_git_called)" 0
+check "  pin: symbolic HEAD never reaches Git" "$(pin_git_carries_candidate)" 0
 pin_fresh; pin_recording_git
 pin_sha="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 "
 pin_bad "pin: forty characters containing a newline" "SHA syntax check failed"
-check "  pin: newline SHA never reaches Git" "$(pin_git_called)" 0
+check "  pin: newline SHA never reaches Git" "$(pin_git_carries_candidate)" 0
 pin_fresh; pin_recording_git; pin_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaag
 pin_bad "pin: forty characters containing a nonhex character" "SHA syntax check failed"
-check "  pin: nonhex SHA never reaches Git" "$(pin_git_called)" 0
+check "  pin: nonhex SHA never reaches Git" "$(pin_git_carries_candidate)" 0
 
 pin_fresh; pin_lines "$pin_core" 'PROTOCOL = 2'
 pin_good "pin: working copy dirtied only: core"
