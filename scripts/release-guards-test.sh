@@ -435,18 +435,30 @@ pin_fresh; pin_lines "$pin_core" 'PROTOCOL = 2'; pin_commit 'unequal original he
 git -C "$p" replace "$pin_sha" "$pin_other"
 pin_bad "pin: replacement ref cannot substitute an older matching tree" "protocol check failed"
 
+# The failure goes into the show of the XML blob. The subcommand is looked up among the
+# arguments, so global options before it do not hide it; the real Git writes the valid bytes.
 pin_fresh; pin_stub="$tmp/pin-show-$pin_n"; mkdir "$pin_stub"
 pin_real_git=$(command -v git)
+pin_show_injected="$tmp/pin-show-injected-$pin_n"
 cat > "$pin_stub/git" <<END
 #!/bin/sh
-if [ "\$1" = show ]; then
-    "$pin_real_git" "\$@"
-    exit 1
-fi
+show=
+for argument; do
+    [ "\$argument" = show ] && show=1
+    if [ -n "\$show" ]; then
+        case \$argument in *:app/src/main/res/values/strings.xml)
+            : > "$pin_show_injected"
+            "$pin_real_git" "\$@"
+            exit 1 ;;
+        esac
+    fi
+done
 exec "$pin_real_git" "\$@"
 END
 chmod +x "$pin_stub/git"; pin_path="$pin_stub:$PATH"
 pin_bad "pin: Git producer emits valid XML bytes then exits nonzero" "settings_source_url check failed"
+check "  pin: Git producer emits valid XML bytes then exits nonzero: the failure was injected" \
+    "$(if [ -e "$pin_show_injected" ]; then echo 1; else echo 0; fi)" 1
 
 pin_fresh; pin_stub="$tmp/pin-python-$pin_n"; mkdir "$pin_stub"
 # The stand-in is noisy: it prints a line to standard output before it fails.
