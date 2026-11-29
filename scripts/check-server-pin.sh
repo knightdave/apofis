@@ -295,6 +295,8 @@ if check_pin; then
 fi
 
 if [ -e "$GITHUB_ENV" ]; then
+    # Only a regular file is opened: a FIFO would block and a directory cannot hold records.
+    [ -f "$GITHUB_ENV" ] || write_error
     # Standard error goes first: the file is opened after that, with no shell diagnostic.
     size=$(wc -c 2>/dev/null < "$GITHUB_ENV") || write_error
     # Split the numeric wc output into one validated field.

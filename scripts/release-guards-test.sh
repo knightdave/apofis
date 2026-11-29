@@ -745,6 +745,9 @@ pin_fresh; printf 'OTHER=one\n' > "$pin_env"
 pin_good "pin: preserved prefix already ending in LF"
 pin_fresh; printf 'OTHER=one' > "$pin_env"; pin_unfinished=1
 pin_good "pin: nonempty unfinished prefix on success"
+pin_fresh; command rm "$pin_env"; printf 'OTHER=one\n' > "$tmp/pin-target-$pin_n"
+ln -s "$tmp/pin-target-$pin_n" "$pin_env"
+pin_good "pin: env path is a symbolic link to a regular file"
 
 # The env file is the regular file named - in the fixture's directory, so GITHUB_ENV is exactly
 # that: a tool given it as an operand reads standard input instead of the file. Standard input
@@ -769,6 +772,13 @@ pin_fresh
 pin_error "pin: unset env" pin_unset
 pin_fresh; pin_env="$tmp/pin-directory-$pin_n"; mkdir "$pin_env"
 pin_error "pin: directory at env path" pin_run
+# A FIFO without a writer blocks whoever opens it, so the run is bounded.
+pin_run_bounded() {
+    (cd "$p" && PATH="$pin_path" APOFIS_COMMIT=inherited GITHUB_REPOSITORY="$pin_repo" \
+        GITHUB_SHA="$pin_sha" GITHUB_ENV="$pin_env" timeout 10 "$here/check-server-pin.sh")
+}
+pin_fresh; pin_env="$tmp/pin-fifo-$pin_n"; mkfifo "$pin_env"
+pin_error "pin: FIFO at env path" pin_run_bounded
 # Permission bits decide the next case: a user who overrides them cannot make a file unreadable.
 pin_fresh; printf 'OTHER=one\n' > "$pin_env"; chmod 000 "$pin_env"
 if ( : < "$pin_env" ) 2>/dev/null; then
