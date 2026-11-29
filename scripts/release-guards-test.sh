@@ -687,7 +687,9 @@ pin_kotlin_reject() {
     block_comment) pin_lines "$pin_kotlin" '/*' 'const val APP_PROTOCOL = 1' '*/' ;;
     nested_comment) pin_lines "$pin_kotlin" '/*/*/' 'const val APP_PROTOCOL = 1' '// */ */' ;;
     raw_string) pin_lines "$pin_kotlin" 'val text = """' 'const val APP_PROTOCOL = 1' '"""' ;;
-    object_member) pin_lines "$pin_kotlin" 'object Other {' 'const val APP_PROTOCOL = 1' '}' ;;
+    # A declaration at column zero follows the member, so the boundary after the constant holds
+    # and only the header rule refuses the file.
+    object_member) pin_lines "$pin_kotlin" 'object Other {' 'const val APP_PROTOCOL = 1' 'val next = 0' '}' ;;
     continuation) pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 1' '    + 0' ;;
     earlier_declaration) pin_lines "$pin_kotlin" 'val OTHER = 0' 'const val APP_PROTOCOL = 1' ;;
     multiline_kdoc) pin_lines "$pin_kotlin" '/**' ' * Documentation.' ' */' 'const val APP_PROTOCOL = 1' ;;
