@@ -658,7 +658,7 @@ pin_python_reject() {
     indented_suite) pin_lines "$pin_core" 'if True:' '    PROTOCOL = 1' ;;
     # The backslash joins the header and the next physical line, so the assignment lies inside
     # the suite and still starts at column zero of a line of its own.
-    continued_suite) pin_lines "$pin_core" 'if True: \' 'PROTOCOL = 1' ;;
+    continued_suite) pin_lines "$pin_core" "if True: \\" 'PROTOCOL = 1' ;;
     trailing) pin_lines "$pin_core" 'PROTOCOL = 1 # x' ;;
     docstring) pin_lines "$pin_core" '"""' 'PROTOCOL = 1' '"""' ;;
     read_only) pin_lines "$pin_core" 'PROTOCOL = 1' 'OTHER = PROTOCOL' ;;
