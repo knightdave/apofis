@@ -847,8 +847,23 @@ pin_run_bounded() {
     (cd "$p" && PATH="$pin_path" APOFIS_COMMIT=inherited GITHUB_REPOSITORY="$pin_repo" \
         GITHUB_SHA="$pin_sha" GITHUB_ENV="$pin_env" timeout 10 "$here/check-server-pin.sh")
 }
+# pin_error_bounded <name> <runner>: as pin_error for a run under a bound, keeping the status of
+# the bounded command as it is. 0 is no error, 124 means the bound stopped a run that had not
+# ended, 125 to 127 is a failure of the launcher, and any other status is the script's own exit.
+pin_error_bounded() {
+    pin_cases=$((pin_cases + 1)); pin_error_cases=$((pin_error_cases + 1))
+    if "$2" > "$tmp/out" 2>&1; then pin_status=0; else pin_status=$?; fi
+    case $pin_status in
+        0) pin_end="the script exited 0" ;;
+        124) pin_end="the bound stopped a run that had not ended" ;;
+        125|126|127) pin_end="the launcher failed" ;;
+        *) pin_end="the script exited nonzero" ;;
+    esac
+    check "$1: the script itself exited nonzero (status $pin_status)" "$pin_end" "the script exited nonzero"
+    check "  $1: complete output" "$(pin_output "::error::APOFIS_COMMIT could not be written")" 0
+}
 pin_fresh; pin_env="$tmp/pin-fifo-$pin_n"; mkfifo "$pin_env"
-pin_error "pin: FIFO at env path" pin_run_bounded
+pin_error_bounded "pin: FIFO at env path" pin_run_bounded
 # Permission bits decide the next case: a user who overrides them cannot make a file unreadable.
 # The file keeps write permission and loses read, so only the read is denied: a script that
 # refused an env file it cannot append to would stop before the read with mode 000.
