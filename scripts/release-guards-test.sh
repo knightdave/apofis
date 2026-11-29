@@ -850,10 +850,15 @@ pin_run_bounded() {
 pin_fresh; pin_env="$tmp/pin-fifo-$pin_n"; mkfifo "$pin_env"
 pin_error "pin: FIFO at env path" pin_run_bounded
 # Permission bits decide the next case: a user who overrides them cannot make a file unreadable.
-pin_fresh; printf 'OTHER=one\n' > "$pin_env"; chmod 000 "$pin_env"
+# The file keeps write permission and loses read, so only the read is denied: a script that
+# refused an env file it cannot append to would stop before the read with mode 000.
+pin_fresh; printf 'OTHER=one\n' > "$pin_env"; chmod 200 "$pin_env"
 if ( : < "$pin_env" ) 2>/dev/null; then
     echo "skip pin: env file that cannot be read (this user reads it despite its permission bits)"
 else
+    # Opening the file for appending writes nothing: this user may append to it.
+    if ( : >> "$pin_env" ) 2>/dev/null; then pin_append=0; else pin_append=1; fi
+    check "  pin: env file that cannot be read: this user may append to it" "$pin_append" 0
     pin_error "pin: env file that cannot be read" pin_run
 fi
 pin_fresh; pin_repo=example/apofis; pin_env="$tmp/pin-missing-$pin_n/env"
