@@ -465,6 +465,19 @@ pin_fresh; pin_stub="$tmp/pin-python-$pin_n"; mkdir "$pin_stub"
 printf '#!/bin/sh\necho checker noise\nexit 127\n' > "$pin_stub/python3"; chmod +x "$pin_stub/python3"
 pin_path="$pin_stub:$PATH"
 pin_bad "pin: isolated checker unavailable on otherwise valid inputs" "settings_source_url check failed"
+# The stand-in is noisy where a check takes only a status. The script calls the interpreter as
+# python3 -I - <selector> ..., so on each of the three status-only selectors the stand-in prints
+# a line to standard output, then runs the real interpreter with the same arguments and
+# standard input. The two selectors that return digits get the real interpreter alone.
+pin_fresh; pin_stub="$tmp/pin-python-noise-$pin_n"; mkdir "$pin_stub"
+pin_real_python=$(command -v python3)
+cat > "$pin_stub/python3" <<END
+#!/bin/sh
+case \$3 in url|manifest|register) echo checker noise ;; esac
+exec "$pin_real_python" "\$@"
+END
+chmod +x "$pin_stub/python3"; pin_path="$pin_stub:$PATH"
+pin_good "pin: isolated checker prints a noise line before each status-only selector"
 
 # A local partial clone: its trees are there and its blobs are promised by a promisor remote
 # that is a recording helper failing every request, so a lazy fetch shows in the helper's log.
