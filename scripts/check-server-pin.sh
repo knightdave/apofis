@@ -153,10 +153,14 @@ def kotlin_trivia(line):
     stripped = line.strip(" \t")
     if not stripped or stripped.startswith("//"):
         return True
-    if stripped.startswith("/*") and stripped.endswith("*/") and len(stripped) >= 4:
-        inside = stripped[2:-2]
-        return "/*" not in inside and "*/" not in inside
-    return False
+    if not stripped.startswith("/*") or not stripped.endswith("*/"):
+        return False
+    # Kotlin block comments nest and their delimiters may overlap (/*/*/ opens two), so
+    # reading on from just after the opener, the first delimiter met must be the closer
+    # at the very end of the line.
+    delimiter = re.compile(r"/\*|\*/").search(stripped, 2)
+    return (delimiter is not None and delimiter.group() == "*/"
+            and delimiter.end() == len(stripped))
 
 
 def kotlin_protocol(text):

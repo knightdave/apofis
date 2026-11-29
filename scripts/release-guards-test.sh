@@ -615,6 +615,7 @@ pin_kotlin_reject() {
     nested_plain) pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 1' 'object Other {' \
         '    val APP_PROTOCOL = 2' '}' ;;
     block_comment) pin_lines "$pin_kotlin" '/*' 'const val APP_PROTOCOL = 1' '*/' ;;
+    nested_comment) pin_lines "$pin_kotlin" '/*/*/' 'const val APP_PROTOCOL = 1' '// */ */' ;;
     raw_string) pin_lines "$pin_kotlin" 'val text = """' 'const val APP_PROTOCOL = 1' '"""' ;;
     object_member) pin_lines "$pin_kotlin" 'object Other {' 'const val APP_PROTOCOL = 1' '}' ;;
     continuation) pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 1' '    + 0' ;;
@@ -639,6 +640,7 @@ pin_kotlin_reject nested_uninitialized 'valid plus nested uninitialized property
 pin_kotlin_reject nested_delegated 'valid plus nested delegated property'
 pin_kotlin_reject nested_plain 'valid plus indented val assignment'
 pin_kotlin_reject block_comment 'constant only in multiline block comment'
+pin_kotlin_reject nested_comment 'balanced nested comment hides the only constant'
 pin_kotlin_reject raw_string 'constant only in raw string'
 pin_kotlin_reject object_member 'unindented inside object'
 pin_kotlin_reject continuation 'multiline initializer continuation'
