@@ -871,8 +871,9 @@ pin_fresh; printf 'OTHER=one\n' > "$pin_env"; chmod 200 "$pin_env"
 if ( : < "$pin_env" ) 2>/dev/null; then
     echo "skip pin: env file that cannot be read (this user reads it despite its permission bits)"
 else
-    # Opening the file for appending writes nothing: this user may append to it.
-    if ( : >> "$pin_env" ) 2>/dev/null; then pin_append=0; else pin_append=1; fi
+    # Opening the file for appending writes nothing: this user may append to it. The shell's
+    # diagnostic of a failed open is kept, so that a red check shows it.
+    if ( : >> "$pin_env" ) 2>"$tmp/out"; then pin_append=0; else pin_append=1; fi
     check "  pin: env file that cannot be read: this user may append to it" "$pin_append" 0
     pin_error "pin: env file that cannot be read" pin_run
 fi
