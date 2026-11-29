@@ -370,10 +370,21 @@ pin_git_called() { if [ -e "$pin_git_log" ]; then echo 1; else echo 0; fi; }
 pin_fresh
 pin_good "pin: canonical repository and HEAD with real-shape fixtures"
 
+# The runner of the two old-pin cases: the inherited variable holds the fixture's old pin, a
+# valid 40-character SHA, as the environment of a run after an earlier release holds it.
+pin_run_old_pin() {
+    (cd "$p" && PATH="$pin_path" APOFIS_COMMIT="$pin_other" GITHUB_REPOSITORY="$pin_repo" \
+        GITHUB_SHA="$pin_sha" GITHUB_ENV="$pin_env" "$here/check-server-pin.sh")
+}
+pin_fresh; pin_repo=example/apofis
+printf 'APOFIS_COMMIT=%s\n' "$pin_other" > "$pin_env"
+pin_bad "pin: wrong repository with exported and recorded old pin" "repository check failed" pin_run_old_pin
+
 pin_fresh; pin_repo=example/apofis
 printf 'APOFIS_COMMIT=%s\nOTHER=one' "$pin_other" > "$pin_env"
 pin_unfinished=1
-pin_bad "pin: wrong repository, inherited old pin and unfinished OTHER record" "repository check failed"
+pin_bad "pin: wrong repository, inherited old pin and unfinished OTHER record" "repository check failed" \
+    pin_run_old_pin
 
 pin_fresh; pin_sha=$pin_other
 pin_bad "pin: other valid commit with identical tree is not HEAD" "HEAD check failed"
