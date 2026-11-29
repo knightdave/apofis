@@ -769,6 +769,13 @@ pin_fresh
 pin_error "pin: unset env" pin_unset
 pin_fresh; pin_env="$tmp/pin-directory-$pin_n"; mkdir "$pin_env"
 pin_error "pin: directory at env path" pin_run
+# Permission bits decide the next case: a user who overrides them cannot make a file unreadable.
+pin_fresh; printf 'OTHER=one\n' > "$pin_env"; chmod 000 "$pin_env"
+if ( : < "$pin_env" ) 2>/dev/null; then
+    echo "skip pin: env file that cannot be read (this user reads it despite its permission bits)"
+else
+    pin_error "pin: env file that cannot be read" pin_run
+fi
 pin_fresh; pin_repo=example/apofis; pin_env="$tmp/pin-missing-$pin_n/env"
 pin_error "pin: failed append despite wrong repository" pin_run
 
