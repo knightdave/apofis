@@ -140,6 +140,17 @@ Identical retry with the same key: 202 with the same `run_id`, `replayed: true`,
 the run was running, so poll `GET /v1/runs/{id}` instead of trusting it). Same key, different
 body: 409 `idempotency_key_conflict` (`run_idempotency_conflict_409.json`).
 
+Apofis also sends the optional `instructions` field. Its value is one of two fixed texts, named
+`RUN_INSTRUCTIONS` and `RUN_INSTRUCTIONS_READY` in
+`app/src/main/kotlin/xyz/rycerz/apofis/api/RunBody.kt`; the texts themselves are not repeated here.
+Apofis chooses the value once when it stores a new send and replays that same value unchanged.
+Hermes reads the field in `gateway/platforms/api_server_runs.py:447-481`. On the normal agent path,
+it passes the field as the run's ephemeral system prompt (`api_server_runs.py:825`), and
+`agent/turn_context.py:1348-1356` appends it after Hermes's own API-server hint, which tells the
+model to assume plain text and to state plain paths on runs (`agent/prompt_builder.py:715-723`).
+A chat that a live desktop client owns does not get these instructions. What Apofis sends, stores
+and replays stays as described above.
+
 ### GET /v1/runs/{id}
 `{object: "hermes.run", model, runtime?, created_at, pending_controls: [], run_id, status,
 session_id, admission_id, execution_generation, output, usage}`. Fixtures:
@@ -372,3 +383,72 @@ Source-derived at `a8fed44bbe`, not observed live (the owner's handoff checks it
   `model_config` equals the parent id; an unparsable `model_config` counts as no marker
   (`hermes_state_messages.py:1878-1897`, `hermes_state_compression.py:906-925`). The push names the
   root reached this way, only through visible, non-reserved `api_server` rows.
+
+## Picture add-on (milestone 5)
+
+Source-derived at `a8fed44bbe`, not observed live. The add-on is `server/apofis-media`. Its routes
+exist only after the owner installs and enables it and restarts the gateway once. They are top-level
+routes under the profile's existing API key, with no `/p/<profile>` twin; a proxy must forward
+`/apofis-media/`.
+
+### Routes and bodies
+
+`GET /apofis-media/v1/ping` returns 200 with the ready body:
+
+```json
+{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png","jpeg","gif","webp"]}
+```
+
+If the ping route was registered but the file route could not be added, its ping instead says not ready:
+
+```json
+{"name":"apofis-media","protocol":1,"ready":false,"reason":"hermes_incompatible"}
+```
+
+`POST /apofis-media/v1/file` takes `{"path":"<absolute path>"}` in a JSON body of at most 8 KiB.
+A 200 answer is the raw picture bytes with the image content type from their signature and
+`Cache-Control: no-store`. The add-on serves at most 10 MiB from a regular file with a PNG, JPEG,
+GIF or WebP name and signature, only beneath the serving profile's real `cache/generated/images/`
+or `cache/images/` folder. Hermes's media policy must allow the path first; the add-on opens the
+canonical name Hermes returns, without following symbolic links.
+
+Plugin errors use `{"error":{"code":"<code>","message":"<fixed English text>"}}` and never
+echo the request path:
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `bad_request` | The encoding, content type, length, JSON or path check fails. |
+| 401 | Hermes's own body | The key is missing or wrong; Hermes uses `gateway_auth_failed`. |
+| 404 | `file_unavailable` | The file is missing, outside the two folders, refused by Hermes, not regular, or a link in the walked name. |
+| 413 | `too_large` | The file is over 10 MiB. |
+| 415 | `not_a_picture` | The request suffix is unsupported or the bytes have no supported signature. |
+| 500 | `internal` | Any other exception in the plugin. |
+| 503 | `unavailable` | The worker executor is shut down. |
+| 503 | `busy` | No worker slot became free within 5 seconds. |
+| 503 | `hermes_incompatible` | A Hermes call or result no longer fits the add-on. |
+
+Hermes core can answer before the plugin: 403 for a refused `Origin`, OPTIONS,
+413 `body_too_large`, and 400 `invalid_content_length`. A missing route is the web framework's
+plain 404. A `/p/<profile>/apofis-media/...` path goes to Hermes's profile ingress, not to this
+add-on.
+
+### Version rule
+
+`protocol` is an integer. The app supports exactly `APP_PROTOCOL = 1`, declared in
+`app/src/main/kotlin/xyz/rycerz/apofis/media/AddonStatus.kt`; the plugin declares `PROTOCOL = 1`
+in `server/apofis-media/media_core.py`. A change the app cannot ignore, such as a route, a field's
+meaning or the fence, raises the protocol. Added fields keep it because the app ignores unknown
+fields.
+
+### Upstream status
+
+As checked on 2026-11-25, upstream `NousResearch/hermes-agent` had open issues #143666, #14959,
+#7895, #136892 and #26306 about pictures in run output, stored media or file delivery. Open pull
+requests were #140588 and #73537 for run output, #103239 for a shared media processor, #156126
+for opt-in stored-media inlining, #140854, #117405, #125743, #10595 and #14964 for file delivery,
+#67246 for external upload links, and #136893 for response media handling; #110104 was open and
+marked as a duplicate of #73537. None of those changes was merged then. This is the recorded
+check, not a fresh upstream query.
+
+If Hermes ships a core route for fetching delivered files, only the app's transport and the source
+of its add-on status change; the picture folders and the app's picture store stay as they are.
