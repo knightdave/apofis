@@ -509,7 +509,14 @@ pin_xml_reject() {
         pin_lines "$pin_xml" '<resources>' \
             '<string name="settings_source_url">https://github.com/knightdave/apofis</string><string name="settings_source_url">https://github.com/example/apofis</string>' \
             '</resources>' ;;
+    # The canonical string and the same-name item are both direct children, so a count over
+    # string elements alone misses the competitor.
     typed_item)
+        pin_lines "$pin_xml" '<resources>' \
+            '<string name="settings_source_url">https://github.com/knightdave/apofis</string>' \
+            '<item name="settings_source_url" type="string">https://github.com/knightdave/apofis</item>' \
+            '</resources>' ;;
+    sole_item)
         pin_lines "$pin_xml" '<resources>' \
             '<item name="settings_source_url" type="string">https://github.com/knightdave/apofis</item>' \
             '</resources>' ;;
@@ -555,6 +562,7 @@ pin_xml_reject commented_wrong 'commented canonical plus live wrong URL with reo
 pin_xml_reject empty_duplicate 'second empty string'
 pin_xml_reject same_line 'two elements on one line'
 pin_xml_reject typed_item 'competing typed item'
+pin_xml_reject sole_item 'typed item alone'
 pin_xml_reject child_markup 'child markup'
 pin_xml_reject product 'product-qualified URL'
 pin_xml_reject malformed 'malformed XML'
