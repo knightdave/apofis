@@ -1117,7 +1117,11 @@ class SlotAndWorkerTest(Base):
         for exc in (KeyboardInterrupt, SystemExit):
             with self.subTest(exc.__name__):
                 contexts, free = self.control_run(exc)
-                self.assertEqual([c.get("message") for c in contexts], [])
+                # A newer asyncio.shield reports this itself after a cancel; the plugin cannot and need not prevent it.
+                report = f"{exc.__name__} exception in shielded future"
+                self.assertIn([c.get("message") for c in contexts], ([], [report]))
+                for c in contexts:
+                    self.assertIsInstance(c.get("exception"), exc)
                 self.assertEqual(free, 2)
 
     def test_control_exception_reaches_live_awaiter(self):
