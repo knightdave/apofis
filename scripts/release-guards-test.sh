@@ -632,7 +632,8 @@ pin_good "pin: equal zero protocol values"
 pin_fresh; pin_lines "$pin_core" 'PROTOCOL = 420'; pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 420'
 pin_commit 'equal multi-digit protocols'
 pin_good "pin: equal multi-digit protocol values"
-pin_fresh; pin_lines "$pin_core" 'PROTOCOL = 1' '"""' 'PROTOCOL = 1' '"""'; pin_commit 'docstring example'
+# The example line sits in the module docstring, which comes first; the live assignment follows.
+pin_fresh; pin_lines "$pin_core" '"""' 'PROTOCOL = 1' '"""' 'PROTOCOL = 1'; pin_commit 'docstring example'
 pin_good "pin: matching declarations and an exact example line in a Python docstring"
 pin_fresh; pin_lines "$pin_kotlin" 'const val APP_PROTOCOL = 1'; pin_commit 'minimal Kotlin file'
 pin_good "pin: minimal declaration-only Kotlin fixture"
