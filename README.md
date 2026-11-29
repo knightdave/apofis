@@ -15,7 +15,17 @@ Apofis is an unofficial project. It is not affiliated with, endorsed by or conne
 - Temporary chats.
 - Notifications through ntfy.
 
-Images that Hermes itself produces show as a link tile or a file path, not inline.
+Pictures the agent saves in the Hermes profile's `cache/generated/images/` or `cache/images/` folder and names in a reply show under that reply, including in old chats and offline once loaded. This needs the server add-on. Without it, or when a picture is saved elsewhere, a file tile shows the name and "Copy file path". Inline data images keep working as before.
+
+## Server add-on
+
+`server/apofis-media` is a Hermes plugin in this repository with two routes under the API key.
+
+> Installing this add-on lets anyone with this server's API key fetch files by path from this profile's `cache/generated/images/` and `cache/images/` folders, even files never mentioned in a chat. The second folder can contain received pictures. The read happens on the gateway host, even with a Docker terminal. It needs no model turn or tool approval and adds no chat transcript entry. Hermes must allow the path. The add-on returns at most 10 MiB from a regular file with a supported picture name and a PNG, JPEG, GIF or WebP signature. It does not sanitize the bytes, prove who made the file, or return a snapshot from the time of the reply. Files elsewhere are not served. Treat the key as an owner credential and keep private pictures out of these delivery folders if other clients hold that key.
+
+A link or hard link that resolves into one of these folders is served like any file there; the add-on trusts how you administer your Hermes home.
+
+To install, copy the command from Settings, Pictures when the row says "Add-on needed", and run it on the gateway host as the account the gateway runs as, with the gateway's `HERMES_HOME`. Run `hermes gateway restart` once only after the installer's output shows the expected Location under that home and `Plugin apofis-media enabled.`; otherwise stop without restarting. Never use `--force`. The full install, verify, update and rollback steps are in [server/apofis-media/README.md](server/apofis-media/README.md).
 
 ## Requirements
 
