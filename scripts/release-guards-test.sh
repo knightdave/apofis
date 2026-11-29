@@ -419,7 +419,8 @@ pin_fresh; git -C "$p" rm -q --cached server/apofis-media/__init__.py
 git -C "$p" commit -q -m 'entry point absent at the commit'
 pin_sha=$(git -C "$p" rev-parse HEAD)
 pin_bad "pin: missing committed init with valid working copy" "register check failed"
-pin_fresh; command rm "$pin_init"; ln -s media_core.py "$pin_init"; pin_commit 'init is a symlink'
+# The link text is the register prefix itself, so only the entry's mode refuses the file.
+pin_fresh; command rm "$pin_init"; ln -s 'def register(ctx' "$pin_init"; pin_commit 'init is a symlink'
 pin_bad "pin: init path is a symlink" "register check failed"
 
 pin_fresh; pin_lines "$pin_core" 'PROTOCOL = 2'; pin_commit 'unequal original head'
