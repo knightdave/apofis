@@ -429,7 +429,8 @@ chmod +x "$pin_stub/git"; pin_path="$pin_stub:$PATH"
 pin_bad "pin: Git producer emits valid XML bytes then exits nonzero" "settings_source_url check failed"
 
 pin_fresh; pin_stub="$tmp/pin-python-$pin_n"; mkdir "$pin_stub"
-printf '#!/bin/sh\nexit 127\n' > "$pin_stub/python3"; chmod +x "$pin_stub/python3"
+# The stand-in is noisy: it prints a line to standard output before it fails.
+printf '#!/bin/sh\necho checker noise\nexit 127\n' > "$pin_stub/python3"; chmod +x "$pin_stub/python3"
 pin_path="$pin_stub:$PATH"
 pin_bad "pin: isolated checker unavailable on otherwise valid inputs" "settings_source_url check failed"
 

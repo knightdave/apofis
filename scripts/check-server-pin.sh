@@ -252,15 +252,16 @@ check_pin() {
         return 1
     }
 
-    inspect url "$sha" "$strings_path" "$canonical" || {
+    # The checks that return only a status discard the checker's standard output.
+    inspect url "$sha" "$strings_path" "$canonical" >/dev/null || {
         warning="settings_source_url check failed"
         return 1
     }
-    inspect manifest "$sha" "$manifest_path" || {
+    inspect manifest "$sha" "$manifest_path" >/dev/null || {
         warning="plugin manifest check failed"
         return 1
     }
-    inspect register "$sha" "$init_path" || {
+    inspect register "$sha" "$init_path" >/dev/null || {
         warning="register check failed"
         return 1
     }
