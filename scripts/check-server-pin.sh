@@ -5,8 +5,8 @@ set -u
 
 LC_ALL=C
 GIT_NO_REPLACE_OBJECTS=1
-# No Git call may fetch a missing object from a remote: lazy fetching is off (Git 2.44 and
-# newer know the variable) and the empty allow list forbids every transport (any Git).
+# No Git call may fetch a missing object from a remote: lazy fetching is switched off on a Git
+# that supports the setting, and the empty allow list forbids every transport on any Git.
 GIT_NO_LAZY_FETCH=1
 GIT_ALLOW_PROTOCOL=
 export LC_ALL GIT_NO_REPLACE_OBJECTS GIT_NO_LAZY_FETCH GIT_ALLOW_PROTOCOL

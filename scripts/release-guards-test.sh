@@ -506,8 +506,8 @@ check "pin: partial clone: the blob the URL check reads is promised, not held" \
 pin_bad "pin: partial clone whose blob is missing" "settings_source_url check failed"
 check "  pin: partial clone whose blob is missing: the remote helper was not invoked" "$(pin_helper_called)" 0
 
-# A Git before 2.44 ignores GIT_NO_LAZY_FETCH. This stand-in drops the variable, as such a
-# Git does, so only the forbidden transports keep the script from the remote.
+# A Git that ignores GIT_NO_LAZY_FETCH has only the forbidden transports between the script and
+# the remote. This stand-in drops the variable, as such a Git does, so that is what runs here.
 pin_fresh; pin_partial_clone
 pin_stub="$tmp/pin-git-old-$pin_n"; mkdir "$pin_stub"
 pin_real_git=$(command -v git)
