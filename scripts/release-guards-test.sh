@@ -433,6 +433,45 @@ printf '#!/bin/sh\nexit 127\n' > "$pin_stub/python3"; chmod +x "$pin_stub/python
 pin_path="$pin_stub:$PATH"
 pin_bad "pin: isolated checker unavailable on otherwise valid inputs" "settings_source_url check failed"
 
+# A local partial clone: its trees are there and its blobs are promised by a promisor remote
+# that is a recording helper failing every request, so a lazy fetch shows in the helper's log.
+pin_partial_clone() {
+    c="$tmp/pin-partial-$pin_n"
+    git -C "$p" config uploadpack.allowFilter true
+    git clone -q --filter=blob:none --no-local --no-checkout "$p" "$c"
+    git -C "$c" config remote.origin.url "pin-record::$p"
+    pin_helper="$tmp/pin-helper-$pin_n"; mkdir "$pin_helper"
+    pin_helper_log="$tmp/pin-helper-log-$pin_n"
+    cat > "$pin_helper/git-remote-pin-record" <<END
+#!/bin/sh
+printf '%s\n' "\$*" >> "$pin_helper_log"
+exit 1
+END
+    chmod +x "$pin_helper/git-remote-pin-record"
+    pin_path="$pin_helper:$PATH"
+    p="$c"
+}
+pin_helper_called() { if [ -e "$pin_helper_log" ]; then echo 1; else echo 0; fi; }
+
+# The probe forbids its own transport, so learning that the blob is absent cannot fetch it.
+pin_fresh; pin_partial_clone
+check "pin: partial clone: the blob the URL check reads is promised, not held" \
+    "$(st git -C "$p" -c protocol.allow=never cat-file -e "$(git -C "$p" rev-parse "$pin_sha:app/src/main/res/values/strings.xml")")" 1
+pin_bad "pin: partial clone whose blob is missing" "settings_source_url check failed"
+check "  pin: partial clone whose blob is missing: the remote helper was not invoked" "$(pin_helper_called)" 0
+
+# A Git before 2.44 ignores GIT_NO_LAZY_FETCH. This stand-in drops the variable, as such a
+# Git does, so only the forbidden transports keep the script from the remote.
+pin_fresh; pin_partial_clone
+pin_stub="$tmp/pin-git-old-$pin_n"; mkdir "$pin_stub"
+pin_real_git=$(command -v git)
+printf '#!/bin/sh\nexec env -u GIT_NO_LAZY_FETCH "%s" "$@"\n' "$pin_real_git" > "$pin_stub/git"
+chmod +x "$pin_stub/git"; pin_path="$pin_stub:$pin_path"
+pin_bad "pin: partial clone whose blob is missing under a Git that ignores the lazy-fetch setting" \
+    "settings_source_url check failed"
+check "  pin: partial clone under a Git that ignores the lazy-fetch setting: the remote helper was not invoked" \
+    "$(pin_helper_called)" 0
+
 pin_xml_reject() {
     pin_fresh
     case $1 in
