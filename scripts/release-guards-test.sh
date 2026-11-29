@@ -341,7 +341,7 @@ pin_good() {
 pin_bad() {
     pin_cases=$((pin_cases + 1)); pin_writable_cases=$((pin_writable_cases + 1))
     pin_snapshot
-    check "$1" "$(st pin_run)" 0
+    check "$1" "$(st "${3:-pin_run}")" 0
     check "  $1: whole env file" "$(pin_expected "")" 0
     check "  $1: complete output" \
         "$(pin_output "::warning::APOFIS_COMMIT cleared: $2")" 0
@@ -705,6 +705,21 @@ pin_fresh; printf 'OTHER=one\n' > "$pin_env"
 pin_good "pin: preserved prefix already ending in LF"
 pin_fresh; printf 'OTHER=one' > "$pin_env"; pin_unfinished=1
 pin_good "pin: nonempty unfinished prefix on success"
+
+# The env file is the regular file named - in the fixture's directory, so GITHUB_ENV is exactly
+# that: a tool given it as an operand reads standard input instead of the file. Standard input
+# holds as many bytes as the file and ends in a line feed, the wrong stream's last byte.
+pin_stdin_run() {
+    (cd "$p" && PATH="$pin_path" APOFIS_COMMIT=inherited GITHUB_REPOSITORY="$pin_repo" \
+        GITHUB_SHA="$pin_sha" GITHUB_ENV=- "$here/check-server-pin.sh" < "$tmp/pin-stdin")
+}
+pin_fresh; pin_repo=example/apofis
+printf 'APOFIS_COMMIT=%s\nOTHER=x' "$pin_other" > "$p/-"
+pin_env="$p/-"; pin_unfinished=1
+pin_size=$(wc -c < "$pin_env")
+{ head -c "$((pin_size - 1))" /dev/zero; printf '\n'; } > "$tmp/pin-stdin"
+pin_bad "pin: env file named - in the fixture directory, wrong repository, a line feed on standard input" \
+    "repository check failed" pin_stdin_run
 
 pin_fresh; pin_env="$tmp/pin-missing-$pin_n/env"
 pin_error "pin: missing env parent" pin_run

@@ -298,7 +298,9 @@ if [ -e "$GITHUB_ENV" ]; then
     case $1 in ''|*[!0-9]*) write_error ;; esac
     size=$1
     if [ "$size" -gt 0 ]; then
-        last=$(od -An -tu1 -j "$((size - 1))" -N 1 -- "$GITHUB_ENV" 2>/dev/null) || write_error
+        # The file is read by redirection, never named as an operand: a file named - is
+        # the file itself, not standard input.
+        last=$(od -An -tu1 -j "$((size - 1))" -N 1 2>/dev/null < "$GITHUB_ENV") || write_error
         # Split the numeric od output into one validated field.
         # shellcheck disable=SC2086
         set -- $last
