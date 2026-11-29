@@ -107,8 +107,8 @@ class _Routes:
         return self._error(503, "hermes_incompatible")
 
     def _worker_done(self, fut):
-        # Read the worker's outcome, so a raise in a worker whose request was cancelled reaches no default
-        # handler; a live awaiter still gets the same exception through the shield.
+        # Retrieve the worker's outcome and return the permit; a live awaiter still gets the same exception
+        # through the shield.
         if not fut.cancelled():
             fut.exception()
         self.sem.release()

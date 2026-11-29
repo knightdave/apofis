@@ -1072,11 +1072,26 @@ class SlotAndWorkerTest(Base):
 
     def control_run(self, exc):
         """A worker that raises exc after its request was cancelled. Returns the loop's exception-handler
-        contexts, after a collection, and the final free count."""
+        contexts, after a collection, the final free count and the types _worker_done itself read from the
+        worker's future."""
         self.wire()
         handler = self.handlers[FILE]
-        sem = handler.__self__.sem
-        gate, contexts = threading.Event(), []
+        route = handler.__self__
+        sem = route.sem
+        gate, contexts, read = threading.Event(), [], []
+        real_done = route._worker_done
+
+        def worker_done(fut):
+            real_exception = fut.exception
+
+            def exception():
+                e = real_exception()
+                read.append(type(e))
+                return e
+            # Only for the synchronous callback: a read by a newer asyncio.shield's own callback must not count.
+            with mock.patch.object(fut, "exception", exception):
+                real_done(fut)
+        route._worker_done = worker_done
 
         async def main():
             loop = asyncio.get_running_loop()
@@ -1111,12 +1126,13 @@ class SlotAndWorkerTest(Base):
             asyncio.run(main())
         finally:
             gc.collect()
-        return contexts, sem._value
+        return contexts, sem._value, read
 
     def test_control_exception_after_cancel_is_observed(self):
         for exc in (KeyboardInterrupt, SystemExit):
             with self.subTest(exc.__name__):
-                contexts, free = self.control_run(exc)
+                contexts, free, read = self.control_run(exc)
+                self.assertEqual(read, [exc], "_worker_done did not read the worker's exception")
                 # A newer asyncio.shield reports this itself after a cancel; the plugin cannot and need not prevent it.
                 report = f"{exc.__name__} exception in shielded future"
                 self.assertIn([c.get("message") for c in contexts], ([], [report]))
