@@ -63,6 +63,70 @@ After the build, `scripts/check-signing-cert.sh` requires exactly one signer who
 
    The badging shows package `xyz.rycerz.apofis`, `versionName='<version>'` and the versionCode N of step 1. `<build-tools>` is the `build_tools` value that `scripts/sdk-versions.sh` prints.
 
+## Releases with the picture add-on
+
+### The pin
+
+The release job writes `APOFIS_COMMIT` only when `scripts/check-server-pin.sh` passes. A
+`::warning::` from that script means the build shows no install command; that candidate is not
+handed to the owner.
+
+### The candidate check
+
+For a release that carries the add-on, the owner checks the candidate in this order:
+
+1. **Start state.** The server URL has no `/p/<profile>` part, and any proxy forwards
+   `/apofis-media/`. Settings, Pictures says "Add-on needed" and shows a command naming the
+   candidate's `<SHA>`.
+2. **Install.** Run that command on the gateway host as the account the gateway runs as. Never add
+   `--force`.
+3. **Restart.** Run `hermes gateway restart` once.
+4. **Ready.** In Settings, Pictures, Check again shows "Ready".
+5. **Verifier.** On the gateway host as the same account, run
+   `python3 -I <Location>/verify.py --port <API server port>`. V1 to V9 must all be PASS and the
+   exit status must be `exit=0`.
+6. **Phone picture.** With the owner's grant for one paid model turn, make a picture and show it on
+   the phone under its reply. It must still show and open offline after airplane mode is on, App
+   info, Force stop, and the app and chat are opened again. Turn airplane mode off afterwards.
+7. **Clean up.** Remove the test picture with `rm -i`, then delete the chat used for the check.
+
+The full install, verify, update and rollback steps are in
+[server/apofis-media/README.md](server/apofis-media/README.md). A step declined or not run is
+recorded "unverified", never "passed".
+
+### Two different records
+
+`Picture acceptance passed: <SHA>` is written when Check again showed Ready, the verifier passed,
+and the phone showed the picture on that same SHA. No script reads this record.
+
+`Candidate passed: <SHA>`, the record `scripts/tag-release.sh` reads, is written only when every
+existing release gate of this file has evidence on that same SHA: the push run of `ci.yml` on
+`main` is green, the full emulator scenario set passed on it, the freeze held, and `main` on origin
+is that SHA. Picture acceptance alone never makes a commit taggable. No extra paid scenario is run
+or requested implicitly: the emulator set and every paid turn are granted by the owner.
+
+### Candidate retention
+
+The candidate's pre-release `pre-<N>` stays published and unedited, with its asset unchanged, until
+the owner's checks end. A later push to `main` does not replace it as the build of the owner's
+trial. A retained older build is never taggable once `main` has moved past it, because the tag
+rules require `main` on origin to be the candidate's SHA. A replacement commit or a version edit is
+a new candidate and passes every check again.
+
+Publication is skipped when the versionCode is not higher (`scripts/publish-release.sh`), so the
+controller confirms that the pre-release exists before the handoff.
+
+### Checking the downloaded candidate APK
+
+As under "Verify" for a release, `scripts/check-signing-cert.sh` must pass on the downloaded
+candidate APK, and `aapt2 dump badging` must show package `xyz.rycerz.apofis`, the expected
+versionName and versionCode `<N>`.
+
+### The version
+
+The version number is the owner's choice, with 0.2.0 proposed. `ci.yml` and `README.md` keep
+`0.1.0-pre.N` until the owner chooses.
+
 ## Rollback
 
 - A transient failure of a release not yet published: `gh run rerun <run id>`.

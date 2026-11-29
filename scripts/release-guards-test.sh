@@ -261,4 +261,136 @@ pushed=$(origin_tag)
 check "tag-release run again stops without a change" "$(st tagrel 0.1.0 "$main_sha" "$good_fpr" "$tmp/ledger")" 0
 check "  origin keeps the same tag" "$(origin_tag)" "$pushed"
 
+### check-server-pin.sh
+pin_n=0
+pin_fresh() {
+    pin_n=$((pin_n + 1)); p="$tmp/pin$pin_n"
+    git init -q "$p"
+    mkdir -p "$p/app/src/main/res/values" "$p/server/apofis-media" \
+        "$p/app/src/main/kotlin/xyz/rycerz/apofis/media"
+    printf '    <string name="settings_source_url" translatable="false">https://github.com/knightdave/apofis</string>\n' \
+        > "$p/app/src/main/res/values/strings.xml"
+    printf 'name: apofis-media\nkind: standalone\n' > "$p/server/apofis-media/plugin.yaml"
+    printf 'def register(ctx):\n    pass\n' > "$p/server/apofis-media/__init__.py"
+    printf 'PROTOCOL = 1\n' > "$p/server/apofis-media/media_core.py"
+    printf 'const val APP_PROTOCOL = 1\n' > "$p/app/src/main/kotlin/xyz/rycerz/apofis/media/AddonStatus.kt"
+    git -C "$p" add -A; git -C "$p" commit -q -m 'valid pin inputs'
+    pin_other=$(git -C "$p" rev-parse HEAD)
+    git -C "$p" commit -q --allow-empty -m 'same inputs at HEAD'
+    pin_sha=$(git -C "$p" rev-parse HEAD)
+    pin_repo=knightdave/apofis
+    pin_env="$tmp/pin$pin_n.env"; : > "$pin_env"
+}
+pin_commit() {
+    git -C "$p" add -A; git -C "$p" commit -q -m "$1"
+    pin_sha=$(git -C "$p" rev-parse HEAD)
+}
+pin_run() {
+    (cd "$p" && APOFIS_COMMIT=inherited GITHUB_REPOSITORY="$pin_repo" GITHUB_SHA="$pin_sha" \
+        GITHUB_ENV="$pin_env" sh "$here/check-server-pin.sh")
+}
+pin_unset() {
+    (cd "$p" && env -u GITHUB_ENV APOFIS_COMMIT=inherited GITHUB_REPOSITORY="$pin_repo" \
+        GITHUB_SHA="$pin_sha" sh "$here/check-server-pin.sh")
+}
+pin_added() { tail -n "+$((pin_before + 1))" "$pin_env"; }
+pin_warnings() { grep -c '^::warning::' "$tmp/out" || :; }
+pin_warning_text() { grep '^::warning::' "$tmp/out" || :; }
+pin_notices() { grep -c '^::notice::' "$tmp/out" || :; }
+pin_notice_text() { grep '^::notice::' "$tmp/out" || :; }
+pin_errors() { grep -c '^::error::' "$tmp/out" || :; }
+pin_error_text() { grep '^::error::' "$tmp/out" || :; }
+pin_good() {
+    pin_before=0
+    check "$1" "$(st pin_run)" 0
+    check "  $1: env line" "$(pin_added)" "APOFIS_COMMIT=$pin_sha"
+    check "  $1: one notice" "$(pin_notices)" 1
+    check "  $1: fixed notice" "$(pin_notice_text)" "::notice::APOFIS_COMMIT pinned to $pin_sha"
+}
+pin_bad() {
+    pin_before=$(wc -l < "$pin_env")
+    check "$1" "$(st pin_run)" 0
+    check "  $1: one empty line" "$(pin_added)" "APOFIS_COMMIT="
+    check "  $1: one warning" "$(pin_warnings)" 1
+    check "  $1: fixed warning" "$(pin_warning_text)" "::warning::APOFIS_COMMIT cleared: $2"
+}
+
+pin_fresh
+pin_good "pin: the canonical repository and HEAD write that SHA"
+
+pin_fresh; pin_repo=example/apofis
+printf 'APOFIS_COMMIT=%s\n' "$pin_other" > "$pin_env"
+pin_bad "pin: a wrong repository with an inherited APOFIS_COMMIT writes the empty line" "repository check failed"
+
+pin_fresh
+printf '    <string name="settings_source_url" translatable="false">https://github.com/example/apofis</string>\n' \
+    > "$p/app/src/main/res/values/strings.xml"
+pin_commit 'different source URL'
+pin_bad "pin: a settings_source_url that differs from the repository writes the empty line" "settings_source_url check failed"
+
+pin_fresh; pin_sha=$pin_other
+pin_bad "pin: a GITHUB_SHA that is not HEAD writes the empty line" "HEAD check failed"
+
+pin_fresh; pin_sha=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+pin_bad "pin: a 40 uppercase hex GITHUB_SHA writes the empty line" "SHA syntax check failed"
+
+pin_fresh; pin_sha=HEAD
+pin_bad "pin: GITHUB_SHA=HEAD writes the empty line" "SHA syntax check failed"
+
+pin_fresh; printf 'PROTOCOL = 1\nPROTOCOL = 1\n' > "$p/server/apofis-media/media_core.py"
+pin_commit 'two protocol declarations'
+pin_bad "pin: two PROTOCOL lines write the empty line" "protocol check failed"
+
+pin_fresh; printf 'PROTOCOL = 1 # x\n' > "$p/server/apofis-media/media_core.py"
+pin_commit 'commented protocol declaration'
+pin_bad "pin: a trailing comment on PROTOCOL writes the empty line" "protocol check failed"
+
+pin_fresh; printf '    PROTOCOL = 1\n' > "$p/server/apofis-media/media_core.py"
+pin_commit 'indented protocol declaration'
+pin_bad "pin: an indented PROTOCOL line writes the empty line" "protocol check failed"
+
+pin_fresh; printf 'const val APP_PROTOCOL = 1\nconst val APP_PROTOCOL = 1\n' \
+    > "$p/app/src/main/kotlin/xyz/rycerz/apofis/media/AddonStatus.kt"
+pin_commit 'two app protocol declarations'
+pin_bad "pin: two APP_PROTOCOL lines write the empty line" "protocol check failed"
+
+pin_fresh; printf 'const val APP_PROTOCOL = 1 // x\n' \
+    > "$p/app/src/main/kotlin/xyz/rycerz/apofis/media/AddonStatus.kt"
+pin_commit 'commented app protocol declaration'
+pin_bad "pin: a malformed APP_PROTOCOL line writes the empty line" "protocol check failed"
+
+pin_fresh; printf 'PROTOCOL = 2\n' > "$p/server/apofis-media/media_core.py"
+pin_commit 'different protocol versions'
+pin_bad "pin: PROTOCOL unequal to APP_PROTOCOL writes the empty line" "protocol check failed"
+
+pin_fresh; printf 'kind: standalone\n' > "$p/server/apofis-media/plugin.yaml"
+pin_commit 'manifest without name'
+pin_bad "pin: a missing name: apofis-media writes the empty line" "plugin manifest check failed"
+
+pin_fresh; printf 'name: apofis-media\n' > "$p/server/apofis-media/plugin.yaml"
+pin_commit 'manifest without kind'
+pin_bad "pin: a missing kind: standalone writes the empty line" "plugin manifest check failed"
+
+pin_fresh; printf 'def other(ctx):\n    pass\n' > "$p/server/apofis-media/__init__.py"
+pin_commit 'no register entry point'
+pin_bad "pin: no def register(ctx line writes the empty line" "register check failed"
+
+pin_fresh; git -C "$p" rm -q --cached server/apofis-media/__init__.py
+git -C "$p" commit -q -m 'entry point absent at the commit'
+pin_sha=$(git -C "$p" rev-parse HEAD)
+pin_bad "pin: a file missing at the commit writes the empty line" "register check failed"
+
+pin_fresh; printf 'PROTOCOL = 2\n' > "$p/server/apofis-media/media_core.py"
+pin_good "pin: a PROTOCOL changed only in the working tree is not read"
+
+pin_fresh; pin_env="$tmp/pin-missing-$pin_n/env"
+check "pin: an unwritable GITHUB_ENV fails" "$(st pin_run)" 1
+check "  pin: an unwritable GITHUB_ENV: one error" "$(pin_errors)" 1
+check "  pin: an unwritable GITHUB_ENV: fixed error" "$(pin_error_text)" "::error::APOFIS_COMMIT could not be written"
+
+pin_fresh
+check "pin: an unset GITHUB_ENV fails" "$(st pin_unset)" 1
+check "  pin: an unset GITHUB_ENV: one error" "$(pin_errors)" 1
+check "  pin: an unset GITHUB_ENV: fixed error" "$(pin_error_text)" "::error::APOFIS_COMMIT could not be written"
+
 exit "$fail"
