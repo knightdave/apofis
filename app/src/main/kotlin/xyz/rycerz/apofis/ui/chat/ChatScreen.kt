@@ -546,7 +546,10 @@ fun ChatScreen(
         measure
     }
     // Controls inside the layout (the bar slots' buttons, the approval's More) reach the same gate.
-    CompositionLocalProvider(LocalChatGate provides passGate, LocalImageOpen provides openImage, LocalOverlays provides overlays) {
+    // The coordinator from the screen's own actions: the gated wrapper keeps the interface's null, and it is not an action.
+    CompositionLocalProvider(
+        LocalChatGate provides passGate, LocalImageOpen provides openImage, LocalOverlays provides overlays, LocalAttachments provides actions.attachments,
+    ) {
         SubcomposeLayout(
             modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).testTag("chat.key:${state.sessionKey}").semantics { isTraversalGroup = true }, // the end-to-end tests read the open chat's key here
             policy,
