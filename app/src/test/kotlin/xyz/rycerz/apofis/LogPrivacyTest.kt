@@ -59,8 +59,11 @@ import xyz.rycerz.apofis.db.AppDatabase
 import xyz.rycerz.apofis.db.SessionEntity
 import xyz.rycerz.apofis.images.Encoded
 import xyz.rycerz.apofis.images.ImageInput
+import xyz.rycerz.apofis.images.ImageStore
 import xyz.rycerz.apofis.images.RouteProvider
 import xyz.rycerz.apofis.images.toUploadJpeg
+import xyz.rycerz.apofis.media.AgentFiles
+import xyz.rycerz.apofis.media.AttachmentState
 import xyz.rycerz.apofis.run.RunFollower
 import xyz.rycerz.apofis.settings.Credentials
 import xyz.rycerz.apofis.share.ShareIntent
@@ -92,13 +95,15 @@ private const val FILE = "cnry-file-9d5.jpg"
 private const val SERVER_CODE = "cnry_server_0c3" // a code the client keeps ([a-z0-9_]{1,64})
 private const val SERVER_TEXT = "cnry-server-msg-0c3" // free text in the server's error answers
 private const val KEY = "cnry-key-7b1"
+private const val PICTURE = "/srv/cnry-picture-2b6/chart.png" // a picture path the agent named, fetched from the add-on
+private const val PING_READY = """{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png","jpeg","gif","webp"]}"""
 
 /**
  * What a user typed or a server sent never reaches a log. (a) A census pins the exact text of every log line in the
- * app, so a new or changed line fails until it is reviewed. (b) Canaries driven through send, image decode, share and
- * delete under Robolectric's log capture appear in no captured line. The send, delete and leave paths can log only
- * through the container's handler for uncaught failures, which this hand-built graph does not install: for them (b)
- * shows only that nothing is logged, and (a) is the guarantee. The push endpoint is covered by
+ * app, so a new or changed line fails until it is reviewed. (b) Canaries driven through send, image decode, share,
+ * delete and a picture fetch under Robolectric's log capture appear in no captured line. The send, delete and leave
+ * paths can log only through the container's handler for uncaught failures, which this hand-built graph does not
+ * install: for them (b) shows only that nothing is logged, and (a) is the guarantee. The push endpoint is covered by
  * PushRegistrarTest.endpointNeverLogged.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -309,7 +314,7 @@ class LogPrivacyTest {
 
         // A share whose stream fails to open: its ApofisShare line is written, with the reason only.
         val share = readShare(app, ShareIntent.Images(listOf(Uri.parse(URI)), 0, CAPTION))
-        assertEquals(CAPTION, share.text)
+        assertTrue("the share text is not the caption", share.text == CAPTION)
         assertTrue(NoteKind.SHARE_IMAGES_FAILED in share.notes)
 
         // Leaving a temporary chat whose DELETE fails, then the drawer's Delete answered 500.
@@ -329,12 +334,27 @@ class LogPrivacyTest {
         connectionIdle() // a failed delete or leave starts work in the connection's scope: read the sinks after it
         assertTrue(db.sessionDao().get(SID) != null && db.sessionDao().get(TEMP) != null) // both failed and stayed
 
+        // A picture the agent named, fetched from the add-on of this connection: the ping says READY and the file route
+        // answers 500 with the path in the server's text. Nothing of it may reach a log.
+        routes["GET /apofis-media/v1/ping"] = { MockResponse.Builder().code(200).body(PING_READY).addHeader("Content-Type", "application/json").build() }
+        routes["POST /apofis-media/v1/file"] = {
+            MockResponse.Builder().code(500).body("""{"error":{"code":"$SERVER_CODE","message":"$SERVER_TEXT $PICTURE"}}""").addHeader("Content-Type", "application/json").build()
+        }
+        val pictures = AgentFiles(connected.api, db, ImageStore(File(app.cacheDir, "agent-pictures"), System::currentTimeMillis), scope)
+        await { pictures.forChat(SID).state("r1", PICTURE).first { it == AttachmentState.Failed } }
+        assertTrue(requests.any { it.target == "/apofis-media/v1/file" && PICTURE in it.body!!.utf8() }) // the canary went out
+        connectionIdle() // the fetch's ping and coordinator have ended: read the sinks after them
+
         val logs = ShadowLog.getLogs()
         val logged = logs.joinToString("\n") { "${it.tag} ${it.msg} ${it.throwable?.stackTraceToString()}" } +
             uncaught.joinToString("\n") { it.stackTraceToString() } // the fixture's scope collects what nothing caught
-        assertTrue("the capture works: $logged", logs.any { it.tag == "ApofisShare" && it.msg == "image UNREADABLE" })
-        for (canary in listOf(TEXT, CAPTION, MODEL, TITLE, SID, TEMP, URI, FILE, SERVER_CODE, SERVER_TEXT, KEY, digest.take(16), "cnry")) {
-            assertFalse("$canary logged", canary in logged)
-        }
+        // A failure names the field, never the value and never the captured text: both hold canaries.
+        assertTrue("the capture control is missing: no share line was captured", logs.any { it.tag == "ApofisShare" && it.msg == "image UNREADABLE" })
+        val canaries = listOf(
+            TEXT to "typed text", CAPTION to "caption", MODEL to "model", TITLE to "title", SID to "chat key", TEMP to "temporary chat key",
+            URI to "content URI", FILE to "file name", SERVER_CODE to "server error code", SERVER_TEXT to "server text", KEY to "API key",
+            PICTURE to "picture path", digest.take(16) to "digest prefix", "cnry" to "canary marker",
+        )
+        for ((canary, field) in canaries) assertFalse("the $field is in a captured line", canary in logged)
     }
 }
