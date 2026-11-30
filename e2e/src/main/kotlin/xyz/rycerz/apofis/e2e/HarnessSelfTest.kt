@@ -84,6 +84,19 @@ class HarnessSelfTest {
     }
 
     @Test
+    fun attachmentRowIsItsReplysItem() {
+        // A reply that is only a tag line hides its text and shows its attachment row alone: that row is the item right
+        // after the prompt's, so it is found as this prompt's reply.
+        val only = Screen().apply { user("u1", PROMPT); item("attachment:r12/a0", "Image: chart.png") }
+        val tree = only.tree()
+        assertEquals("r12", tree.replyAfter(PROMPT))
+        assertEquals(listOf("r12"), tree.items().filter { it.kind == "reply" }.map { it.key })
+        // The attachment of another turn (a user item comes between the prompt and it) is not this prompt's reply.
+        val other = Screen().apply { user("u1", PROMPT); user("u2", "Next message"); item("attachment:r14/a0", "Image: other.png") }
+        assertNull(other.tree().replyAfter(PROMPT))
+    }
+
+    @Test
     fun replyTextJoinsOnlyThatReplysRows() {
         val s = Screen().apply { user("u1", PROMPT); text("r2", "first", "b0/c0"); text("r2", "second $MARKER", "b1/c0"); text("r22", "other") }
         assertEquals("first\nsecond $MARKER", s.tree().replyText("r2"))

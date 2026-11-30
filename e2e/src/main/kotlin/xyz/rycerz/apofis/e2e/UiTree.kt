@@ -25,7 +25,9 @@ data class UiNode(
 
 /**
  * One chat item as the app tags it (`user:<key>`, `reply:<replyKey>/<row>`, `step:<replyKey>:<index>:<tool>`
- * (a reasoning step has no tool part), `notice:<key>`; item keys never contain a colon): [kind] is user, reply or notice; a reply's steps and text rows share the reply's [key].
+ * (a reasoning step has no tool part), `attachment:<replyKey>/a<index>` (a picture or file row of a stored reply),
+ * `notice:<key>`; item keys never contain a colon): [kind] is user, reply or notice; a reply's steps, text rows and
+ * attachment rows share the reply's [key].
  */
 data class Item(val kind: String, val key: String, val node: UiNode)
 
@@ -51,7 +53,8 @@ class UiTree(val nodes: List<UiNode>) {
 
     /**
      * The tagged chat items in list order. The order of the list is the only use of position: items are sorted by
-     * their top edge, which in a vertical list is the order of the items themselves.
+     * their top edge, which in a vertical list is the order of the items themselves. A reply key is `r<row id>` and
+     * holds no slash, so a row tag (`reply:<key>/<row>`, `attachment:<key>/a<index>`) is cut at its first slash.
      */
     fun items(): List<Item> = nodes.mapNotNull { n ->
         val id = n.resId ?: return@mapNotNull null
@@ -59,6 +62,7 @@ class UiTree(val nodes: List<UiNode>) {
             id.startsWith("user:") -> Item("user", id.removePrefix("user:"), n)
             id.startsWith("reply:") -> Item("reply", id.removePrefix("reply:").substringBefore('/'), n)
             id.startsWith("step:") -> Item("reply", id.removePrefix("step:").substringBefore(':'), n)
+            id.startsWith("attachment:") -> Item("reply", id.removePrefix("attachment:").substringBefore('/'), n)
             id.startsWith("notice:") -> Item("notice", id.removePrefix("notice:"), n)
             else -> null
         }

@@ -9,6 +9,7 @@
 #   tools/emulator/run-e2e.sh --push-model        the three model scenarios of Milestone 3 (at most 3 model starts)
 #   tools/emulator/run-e2e.sh --m4                the Milestone 4 share and temporary chat scenarios, no live transport, no model run
 #   tools/emulator/run-e2e.sh --m4-model          the four model scenarios of Milestone 4 (at most 4 model starts)
+#   tools/emulator/run-e2e.sh --m5-model          the one picture method of Milestone 5: one model start, its own ledger, the add-on READY first
 #
 # Runs on the build host; it calls itself on the emulator host with --remote and --in-shell (internal).
 # tools/emulator/run-e2e-selftest.sh sources it (APOFIS_E2E_LIB=1) to test its safeguards without any host.
@@ -59,7 +60,7 @@ SELFTESTS=(approvalBlockIsDetectedByItsHeadingOnly replyIsTheItemRightAfterThePr
   pushProofNeedsOnePushSettlementAfterTheDelivery recordMatchesTheAppsOwnIntentExactly revealScrollsFirstAndJudgesProgressByWhatIsShown
   anObservationFinishingAfterTheDeadlineDoesNotCount anEvidenceFailureInsideTheDeadlineWaitEscapes settingsRowValueIsAWholeSegment
   leaveNeedsEveryDeletedIdProvedThisRuns modelChoiceOutcomeNeedsItsEvidence storedImageRowIsReducedToItsStructure drawerPagesMergeOnTheirOverlap
-  quietWaitNamesItsStepOnly aRunRecordAnsweredAfterTheLimitDoesNotCount)
+  quietWaitNamesItsStepOnly aRunRecordAnsweredAfterTheLimitDoesNotCount attachmentRowIsItsReplysItem)
 EVIDENCE=(2-airplane-offline 5-offline-waiting) # interruption screenshots, required with their scenarios
 # Milestone 3. The push scenarios (PushE2eTest) get push provisioning: a host-minted install id each, a fake ntfy and its
 # tunnel. Gate 1's start no model run.
@@ -70,10 +71,13 @@ PUSH_ALL=("${PUSH_TESTS[@]}" pushWakesKilledApp)
 # fresh run). Their selections reserve the bound in the shared ledger before instrumentation.
 PUSH_MODEL=(PushE2eTest#pushWakesKilledApp SurvivalE2eTest#connectAndChat SurvivalE2eTest#replySurvivesProcessDeath)
 declare -A MODEL_BOUND=([PushE2eTest#pushWakesKilledApp]=1 [SurvivalE2eTest#connectAndChat]=1 [SurvivalE2eTest#replySurvivesProcessDeath]=1
-  [ImageE2eTest#imageSendConfirms]=1 [M4E2eTest#temporaryChatGoneAfterLeaving]=1 [M4E2eTest#modelChoiceReachesRun]=1)
+  [ImageE2eTest#imageSendConfirms]=1 [M4E2eTest#temporaryChatGoneAfterLeaving]=1 [M4E2eTest#modelChoiceReachesRun]=1
+  [PictureE2eTest#agentPictureShows]=1)
 # Milestone 4: every model method reserves here (Milestone 3's ledger, model-budget-m3, is closed and stays untouched).
 LEDGER=$HOME/.local/state/apofis-e2e/model-budget-m4 # shared by every worktree, outside any checkout
 LEDGER_LIMIT=10
+# Milestone 5: --m5-model has its own ledger beside it (model-budget-m5, limit 1; ledger_for picks it for that mode alone).
+M5_MODEL=(PictureE2eTest#agentPictureShows)
 # Milestone 4. --m4 runs these with no live transport (0 model starts); --m4-model these, in the table's order.
 M4_TESTS=(ShareE2eTest#shareTextAndImageOpensNewChat ShareE2eTest#pixelCapJustOverRefused M4E2eTest#temporaryToggleMarks)
 M4_MODEL=(ImageE2eTest#imageSendConfirms M4E2eTest#temporaryChatGoneAfterLeaving M4E2eTest#modelChoiceReachesRun SurvivalE2eTest#replySurvivesProcessDeath)
@@ -300,17 +304,19 @@ bg() { "$@" </dev/null {proto}<&- & child=$!; local rc=0; wait "$child" || rc=$?
 adb() { bounded "${ADB_TIMEOUT:-60}" "$ADB_BIN" "$@" </dev/null; }
 free_port() { local o; o=$(ss -Hltn "sport = :$1") || rdie ss; [ -z "$o" ]; }
 
-# The am instrument filter of a selection. --full (all) never runs the push scenarios (they need push provisioning) nor
-# the Milestone 4 classes (their model methods need a reservation, their share methods no live transport).
+# The am instrument filter of a selection. --full (all) never runs the push scenarios (they need push provisioning), the
+# Milestone 4 classes (their model methods need a reservation, their share methods no live transport) nor the Milestone 5
+# class (its one method needs the readiness gate and its own reservation).
 instrument_filter() {
   local f
   case $1 in
-    all) echo "-e package $PKG -e notClass $PKG.PushE2eTest,$PKG.ImageE2eTest,$PKG.M4E2eTest,$PKG.ShareE2eTest" ;;
+    all) echo "-e package $PKG -e notClass $PKG.PushE2eTest,$PKG.ImageE2eTest,$PKG.M4E2eTest,$PKG.ShareE2eTest,$PKG.PictureE2eTest" ;;
     smoke) echo "-e class $PKG.SmokeE2eTest,$PKG.HarnessSelfTest" ;;
     push) f=$(printf "$PKG.PushE2eTest#%s," "${PUSH_TESTS[@]}"); echo "-e class ${f%,}" ;;
     push-model) f=$(printf "$PKG.%s," "${PUSH_MODEL[@]}"); echo "-e class ${f%,}" ;;
     m4) f=$(printf "$PKG.%s," "${M4_TESTS[@]}"); echo "-e class ${f%,}" ;;
     m4-model) f=$(printf "$PKG.%s," "${M4_MODEL[@]}"); echo "-e class ${f%,}" ;;
+    m5-model) echo "-e class $PKG.PictureE2eTest#agentPictureShows" ;;
     *) echo "-e class $PKG.$1" ;;
   esac
 }
@@ -324,7 +330,7 @@ push_args_ok() {
 remote() {
   local tests=$1 tunnel_port=$2 run_id=$3 nonce=$4 push_port=$5 push_topic=$6 push_installs=$7 d
   no_core_dumps || rdie core
-  [[ $tests =~ ^(all|smoke|push|push-model|m4|m4-model|[A-Za-z0-9_#]+)$ && $tunnel_port =~ ^[0-9]+$ && $run_id =~ ^$RUNID_RE$ && $nonce =~ ^[0-9a-f]{8}$ ]] ||
+  [[ $tests =~ ^(all|smoke|push|push-model|m4|m4-model|m5-model|[A-Za-z0-9_#]+)$ && $tunnel_port =~ ^[0-9]+$ && $run_id =~ ^$RUNID_RE$ && $nonce =~ ^[0-9a-f]{8}$ ]] ||
     rdie args
   push_args_ok "$push_port" "$push_topic" "$push_installs" || rdie args
   root=$HOME/$REMOTE_DIR
@@ -652,9 +658,13 @@ key_patterns() {
   printf '%s\n' "${#p[@]}" "${p[@]}"
 }
 
-# hermes <method> <path> <body-file>: calls the Hermes API on the build host; prints the HTTP status.
+# hermes <method> <path> <body-file>: calls the Hermes API on the build host; prints the HTTP status. In --m5-model it
+# uses none of the user's curl configuration (-q, which must come first) and no proxy: either could send the key off this
+# host. Every other selection's call is unchanged.
 hermes() {
-  bounded 30 curl -s -m 20 -o "$3" -w '%{http_code}' -X "$1" -H @<(printf 'Authorization: Bearer %s\n' "$key") \
+  local own=()
+  [ "$mode" != m5-model ] || own=(-q --noproxy '*')
+  bounded 30 curl "${own[@]}" -s -m 20 -o "$3" -w '%{http_code}' -X "$1" -H @<(printf 'Authorization: Bearer %s\n' "$key") \
     "http://127.0.0.1:$HERMES_PORT/$2"
 }
 
@@ -684,6 +694,8 @@ steer_ok_json() { jq -e --arg id "$1" --arg text "$2" --arg end $'\n[/OUT-OF-BAN
 # ids is first proved to be this run's (a GET on that id returns that id, an app id, with this run's nonce in its
 # title). Then, for the steer scenario, its record must show the steered turn; for a journaled run of a complete
 # entry's chat, its status must name that session and be cancelled. Then the session is deleted and checked gone.
+# --m5-model alone keeps: its journal must be exactly its one scenario's complete entry, nothing is deleted, and every
+# verified id of that chat is logged as kept for the owner's phone check.
 check_sessions() {
   local l k id ids scen run body ok=0 n code steer_ok='' stop_ok='' verified=() v bad='' entries=() keys=' ' s sends chats
   if [ -z "$key_sent_local" ]; then log "sessions: the key never left this host, so the app created none"; return 0; fi
@@ -697,7 +709,7 @@ check_sessions() {
   local rf=$E2E_OUT/$run_id/results.txt passed=''
   if [ -n "$published" ] && [ -f "$rf" ] && [ -r "$rf" ] && [ -s "$rf" ] &&
     { grep -qvE '^[A-Za-z0-9]+\.[A-Za-z0-9]+ (PASS|FAIL)$' "$rf"; [ "$?" = 1 ]; }; then # 1: no malformed row; 2: grep failed
-    passed=$(sed -nE 's/^(SurvivalE2eTest\.([A-Za-z]*)|PushE2eTest\.(pushWakesKilledApp)|ImageE2eTest\.(imageSendConfirms)|M4E2eTest\.(temporaryChatGoneAfterLeaving|modelChoiceReachesRun)) PASS$/\2\3\4\5/p' "$rf") ||
+    passed=$(sed -nE 's/^(SurvivalE2eTest\.([A-Za-z]*)|PushE2eTest\.(pushWakesKilledApp)|ImageE2eTest\.(imageSendConfirms)|M4E2eTest\.(temporaryChatGoneAfterLeaving|modelChoiceReachesRun)|PictureE2eTest\.(agentPictureShows)) PASS$/\2\3\4\5\6/p' "$rf") ||
       { passed=''; bad=1; }
     # The list must be exactly what the instrumentation itself reported, from the same verified copy: a list that
     # disagrees proves nothing about which scenarios sent. No server id is ever inferred from a test name.
@@ -721,12 +733,18 @@ check_sessions() {
   done
   # --m4's methods run with no live transport: any journal line means one of their requests may have reached the server.
   if [ "$mode" = m4 ] && [ "${#journal[@]}" != 0 ]; then log "FAILED: --m4 runs with no live transport, yet its journal names a server session"; ok=1; fi
+  # --m5-model keeps its one chat (below): its journal must be exactly that scenario's complete entry, an empty one
+  # included. After the key was handed over, a failed method does not prove that it failed before it sent.
+  if [ "$mode" = m5-model ] &&
+    { [ "${#journal[@]}" != 2 ] || [ "${#entries[@]}" != 1 ] || [ "${entries[0]%% *}" != agentPictureShows ]; }; then bad=1; fi
   if [ -n "$bad" ]; then
     log "FAILED: the session journal is missing a line, or a line is incomplete or unmatched; sessions this run created may remain on the server (only complete entries are checked and deleted)"
     ok=1
   elif [ "${#journal[@]}" = 0 ]; then
     log "sessions: the journal is complete and empty (nothing was sent)"
   fi
+  # --m5-model verifies, keeps and deletes only on that one complete entry: after any other journal nothing is touched.
+  if [ "$mode" = m5-model ]; then [ -z "$bad" ] || return 1; fi
   body=$(mktemp)
   for l in "${entries[@]}"; do
     read -r scen k ids <<<"$l"
@@ -774,6 +792,17 @@ check_sessions() {
     log "FAILED: server: a journaled run names a session that is not this run's; not read"
     ok=1
   done
+  if [ "$mode" = m5-model ]; then
+    # The run's one chat stays for the owner's phone check: every verified id of it is named, nothing is deleted. With
+    # no verified id (all gone, or none answered with this run's identity) the run fails: no chat is kept.
+    if [ "${#verified[@]}" = 0 ]; then
+      log "FAILED: sessions: no verified chat is kept for the phone check (every id of the chat was gone or not this run's); nothing deleted"
+      ok=1
+    fi
+    for id in "${verified[@]}"; do log "sessions: $id kept for the phone check"; done
+    rm -f "$body"
+    return "$ok"
+  fi
   for id in "${verified[@]}"; do
     for n in 1 2 3 4 5 6; do
       code=$(hermes DELETE "api/sessions/$id" "$body") || code=error
@@ -809,7 +838,8 @@ known_test() {
 # push (the PushE2eTest methods: they get push provisioning), models (the model-starting methods, whose bounds the
 # ledger reserves) and model_capable (anything that can start a model run, ledgered or not, prints the hook warning).
 # --smoke, --full, --scenario and --test of the other tests keep their behaviour; --full never selects a push test; a
-# suite name is never a --test argument. Fails for anything else, before any side effect.
+# suite name is never a --test argument. Fails for anything else, before any side effect. --m5-model is the only way
+# into the picture method.
 select_tests() {
   local m=$1 a=${2:-} t
   push=() models=() model_capable=1 tests=
@@ -823,12 +853,14 @@ select_tests() {
     push-model) tests=push-model push=(pushWakesKilledApp) models=("${PUSH_MODEL[@]}") ;;
     m4) tests=m4 model_capable='' ;;
     m4-model) tests=m4-model models=("${M4_MODEL[@]}") ;;
+    m5-model) tests=m5-model models=("${M5_MODEL[@]}") ;; # Milestone 5: its readiness gate runs before the reservation
     test)
       known_test "$a" || return 1
       tests=$a
       case $a in
         PushE2eTest#*) push=("${a#PushE2eTest#}") ;;
         PushE2eTest | ImageE2eTest | M4E2eTest) return 1 ;; # the class would run a model method without its reservation
+        PictureE2eTest | PictureE2eTest#*) return 1 ;; # entered through --m5-model only: its readiness gate runs first
       esac
       [ -z "${MODEL_BOUND[$a]+x}" ] || models=("$a")
       case $a in SmokeE2eTest | SmokeE2eTest#* | HarnessSelfTest | HarnessSelfTest#* | PushE2eTest#connectorLifecycle | \
@@ -1074,10 +1106,10 @@ observe_starts() {
   local m
   for m in "${owned[@]}"; do
     if [ -n "$key_sent_local" ]; then log "ledger: $m stays at its reserved ${MODEL_BOUND[$m]} (the key was handed to the device)"
-    elif ledger_release "$LEDGER" "$run_id" "$m"; then log "ledger: $m released (the key never left this host)"
+    elif quiet_m5 ledger_release "$LEDGER" "$run_id" "$m"; then log "ledger: $m released (the key never left this host)"
     else log "FAILED: ledger: could not release the reservation of $m"; return 1; fi
   done
-  [ "${#owned[@]}" = 0 ] || log "ledger: $(ledger_total "$LEDGER" || echo unknown) of $LEDGER_LIMIT model starts counted for Milestone 4"
+  [ "${#owned[@]}" = 0 ] || log "ledger: $(quiet_m5 ledger_total "$LEDGER" || echo unknown) of $LEDGER_LIMIT model starts counted for $(ledger_milestone "$mode")"
 }
 
 # Lists the user's home and config entries and /tmp entries owned by the user on the emulator host (never printed).
@@ -1160,7 +1192,8 @@ postcheck() {
 }
 
 # Removes what this run left in build/e2e unverified and its temp files, and stops the cleanup's watchdog.
-# Fails when the incoming directory could not be removed (drop_incoming names it).
+# Fails when the incoming directory could not be removed (drop_incoming names it), and in --m5-model also when the run's
+# temp directory stays although nothing of it is kept on purpose (a fixed line). The directory's name is never printed.
 end_local() {
   local r=0
   drop_incoming || r=1
@@ -1171,7 +1204,18 @@ end_local() {
   fi
   # The push directory (the fake's run directory, its log, the run-private homes) goes once the fake is gone.
   if [ -n "$push_dir" ] && [ -z "$fake_pid" ] && [ -z "$keep_push" ]; then remove_tree "$push_dir" || { log "FAILED: could not remove $push_dir"; r=1; }; push_dir=''; fi
-  if [ -n "$tmp" ]; then rm -f "$tmp/in" "$tmp/out" "$tmp/wd" "$tmp/before.txt" "$tmp/after.txt" "$tmp/files" "$tmp/m4-read.json"; rmdir "$tmp"; tmp=''; fi
+  if [ -n "$tmp" ]; then
+    # The gate's body file and header dump are among them (still here when the gate could not remove them). Nothing of
+    # this removal prints: a helper's diagnostic names the path.
+    rm -f "$tmp/in" "$tmp/out" "$tmp/wd" "$tmp/before.txt" "$tmp/after.txt" "$tmp/files" "$tmp/m4-read.json" "$tmp/ping" \
+      "$tmp/ping.headers" 2>/dev/null
+    if ! rmdir "$tmp" 2>/dev/null && [ "$mode" = m5-model ] && [ -z "$keep_push" ]; then
+      # Kept push evidence keeps the directory too: that was said when the fake stopped.
+      log "FAILED: could not remove the run's temp directory (its name is not printed): a file of this run is still in it; remove the directory by hand"
+      r=1
+    fi
+    tmp=''
+  fi
   return "$r"
 }
 
@@ -1449,7 +1493,7 @@ reported_rows() {
 
 # Requires every expected test to have run and passed with its evidence, and every test that ran to have passed.
 evaluate() {
-  local dir=$1 res expected=() t c bad=0 m
+  local dir=$1 res expected=() t c bad=0 m n
   [ -f "$dir/instrument.txt" ] || { log "  missing instrument.txt"; return 1; }
   res=$(results "$dir/instrument.txt")
   case $mode in
@@ -1462,6 +1506,7 @@ evaluate() {
     push-model) expected=("${PUSH_MODEL[@]}") ;;
     m4) expected=("${M4_TESTS[@]}") ;;
     m4-model) expected=("${M4_MODEL[@]}") ;;
+    m5-model) expected=("${M5_MODEL[@]}") ;;
   esac
   if [[ $mode == smoke || $mode == full ]]; then for t in "${SELFTESTS[@]}"; do expected+=("HarnessSelfTest#$t"); done; fi
   log "results:"
@@ -1469,6 +1514,15 @@ evaluate() {
     [ "$t" = INSTRUMENTATION_CODE ] && continue
     case $c in 0) log "  pass  $t" ;; -3) log "  SKIP  $t"; bad=1 ;; *) log "  FAIL  $t (code $c)"; bad=1 ;; esac
   done <<<"$res"
+  # --m5-model runs exactly its one method: the instrumentation reports exactly one test row, and it is that method's
+  # pass. Any other test fails the run, passed or not, and so does the one method reported twice.
+  if [ "$mode" = m5-model ]; then
+    n=$(grep -v '^INSTRUMENTATION_CODE ' <<<"$res" | grep -c .) || n=0
+    [ "$n" = 1 ] || { log "  FAIL  $n test rows where --m5-model runs exactly one"; bad=1; }
+    while read -r t _; do
+      [ "$t" = INSTRUMENTATION_CODE ] || [ "$t" = "${expected[0]}" ] || { log "  FAIL  $t: not the one method --m5-model selects"; bad=1; }
+    done <<<"$res"
+  fi
   grep -qx 'INSTRUMENTATION_CODE -1' <<<"$res" || { log "  the instrumentation did not complete (no INSTRUMENTATION_CODE: -1)"; bad=1; }
   grep -qv INSTRUMENTATION_CODE <<<"$res" || { log "  no test ran"; bad=1; }
   for t in "${expected[@]}"; do
@@ -1547,8 +1601,269 @@ m4_server_reads() {
   log "server read api/model/options: $v"
 }
 
+# ---------------------------------------------------------------- Milestone 5: the ledger of --m5-model, its readiness gate
+
+# ledger_for <mode>: the ledger of a selection. m5-model alone has its own (model-budget-m5 beside the current ledger
+# file, limit 1); every other mode leaves LEDGER and LEDGER_LIMIT as they are, also the ones a test injected.
+ledger_for() {
+  [ "$1" = m5-model ] || return 0
+  LEDGER=${LEDGER%/*}/model-budget-m5
+  LEDGER_LIMIT=1
+}
+
+# ledger_milestone <mode>: the milestone the selected ledger counts for (the summary line of the cleanup).
+ledger_milestone() { [ "$1" = m5-model ] && echo "Milestone 5" || echo "Milestone 4"; }
+
+# The READY rules of the add-on's ping, the app's own (HermesApi.pingOf), read by python3 -I from the body the shell
+# has counted. First the text: strict UTF-8, and by the scanner of the app (HermesApi.isJson) exactly one RFC 8259
+# JSON value at most 400 containers deep (the outer one counted). A byte order mark is not JSON and an invalid sequence
+# is not UTF-8; NaN, Infinity and -Infinity are no JSON numbers, also in a member the rules below ignore; and nesting
+# past the bound is refused also inside a duplicate member that a later one overwrites. (The decoder of Python alone
+# would accept all of that.) Then the tree, where a duplicate member keeps its last value, as in the app: a JSON
+# object; name the string "apofis-media"; protocol the integer 1; ready the literal true; max_bytes an integer above
+# 0; types an array of strings that holds "png". type(x) is int refuses a boolean (true), a float (1.0, 1e0) and a
+# string ("1"); an integer too large for 64 bits is still an integer. Prints the class and nothing else.
+# Before the body, the answer's headers (argument 1; the body is argument 2), as curl dumped them with -D. The app asks
+# for the body unencoded and refuses a 200 whose Content-Encoding is anything but identity before it reads the body
+# (HermesApi.mediaPing: Response.encoded); the gate's curl asks for the same. The reader takes a dump only when all of
+# it, at most 256 KiB, has one grammar, and refuses everything else: zero or more informational blocks (status 1xx, but
+# not 101), then exactly one final block, a 200, then nothing (no second final status, no trailer block, no
+# unterminated line). A block is a status line (its version spelled HTTP/1.0, HTTP/1.1, HTTP/2 or HTTP/3), field lines
+# and one empty line; every line ends in LF, a CR before it allowed; a field line is a name of token characters,
+# directly a colon, then printable ASCII and tabs (so no folded line, no blank before the colon and no byte above
+# 0x7E). Every Content-Encoding line of the final block (the name
+# without regard to case, the value without the blanks around it) must say identity, each on its own: a list in one
+# value is no identity. The headers are never printed.
+# shellcheck disable=SC2016 # python code
+PING_RULES='
+import json, re, sys
+
+MAX_DEPTH = 400  # containers, the outer one counted: the bound of the app
+HEAD_MAX = 256 * 1024  # bytes of the dumped headers read at most
+# The grammar of the dumped headers. TEXT: printable ASCII and tabs. FIELDS: lines of a token name, a colon and TEXT.
+TEXT = rb"[\t -~]*"
+EOL = rb"\r?\n"
+VERSION = rb"HTTP/(?:1\.[01]|[23]) "  # as curl writes the versions the app speaks
+REASON = rb"(?: " + TEXT + rb")?" + EOL
+FIELDS = rb"(?:[-!#$%&\x27*+.^_`|~0-9A-Za-z]+:" + TEXT + EOL + rb")*"
+# The whole dump: informational blocks (1xx, not 101), the one final block, a 200 (group 1: its field lines), the end.
+DUMP = re.compile(rb"(?:" + VERSION + rb"(?!101)1[0-9]{2}" + REASON + FIELDS + EOL + rb")*"
+                  + VERSION + rb"200" + REASON + rb"(" + FIELDS + rb")" + EOL)
+
+
+def is_json(s):
+    """The scanner of the app (HermesApi.isJson): True when s is exactly one RFC 8259 JSON value at most MAX_DEPTH
+    containers deep. It recurses at most MAX_DEPTH times: the bound is checked before a container is entered."""
+    i = 0
+    end = len(s)
+
+    def at(c):
+        return i < end and s[i] == c
+
+    def eat(c):
+        nonlocal i
+        if at(c):
+            i += 1
+            return True
+        return False
+
+    def ws():
+        nonlocal i
+        while i < end and s[i] in " \t\n\r":
+            i += 1
+
+    def digits():
+        nonlocal i
+        start = i
+        while i < end and "0" <= s[i] <= "9":
+            i += 1
+        return i > start
+
+    def hex_digit(c):
+        return "0" <= c <= "9" or "a" <= c <= "f" or "A" <= c <= "F"
+
+    def string():
+        nonlocal i
+        if not eat("\""):
+            return False
+        while i < end:
+            c = s[i]
+            i += 1
+            if c == "\"":
+                return True
+            if c < " ":
+                return False
+            if c == "\\":
+                if eat("u"):
+                    if i + 4 <= end and all(hex_digit(s[k]) for k in range(i, i + 4)):
+                        i += 4
+                    else:
+                        return False
+                elif i < end and s[i] in "\"\\/bfnrt":
+                    i += 1
+                else:
+                    return False
+        return False
+
+    def number():
+        eat("-")
+        if not eat("0") and not digits():
+            return False
+        if eat(".") and not digits():
+            return False
+        if eat("e") or eat("E"):
+            if not eat("+"):
+                eat("-")
+            if not digits():
+                return False
+        return True
+
+    def literal(word):
+        nonlocal i
+        if s.startswith(word, i):
+            i += len(word)
+            return True
+        return False
+
+    def value(depth):
+        nonlocal i
+        ws()
+        if at("{") or at("["):
+            if depth >= MAX_DEPTH:
+                return False
+            if eat("{"):
+                close = "}"
+            else:
+                i += 1
+                close = "]"
+            ws()
+            if eat(close):
+                ws()
+                return True
+            while True:
+                ws()
+                if close == "}":
+                    if not string():
+                        return False
+                    ws()
+                    if not eat(":"):
+                        return False
+                if not value(depth + 1):
+                    return False
+                if not eat(","):
+                    break
+            ok = eat(close)
+        elif at("\""):
+            ok = string()
+        elif at("t"):
+            ok = literal("true")
+        elif at("f"):
+            ok = literal("false")
+        elif at("n"):
+            ok = literal("null")
+        else:
+            ok = number()
+        ws()
+        return ok
+
+    return value(0) and i == end
+
+
+def encoded(path):
+    """The rule of the app for a 200 (HermesApi: Response.encoded) on the headers curl dumped with -D: True unless they
+    were read whole, are one DUMP from the first byte to the last, and every Content-Encoding value of its final block
+    is "identity"."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(HEAD_MAX + 1)
+    except Exception:
+        return True
+    dump = DUMP.fullmatch(data) if len(data) <= HEAD_MAX else None
+    if dump is None:
+        return True
+    fields = (line.partition(b":") for line in dump[1].split(b"\n"))
+    return any(v.strip().lower() != b"identity" for name, _, v in fields if name.lower() == b"content-encoding")
+
+
+try:
+    plain = not encoded(sys.argv[1])
+    with open(sys.argv[2], "rb") as f:
+        text = f.read(4097).decode("utf-8")  # strict; a byte order mark stays and is no JSON
+    o = json.loads(text) if is_json(text) else None
+    ok = plain and (type(o) is dict and o.get("name") == "apofis-media"
+          and type(o.get("protocol")) is int and o["protocol"] == 1
+          and o.get("ready") is True
+          and type(o.get("max_bytes")) is int and o["max_bytes"] > 0
+          and type(o.get("types")) is list and all(type(t) is str for t in o["types"]) and "png" in o["types"])
+except Exception:
+    ok = False
+print("READY" if ok else "not ready or incompatible")
+'
+gate_class='' # the readiness gate's class of this run, named in its one log line
+
+# readiness_class: asks the add-on once, with none of the user's curl configuration (-q first) and no proxy (the request
+# goes to this host's loopback; hermes() does the same in --m5-model), the body asked for unencoded (as the app asks) and
+# curl asked to stop it at 4,097 bytes (before curl 8.4.0 a body of unannounced size is bounded by the transfer time
+# alone), and the response's headers dumped to a second private file (the app reads them first);
+# and decides the class, in this order: a curl that failed is "ping failed" whatever status it printed (exit 63: a
+# body past --max-filesize; 28: a timeout); a body file whose size does not read as a number is "ping failed" too, and
+# one over 4,096 bytes is "not ready or incompatible" whatever the status; 404 and 405 "add-on absent"; 401 "key
+# refused"; a 200 is READY only by every rule of PING_RULES (its headers, then its body), else "not ready or
+# incompatible"; any other status "ping failed". A body file that a curl which exited 0 did not leave is an empty body:
+# 0 bytes, classed by its status like any small body. No class is final, READY included, before both files are removed:
+# a removal that fails is "ping failed". No path is ever printed: the shell's own diagnostic and a helper's standard
+# error are discarded around the count (the opening of the file included) and around the removal, so a size that cannot
+# be read and a file that cannot be removed say "ping failed" and nothing else. Answers 0 for READY, 1 otherwise.
+# Neither the headers, the body nor the status is ever printed or logged.
+readiness_class() {
+  local code='' class='ping failed' f=$tmp/ping h=$tmp/ping.headers size=''
+  code=$(bounded 30 curl -q -s -m 20 --noproxy '*' --max-filesize 4097 -o "$f" -D "$h" -w '%{http_code}' \
+    -H @<(printf 'Authorization: Bearer %s\n' "$key") -H 'Accept-Encoding: identity' \
+    "http://127.0.0.1:$HERMES_PORT/apofis-media/v1/ping") || code=error
+  if [ "$code" != error ] && size=$({ [ -e "$f" ] && wc -c <"$f" || { [ ! -e "$f" ] && echo 0; }; } 2>/dev/null) &&
+    [[ $size =~ ^[0-9]+$ ]]; then
+    if [ "$size" -gt 4096 ]; then
+      class='not ready or incompatible'
+    else
+      case $code in
+        404 | 405) class='add-on absent' ;;
+        401) class='key refused' ;;
+        200) class=$(bounded 30 python3 -I -c "$PING_RULES" "$h" "$f" 2>/dev/null) || class=''
+          [ "$class" = READY ] || class='not ready or incompatible' ;;
+      esac
+    fi
+  fi
+  rm -f "$f" "$h" 2>/dev/null || class='ping failed'
+  gate_class=$class
+  [ "$class" = READY ]
+}
+
+# quiet_m5 <command...>: runs it, in --m5-model without its standard error: a diagnostic there names the ledger's path.
+quiet_m5() { if [ "$mode" = m5-model ]; then "$@" 2>/dev/null; else "$@"; fi; }
+
+# gate_and_reserve: what main runs under the build host's lock once the key is read, before anything else happens.
+# --m5-model first asks the add-on (readiness_class), and the run ends here for every class but READY, before anything
+# is reserved; one line names the class. Then every mode reserves its ledgered methods, as main did before; --m5-model
+# names its ledger by the file name alone and prints no diagnostic of the reservation.
+gate_and_reserve() {
+  local m bounds=() ledger_name=$LEDGER
+  if [ "$mode" = m5-model ]; then
+    readiness_class || die "readiness gate: $gate_class, nothing reserved, no model started"
+    log "readiness gate: $gate_class"
+  fi
+  if [ "${#models[@]}" -gt 0 ]; then
+    for m in "${models[@]}"; do bounds+=("$m=${MODEL_BOUND[$m]}"); done
+    [ "$mode" != m5-model ] || ledger_name=${LEDGER##*/}
+    quiet_m5 ledger_reserve "$LEDGER" "$LEDGER_LIMIT" "$run_id" "${bounds[@]}" ||
+      die "ledger: reserving ${bounds[*]} would pass $LEDGER_LIMIT model starts, or $ledger_name is unreadable or ambiguous; nothing started"
+    owned=("${models[@]}") # only now: the cleanup may change only what this invocation reserved
+    # A count that cannot be read: "unknown" in --m5-model; the other selections keep the empty place.
+    log "ledger: reserved ${bounds[*]} ($(quiet_m5 ledger_total "$LEDGER" || [ "$mode" != m5-model ] || echo unknown) of $LEDGER_LIMIT counted)"
+  fi
+}
+
 main() {
-  local tests='' r m free p bounds=()
+  local tests='' r free p
   case ${1:-} in
     --smoke) mode=smoke ;;
     --full) mode=full ;;
@@ -1558,14 +1873,19 @@ main() {
     --push-model) mode='push-model' ;;
     --m4) mode=m4 ;;
     --m4-model) mode=m4-model ;;
+    --m5-model) mode=m5-model ;;
     --remote) shift; remote "$@"; return ;;
     --in-shell) shift; in_shell "$@"; return ;;
-    *) echo "usage: $0 --smoke | --full | --scenario <name> | --test <Class[#method]> | --push | --push-model | --m4 | --m4-model" >&2; exit 2 ;;
+    *) echo "usage: $0 --smoke | --full | --scenario <name> | --test <Class[#method]> | --push | --push-model | --m4 | --m4-model | --m5-model" >&2; exit 2 ;;
   esac
   [ -n "$HOST" ] || die "Set APOFIS_E2E_HOST to the emulator SSH destination"
   # The whole command line is checked before anything happens: one option, and its one argument where it takes one.
   [ "$#" = "$([ -n "$arg" ] && echo 2 || echo 1)" ] || die "bad arguments: one selection, with its one argument"
   select_tests "$mode" "$arg" || die "not a selection of this harness: ${1} ${arg}"
+  # --m5-model's gate sends the key to a URL that holds the port: anything but a port number could move it to another host.
+  [ "$mode" != m5-model ] || { [[ $HERMES_PORT =~ ^[0123456789]{1,5}$ ]] && ((10#$HERMES_PORT >= 1 && 10#$HERMES_PORT <= 65535)); } ||
+    die "APOFIS_HERMES_PORT is not a port number from 1 to 65535 (its value is not shown); nothing reserved, no model started"
+  ledger_for "$mode" # --m5-model's own ledger (model-budget-m5, limit 1): before the host lock and any ledger is read
   no_core_dumps || die "could not disable core dumps"
   # The first action: this host's lock, before anything else is touched here or on the emulator host.
   exec 7>"${XDG_RUNTIME_DIR:-/tmp}/apofis-e2e.lock"
@@ -1589,13 +1909,7 @@ main() {
   [ "${#key}" -ge 16 ] || die "API_SERVER_KEY not found in the profile environment file"
   log "run $run_id, nonce $nonce"
   [ -z "$model_capable" ] || hook_warning
-  if [ "${#models[@]}" -gt 0 ]; then
-    for m in "${models[@]}"; do bounds+=("$m=${MODEL_BOUND[$m]}"); done
-    ledger_reserve "$LEDGER" "$LEDGER_LIMIT" "$run_id" "${bounds[@]}" ||
-      die "ledger: reserving ${bounds[*]} would pass $LEDGER_LIMIT model starts, or $LEDGER is unreadable or ambiguous; nothing started"
-    owned=("${models[@]}") # only now: the cleanup may change only what this invocation reserved
-    log "ledger: reserved ${bounds[*]} ($(ledger_total "$LEDGER") of $LEDGER_LIMIT counted)"
-  fi
+  gate_and_reserve # --m5-model: the readiness gate first, READY or nothing reserved; then the reservation of every mode
   [ "${#push[@]}" = 0 ] || provision_push
 
   log "stage 0: the emulator host's lock"
