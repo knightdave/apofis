@@ -28,7 +28,8 @@ class ChatGateTest {
         "closeSheet",
     )
 
-    private val methods: List<Method> = ChatActions::class.java.methods.filter { it.declaringClass == ChatActions::class.java && !Modifier.isStatic(it.modifiers) }
+    // getAttachments is left out: a read-only provider, not an action (as ChatScreen's currentState).
+    private val methods: List<Method> = ChatActions::class.java.methods.filter { it.declaringClass == ChatActions::class.java && !Modifier.isStatic(it.modifiers) && it.name != "getAttachments" }
 
     private fun recorder(calls: MutableList<String>): ChatActions = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(ChatActions::class.java)) { _, m, _ ->
         calls += m.name
