@@ -23,12 +23,21 @@ const val MAX_EXPANDED_LENGTH = 9_400_000
 
 private const val DATA_URL = "data:image/jpeg;base64,"
 
+const val RUN_INSTRUCTIONS: String = "The client for this run is Apofis. This paragraph replaces any earlier instruction about how this client renders replies. Its display supports Markdown. Use headings, bold, italic, labeled links, lists, tables and fenced code blocks where they help the reader. Plain prose is fine for a simple answer."
+const val RUN_INSTRUCTIONS_READY: String = RUN_INSTRUCTIONS + " It also replaces any earlier instruction about MEDIA: tags. To show a picture, use the actual file returned by the image tool. For a new picture you create yourself, save it under cache/generated/images/ in this profile's Hermes home directory (the directory named by \$HERMES_HOME when that is set, usually .hermes in the home directory), and create that folder if it is missing. Use PNG, JPEG, GIF or WebP. On a separate line write MEDIA: immediately followed by the actual absolute file path. Keep that line plain: do not quote it, use a placeholder, put it in a code block, or wrap it in bold or italics."
+
 /**
  * The exact JSON sent to `POST /v1/runs`; callers store it so a retry sends the same bytes. Without images `input` is
  * the text; with images it is one user message: a text part (empty without a caption), then one `image_url` part per
- * digest in order (H1, H2). Choice keys follow `input`, each only when set.
+ * digest in order (H1, H2). Choice keys follow `input`, each only when set. Non-null [instructions] come last.
  */
-fun buildRunBody(sessionId: String, text: String, images: List<String> = emptyList(), choice: ChatModel = ChatModel()): String = buildJsonObject {
+fun buildRunBody(
+    sessionId: String,
+    text: String,
+    images: List<String> = emptyList(),
+    choice: ChatModel = ChatModel(),
+    instructions: String? = null,
+): String = buildJsonObject {
     put("session_id", sessionId)
     if (images.isEmpty()) {
         put("input", text)
@@ -59,6 +68,7 @@ fun buildRunBody(sessionId: String, text: String, images: List<String> = emptyLi
             choice.fast?.let { put("fast", it) }
         }
     }
+    instructions?.let { put("instructions", it) }
 }.toString()
 
 /** A reference in a stored body: [IMAGE_REF] and a 64 character SHA-256 digest, all ASCII. */

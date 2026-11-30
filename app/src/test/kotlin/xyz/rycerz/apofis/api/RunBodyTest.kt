@@ -40,6 +40,26 @@ class RunBodyTest {
     }
 
     @Test
+    fun instructionsComeLast() {
+        val instructions = "Use \"labels\" and \$HERMES_HOME in the profile's directory."
+        val body = buildRunBody("s", "look", listOf(d1), ChatModel("m", "p", "low", false), instructions)
+        val parsed = Json.parseToJsonElement(body).jsonObject
+        assertEquals(listOf("session_id", "input", "model", "provider", "model_options", "instructions"), parsed.keys.toList())
+        assertEquals(instructions, parsed.getValue("instructions").jsonPrimitive.content)
+    }
+
+    @Test
+    fun nullInstructionsKeepTheBytes() {
+        assertEquals(buildRunBody("s", "hi"), buildRunBody("s", "hi", instructions = null))
+        val choice = ChatModel("m", "p", "low", false)
+        // Written out, not built: a builder compared with itself does not notice a written "instructions":null.
+        val control = """{"session_id":"s","input":[{"role":"user","content":[{"type":"text","text":"look"},""" +
+            """{"type":"image_url","image_url":{"url":"apofis-image:$d1"}}]}],"model":"m","provider":"p","model_options":{"reasoning_effort":"low","fast":false}}"""
+        assertEquals(control, buildRunBody("s", "look", listOf(d1), choice))
+        assertEquals(control, buildRunBody("s", "look", listOf(d1), choice, instructions = null))
+    }
+
+    @Test
     fun imagesShape() {
         val part = { d: String -> """{"type":"image_url","image_url":{"url":"apofis-image:$d"}}""" }
         assertEquals(

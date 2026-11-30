@@ -61,6 +61,7 @@ import xyz.rycerz.apofis.AppContainer
 import xyz.rycerz.apofis.Connected
 import xyz.rycerz.apofis.api.ChatModel
 import xyz.rycerz.apofis.api.HermesApi
+import xyz.rycerz.apofis.api.RUN_INSTRUCTIONS
 import xyz.rycerz.apofis.api.buildRunBody
 import xyz.rycerz.apofis.api.fixture
 import xyz.rycerz.apofis.chat.SendState
@@ -462,7 +463,7 @@ class ChoiceBodyTest {
             container.connect(a.copy(apiKey = "key-a2"))
             assertFalse(old.isOpen)
             assertEquals(CHOICE, own.sessionDao().get(KEY)!!.choice())
-            assertEquals(buildRunBody(KEY, "waiting", choice = CHOICE), own.pendingSendDao().allQueued().single().requestBody)
+            assertEquals(buildRunBody(KEY, "waiting", choice = CHOICE, instructions = RUN_INSTRUCTIONS), own.pendingSendDao().allQueued().single().requestBody)
         } finally {
             own.close()
         }
