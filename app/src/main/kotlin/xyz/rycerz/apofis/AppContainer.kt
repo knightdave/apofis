@@ -38,6 +38,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import xyz.rycerz.apofis.api.HermesApi
+import xyz.rycerz.apofis.api.RUN_INSTRUCTIONS
+import xyz.rycerz.apofis.api.RUN_INSTRUCTIONS_READY
 import xyz.rycerz.apofis.chat.Composer
 import xyz.rycerz.apofis.chat.ComposerNote
 import xyz.rycerz.apofis.chat.NoteKind
@@ -670,6 +672,7 @@ class AppContainer(
         val queue = SendQueue(
             api, db, starter, System::currentTimeMillis, { SendWorker.schedule(app) }, active = open::get,
             settle = { if (open.get()) follower.settle(it) }, readImage = imageStore::read, imageSize = imageStore::size,
+            instructions = { if (connected.agentFiles?.readyNow() == true) RUN_INSTRUCTIONS_READY else RUN_INSTRUCTIONS },
         )
         val repo = ChatRepository(api, db, System::currentTimeMillis, queue, active = open::get, afterDelete = { scope.launch { collectImages() } })
         val generation = epoch()
