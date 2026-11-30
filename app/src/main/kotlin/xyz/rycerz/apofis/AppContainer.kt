@@ -49,6 +49,7 @@ import xyz.rycerz.apofis.images.ImageLimits
 import xyz.rycerz.apofis.images.ImageStore
 import xyz.rycerz.apofis.images.clearDecodeTemps
 import xyz.rycerz.apofis.images.toUploadJpeg
+import xyz.rycerz.apofis.media.AgentFiles
 import xyz.rycerz.apofis.notify.NOTIFY_PREFS
 import xyz.rycerz.apofis.notify.Notifier
 import xyz.rycerz.apofis.notify.chatUri
@@ -109,6 +110,9 @@ class Connected internal constructor(
     val thumbs: ThumbCache = ThumbCache(),
 ) {
     private val liveApi = api
+
+    /** The picture add-on status and the agent picture bindings of this connection; null without an image store. */
+    val agentFiles: AgentFiles? = imageStore?.let { AgentFiles(liveApi, db, it, scope, isOpen = open::get) }
     private val liveRepo = repo
     private val liveFollower = follower
 
@@ -123,6 +127,7 @@ class Connected internal constructor(
     /** Only from the container's serialized lifecycle path; the follower's own gate decides what may stream. */
     internal suspend fun resume() {
         liveFollower.resumeAll()
+        agentFiles?.checkIfStale() // not awaited: it launches in the connection's scope
         scope.launch { sendQueue.drain() } // may outlast a stop: the follower's closed gate then attaches no stream
         refresh() // other clients may have changed chats meanwhile
     }
