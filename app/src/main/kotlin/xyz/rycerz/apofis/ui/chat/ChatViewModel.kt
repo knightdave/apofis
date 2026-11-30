@@ -50,6 +50,7 @@ import xyz.rycerz.apofis.chat.NoteKind
 import xyz.rycerz.apofis.chat.UnsentText
 import xyz.rycerz.apofis.chat.UserMessage
 import xyz.rycerz.apofis.db.choice
+import xyz.rycerz.apofis.media.Attachments
 import xyz.rycerz.apofis.run.AnswerResult
 import xyz.rycerz.apofis.run.Connection
 import xyz.rycerz.apofis.run.LiveReply
@@ -186,6 +187,9 @@ interface ChatActions {
 
     /** Plus with ten photos attached: the limit note instead of a picker. */
     fun onImagesLimit() {}
+
+    /** The chat's picture coordinator, provided to the attachment rows; not an action, so the gate leaves it null. */
+    val attachments: Attachments? get() = null
 }
 
 private enum class Failure { NETWORK, UNAUTHORIZED, SERVER, GONE }
@@ -216,6 +220,9 @@ class ChatViewModel(
 
     /** Emits when the composer took a send; the screen asks for notifications on the first (the view model holds no UI). */
     val sendAccepted: SharedFlow<Unit> = accepted.asSharedFlow()
+
+    /** Made once: a new object per read would recompose every row and collect every state again. */
+    override val attachments: Attachments? = connected.agentFiles?.forChat(sessionKey)
 
     private val repo = connected.repo
     private val follower = connected.follower

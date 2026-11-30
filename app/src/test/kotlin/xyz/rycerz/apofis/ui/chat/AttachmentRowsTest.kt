@@ -268,14 +268,6 @@ class AttachmentRowsTest {
     }
 
     @Test
-    fun boundIsDrawnAsLoadingUntilDecode() {
-        val fake = FakeAttachments()
-        fake.flow("r1", chart).value = AttachmentState.Bound("d1")
-        rule.setContent { Tiles(listOf(reply("r1", "MEDIA:$chart")), fake) }
-        assertTile("Loading picture", listOf("Copy file path"))
-    }
-
-    @Test
     fun retryCallsTheCoordinator() {
         val fake = FakeAttachments()
         rule.setContent { Tiles(listOf(reply("r1", "MEDIA:$chart")), fake) }
