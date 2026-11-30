@@ -93,6 +93,7 @@ fun SettingsScreen(
     haptics: Boolean,
     versionName: String,
     notifications: @Composable () -> Unit,
+    pictures: (@Composable () -> Unit)? = null,
     onConnection: () -> Unit,
     onThemeMode: (ThemeMode) -> Unit,
     onDynamicColor: (Boolean) -> Unit,
@@ -145,6 +146,7 @@ fun SettingsScreen(
                 SwitchRow(R.drawable.lucide_vibrate, R.string.settings_haptics, R.string.settings_haptics_summary, haptics, onHaptics)
             }
             Section(R.string.settings_notifications) { notifications() }
+            if (pictures != null) Section(R.string.settings_pictures) { pictures() }
             Section(R.string.settings_about) {
                 InfoRow(R.drawable.lucide_info, stringResource(R.string.settings_version), versionName)
                 InfoRow(R.drawable.lucide_scale, stringResource(R.string.settings_license), stringResource(R.string.settings_license_value))
@@ -196,6 +198,7 @@ fun SettingsScreen(
     serverUrl: String,
     versionName: String,
     notifications: @Composable () -> Unit,
+    pictures: (@Composable () -> Unit)? = null,
     onConnection: () -> Unit,
     onLicenses: () -> Unit,
     onBack: () -> Unit,
@@ -210,6 +213,7 @@ fun SettingsScreen(
     haptics = prefs.haptics.collectAsState().value,
     versionName = versionName,
     notifications = notifications,
+    pictures = pictures,
     onConnection = onConnection,
     onThemeMode = prefs::setThemeMode,
     onDynamicColor = prefs::setDynamicColor,

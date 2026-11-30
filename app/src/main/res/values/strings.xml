@@ -309,4 +309,21 @@
     <string name="attachment_not_picture">Not a supported picture</string>
     <string name="attachment_open">Open picture</string>
     <string name="attachment_copy_path">Copy file path</string>
+
+    <string name="settings_pictures">Pictures</string>
+    <string name="settings_pictures_checking">Checking</string>
+    <string name="settings_pictures_ready">Ready</string>
+    <string name="settings_pictures_needed">Add-on needed</string>
+    <string name="settings_pictures_not_working">Not working</string>
+    <string name="settings_pictures_app_old">Update Apofis</string>
+    <string name="settings_pictures_error">Could not verify</string>
+    <string name="pictures_about">Pictures the agent makes stay on your server. A small Hermes add-on lets Apofis fetch them with your API key and show them in the chat. It shows only pictures saved in cache/generated/images or cache/images of your Hermes home. Without it, pictures show as file tiles. Pictures already saved on this phone stay available.</string>
+    <string name="pictures_ready">The add-on reports that it is ready.</string>
+    <string name="pictures_install">Run this command on the server. Then restart the Hermes gateway once, for example: hermes gateway restart</string>
+    <string name="pictures_key_warning">After the install, anyone with this API key can fetch pictures from these two folders, also received pictures and ones never shown in a chat. Read the add-on README first.</string>
+    <string name="pictures_not_working">The add-on is installed but does not work with this Hermes version. See the add-on README.</string>
+    <string name="pictures_app_old">The add-on on the server is newer than this app. Update Apofis.</string>
+    <string name="pictures_error">The server did not answer, refused the key, or gave an answer Apofis does not understand. Check the connection, then try again.</string>
+    <string name="pictures_no_commit">This build names no published commit, so it shows no install command. Use a release build, or see the add-on README.</string>
+    <string name="pictures_check_again">Check again</string>
 </resources>

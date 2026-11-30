@@ -74,6 +74,7 @@ import xyz.rycerz.apofis.ui.connect.LOCAL_NETWORK_MIN_SDK
 import xyz.rycerz.apofis.ui.connect.LOCAL_NETWORK_PERMISSION
 import xyz.rycerz.apofis.ui.settings.SettingsScreen
 import xyz.rycerz.apofis.ui.settings.NotificationsSetting
+import xyz.rycerz.apofis.ui.settings.PicturesSetting
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.compose.runtime.mutableIntStateOf
 import xyz.rycerz.apofis.notify.rememberAskNotificationsOnce
@@ -156,6 +157,7 @@ fun AppNav(container: AppContainer) {
                 serverUrl = conn?.credentials?.baseUrl.orEmpty(),
                 versionName = version,
                 notifications = { NotificationsSetting({ container.push }, { container.testPush }, container.notifyPrefs, container.pushCommands, conn?.generation ?: 0) },
+                pictures = conn?.agentFiles?.let { files -> { key(files) { PicturesSetting(files.status, files::check) } } },
                 onConnection = { chosen = Screen.RECONNECT },
                 onLicenses = { chosen = Screen.LICENSES },
                 onBack = { chosen = Screen.CHAT },

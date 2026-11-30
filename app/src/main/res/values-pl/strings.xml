@@ -305,4 +305,21 @@
     <string name="attachment_not_picture">To nie jest obsługiwany obraz</string>
     <string name="attachment_open">Otwórz obraz</string>
     <string name="attachment_copy_path">Kopiuj ścieżkę pliku</string>
+
+    <string name="settings_pictures">Obrazy</string>
+    <string name="settings_pictures_checking">Sprawdzanie</string>
+    <string name="settings_pictures_ready">Gotowe</string>
+    <string name="settings_pictures_needed">Brak dodatku</string>
+    <string name="settings_pictures_not_working">Nie działa</string>
+    <string name="settings_pictures_app_old">Zaktualizuj Apofisa</string>
+    <string name="settings_pictures_error">Nie udało się sprawdzić</string>
+    <string name="pictures_about">Obrazy tworzone przez agenta zostają na Twoim serwerze. Mały dodatek do Hermesa pozwala Apofisowi pobrać je Twoim kluczem API i pokazać w czacie. Pokazuje tylko obrazy zapisane w folderach cache/generated/images lub cache/images Twojego profilu Hermesa. Bez dodatku obrazy widać jako kafelki plików. Obrazy już zapisane na tym telefonie zostają dostępne.</string>
+    <string name="pictures_ready">Dodatek zgłasza gotowość.</string>
+    <string name="pictures_install">Uruchom to polecenie na serwerze. Potem zrestartuj gateway Hermesa, na przykład poleceniem: hermes gateway restart</string>
+    <string name="pictures_key_warning">Po instalacji każdy, kto ma ten klucz API, może pobrać obrazy z tych dwóch folderów, także odebrane obrazy i te, których nie pokazano w czacie. Najpierw przeczytaj README dodatku.</string>
+    <string name="pictures_not_working">Dodatek jest zainstalowany, ale nie działa z tą wersją Hermesa. Zajrzyj do README dodatku.</string>
+    <string name="pictures_app_old">Dodatek na serwerze jest nowszy niż ta aplikacja. Zaktualizuj Apofisa.</string>
+    <string name="pictures_error">Serwer nie odpowiedział, odrzucił klucz albo dał odpowiedź, której Apofis nie rozumie. Sprawdź połączenie i spróbuj ponownie.</string>
+    <string name="pictures_no_commit">Ta wersja nie wskazuje opublikowanego commita, więc nie pokazuje polecenia instalacji. Użyj wersji z wydania albo zajrzyj do README dodatku.</string>
+    <string name="pictures_check_again">Sprawdź ponownie</string>
 </resources>

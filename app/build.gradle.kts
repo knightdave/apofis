@@ -24,6 +24,7 @@ android {
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = System.getenv("APOFIS_VERSION_CODE")?.toInt() ?: 1
         versionName = System.getenv("APOFIS_VERSION_NAME") ?: "0.1.0-dev"
+        buildConfigField("String", "SERVER_COMMIT", "\"\"")
     }
 
     // Release signing needs all four variables; with none set the release APK is unsigned.
@@ -47,6 +48,7 @@ android {
 
     buildTypes {
         release {
+            buildConfigField("String", "SERVER_COMMIT", "\"${System.getenv("APOFIS_COMMIT")?.takeIf { it.matches(Regex("^[0-9a-f]{40}$")) }.orEmpty()}\"")
             isMinifyEnabled = false
             if (signRelease) signingConfig = signingConfigs.getByName("release")
         }
