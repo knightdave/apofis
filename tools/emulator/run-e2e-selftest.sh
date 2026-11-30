@@ -4,17 +4,118 @@
 # commands (small scripts in a temp PATH directory) stand in for the hosts where a check needs them.
 #
 #   tools/emulator/run-e2e-selftest.sh
+#
+# Isolation comes first, before any line of run-e2e.sh runs (read on a host where a real Hermes listens: that script
+# reads a key file under $HOME and its default ledger lives there). This script's temp directory is made before the
+# script is sourced, HOME is a new empty directory inside it, and recording curl, ssh and adb executables are put first
+# in PATH, so a call of any of them reaches a recorder and never a host. Each recorder appends its arguments to its own
+# log in the temp directory ($t/<name>.calls). The curl recorder answers from files a check writes there:
+# curl.body is written to the -o file (an empty file when none is scripted: curl makes one for an empty body too, but
+# with a file curl.nofile there it leaves no output file at all; with a file curl.noread the output file cannot be
+# read), curl.status is printed where -w '%{http_code}' asks for it, curl.exit is its exit code (a missing file: an
+# empty body, 000 and 0). With -D <file> (where curl dumps the response headers) it writes curl.head there, or, when
+# none is scripted, the status line of curl.status alone, as every HTTP answer's dump begins with it; with a file
+# curl.nohead it leaves no header file at all. A header file (-H @<file>, a process substitution included) is read and
+# dropped, never logged, and neither are the dumped headers. One line per call goes to curl.seen: the bytes written to
+# the -o file; key or none for whether the header file was exactly the bearer line of curl.expect (the selftest's fake
+# key, written there once it is set) with its one line feed, compared byte for byte; bound or direct for whether the
+# harness's own timeout started the call (a stand-in for timeout, first in PATH only for the cases of the gate, of the
+# kept chat's request and of the recorder itself, marks the call after checking its own arguments: the command line of
+# no other process is read); and ok or other for whether the
+# call's argument array is exactly the one a check expects (curl.want: one expected argument per line), compared argument
+# by argument, so an argument with a space in it is one argument. On a host with a real Hermes run this script inside
+# "unshare -rn" as well (no network at all, loopback included):
+# env HOME="$(mktemp -d)" unshare -rn bash tools/emulator/run-e2e-selftest.sh. In CI it runs bare. Check 17 at the end
+# asserts what the recorders saw. Run it in the foreground only: started in the background (& from a script or a tool)
+# it inherits an ignored SIGINT, which bash cannot undo, and check 11 (an interrupt during the import) then fails on
+# correct code.
+#
+# A process that overrides the permission bits (root, also root inside the user namespace that "unshare -r" makes) cannot
+# run several checks below, which make a file or a directory unreadable and expect a refusal. Such a process starts this
+# script once more without any capability: none survives an exec into an empty bounding set (setpriv). A user without
+# that override, as in CI, runs on directly. Without setpriv the run stops here with a fixed line.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+if [ -z "${APOFIS_SELFTEST_UNPRIV:-}" ]; then
+  p=$(mktemp -d "${TMPDIR:-/tmp}/apofis-e2e-selftest-probe.XXXXXX")
+  : >"$p/probe" && chmod 000 "$p/probe" && [ ! -r "$p/probe" ] || override=1
+  command rm -f "$p/probe"
+  rmdir "$p"
+  if [ -n "${override:-}" ]; then
+    command -v setpriv >/dev/null 2>&1 || { echo "run this selftest as a user without the permission override, or with setpriv to drop it" >&2; exit 1; }
+    APOFIS_SELFTEST_UNPRIV=1 exec setpriv --bounding-set=-all --inh-caps=-all bash "$0" "$@"
+  fi
+fi
+t=$(mktemp -d "${TMPDIR:-/tmp}/apofis-e2e-selftest.XXXXXX")
+HOME=$t/home
+mkdir "$HOME" "$t/rec"
+for c in ssh adb; do
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>%q\nexit 255\n' "$t/$c.calls" >"$t/rec/$c"
+done
+cat >"$t/rec/curl" <<'EOF'
+#!/usr/bin/env bash
+d=$(cd "$(dirname "$0")/.." && pwd) # the selftest's temp directory
+args=("$@") n=$#
+printf '%s\n' "${args[*]}" >>"$d/curl.calls" # one line per call: for the count of the calls and their route only
+o='' w='' h='' hd='' flag=none bytes=- how=direct form=other i=0
+while [ $# -gt 0 ]; do
+  case $1 in -o) o=$2; shift ;; -w) w=$2; shift ;; -D) hd=$2; shift ;; -H) if [ $# -ge 2 ] && [ -e "${2#@}" ]; then h=${2#@}; fi ;; esac # -H @<file>: read and drop
+  shift
+done
+if [ -n "$o" ]; then
+  if [ -e "$d/curl.nofile" ]; then bytes=0 # scripted: this call leaves no output file at all
+  else
+    if [ -f "$d/curl.body" ]; then cp -- "$d/curl.body" "$o"; else : >"$o"; fi # no scripted body: the empty file curl makes
+    bytes=$(wc -c <"$o")
+    [ ! -e "$d/curl.noread" ] || chmod 000 "$o" # scripted: the output file cannot be read
+  fi
+fi
+if [ -n "$hd" ] && [ ! -e "$d/curl.nohead" ]; then # -D <file>: the dumped response headers, unless scripted not to be left
+  if [ -f "$d/curl.head" ]; then cp -- "$d/curl.head" "$hd" # the scripted ones
+  else printf 'HTTP/1.1 %s X\r\n\r\n' "$(cat "$d/curl.status" 2>/dev/null || echo 000)" >"$hd"; fi # none scripted: the status line alone
+fi
+# Read and dropped; a fixed flag says whether it was the synthetic key's line and nothing else, byte for byte, its one
+# line feed included (a command substitution would strip the line ends).
+[ -z "$h" ] || ! cmp -s -- "$h" <(printf 'Authorization: Bearer %s\n' "$(cat "$d/curl.expect" 2>/dev/null)") || flag=key
+# The call's form: its real argument array against the list a check wrote (curl.want, one expected argument per line;
+# @DEVFD: the key's header file, a process substitution whose descriptor's number is free). ok when there are as many
+# arguments as lines and each equals its line, else other (with no list too). Nothing is split on blanks: an argument
+# with a space in it is one argument.
+if [ -f "$d/curl.want" ]; then
+  form=ok
+  while IFS= read -r want; do
+    a=${args[i]:-}
+    i=$((i + 1))
+    case $want in @DEVFD) [[ $a =~ ^@/dev/fd/[0-9]+$ ]] || form=other ;; *) [ "$a" = "$want" ] || form=other ;; esac
+  done <"$d/curl.want"
+  [ "$i" = "$n" ] || form=other
+fi
+[ -z "${APOFIS_SELFTEST_BOUND:-}" ] || how=bound # set by the timeout stand-in alone, for the one call it starts
+printf '%s %s %s %s\n' "$bytes" "$flag" "$how" "$form" >>"$d/curl.seen"
+if [ -n "$w" ]; then
+  status=$(cat "$d/curl.status" 2>/dev/null || echo 000)
+  ph='%{http_code}'
+  printf '%s' "${w//"$ph"/${status:-000}}"
+fi
+x=$(cat "$d/curl.exit" 2>/dev/null || echo 0)
+exit "${x:-0}"
+EOF
+chmod +x "$t/rec/curl" "$t/rec/ssh" "$t/rec/adb"
+PATH=$t/rec:$PATH
+export HOME PATH
+unset APOFIS_SELFTEST_BOUND # only the timeout stand-in sets it, for the one call it starts
+
 # shellcheck source=SCRIPTDIR/run-e2e.sh
 APOFIS_E2E_LIB=1 source "$here/run-e2e.sh"
+HERMES_PORT=8642 # a known port for every fixture below: an inherited APOFIS_HERMES_PORT cannot spoil them
+real_hermes=$(declare -f hermes) # the script's own helper, for the one case that runs it (stubs replace it elsewhere)
 
-t=$(mktemp -d "${TMPDIR:-/tmp}/apofis-e2e-selftest.XXXXXX")
 tmp=$t/tmp
 mkdir "$tmp"
 E2E_ROOT=$t
 E2E_OUT=$t/build/e2e
 key=SELFTESTfakeKEY0123456789abcdefSELFTESTfakeKEY0123456789abcdef # a fake key, never the real one
+printf '%s\n' "$key" >"$t/curl.expect" # what the curl recorder expects in the gate's header file
 nonce=0a1b2c3d
 passed=0 failed=0
 # check <name> <condition as shell code>
@@ -22,6 +123,12 @@ check() { if eval "$2"; then passed=$((passed + 1)); echo "ok    $1"; else faile
 has() { grep -qF -- "$2" <<<"$1"; }
 lacks() { ! grep -qF -- "$2" <<<"$1"; }
 lines_of() { grep -c . <<<"$1" || true; }
+# shellcheck disable=SC2329 # both are invoked by check
+rec_calls() { local n; n=$(grep -c . "$t/$1.calls" 2>/dev/null) || true; echo "${n:-0}"; } # a recorder's calls
+# shellcheck disable=SC2329 # invoked by check
+rec_pings() { local n; n=$(grep -c "/apofis-media/v1/ping" "$t/curl.calls" 2>/dev/null) || true; echo "${n:-0}"; } # to the ping route
+# shellcheck disable=SC2329 # invoked by check
+rec_lines() { local n; n=$(grep -c . "$1" 2>/dev/null) || true; echo "${n:-0}"; } # the lines of a recorder's log
 K1=apofis-0a1b2c3d-0000-4000-8000-000000000001
 K9=apofis-0a1b2c3d-0000-4000-8000-000000000009
 TMP1=apofis-tmp-0a1b2c3d-0000-4000-8000-000000000001 # temporary chats (Milestone 4)
@@ -38,6 +145,9 @@ make_export() {
   for f in instrument.txt results.txt logcat.txt; do export_files+=("$(sha256sum "$1/$f" | cut -d' ' -f1) $f"); done
 }
 nothing_kept() { [ ! -e "$E2E_OUT/$1" ] && [ ! -e "$E2E_OUT/.incoming-$1" ]; }
+
+# shellcheck disable=SC2034 # read by check 17
+gate_calls=0 # the readiness gate calls the checks of section 16 script
 
 # 1. A change after the scan (here: after the checksums were reported) leaves nothing in build/e2e.
 make_export "$t/src1"
@@ -309,8 +419,14 @@ check "stop_pid: a process ignoring TERM is gone within 17 s" '! alive "$pid" &&
 { wait "$pid" || true; } 2>/dev/null
 
 # 9. The postcheck: one token per fact, all required with their expected values.
-r=$(listeners_now "$PORT_RANGES")
-o=$(probe "$t/nostate" run-x "$PORT_RANGES" "${r#LISTENERS=}" "$EMU_RE" "$ADB_RE" "$SCRIPT_RE")
+# A clean host, as a fixed listing stands in for ss (first in PATH for the checks that need the host's own listeners):
+# listeners, none of them in the port ranges. Inside a network namespace nothing listens, and an empty listing is
+# unknown, as it always was: it proves nothing.
+mkdir -p "$t/sshost"
+printf '#!/bin/sh\necho "LISTEN 0 4096 127.0.0.1:8642 0.0.0.0:*"\necho "LISTEN 0 128 [::1]:22 [::]:*"\n' >"$t/sshost/ss"
+chmod +x "$t/sshost/ss"
+r=$(PATH="$t/sshost:$PATH" listeners_now "$PORT_RANGES")
+o=$(PATH="$t/sshost:$PATH" probe "$t/nostate" run-x "$PORT_RANGES" "${r#LISTENERS=}" "$EMU_RE" "$ADB_RE" "$SCRIPT_RE")
 check "probe: every token on a clean host, accepted" 'verify_probe "$o" 2>/dev/null || { echo "$o" | tr "\n" " "; false; }'
 rc=0; m=$(verify_probe "$(grep -v "^RUNDIR=" <<<"$o")" 2>&1) || rc=$?
 check "postcheck: a missing token fails and is named" '[ "$rc" = 1 ] && has "$m" "not confirmed: RUNDIR=absent"'
@@ -319,7 +435,7 @@ check "postcheck: an inaccessible or unexpected value fails" '[ "$rc" = 1 ] && h
 check "postcheck: an empty report (SSH failed) fails" '! verify_probe "" 2>/dev/null'
 mkdir -p "$t/st9/lock.d"
 printf 'run-x\n' >"$t/st9/lock.d/owner"
-o=$(probe "$t/st9" run-x "$PORT_RANGES" "${r#LISTENERS=}" "$EMU_RE" "$ADB_RE" "$SCRIPT_RE")
+o=$(PATH="$t/sshost:$PATH" probe "$t/st9" run-x "$PORT_RANGES" "${r#LISTENERS=}" "$EMU_RE" "$ADB_RE" "$SCRIPT_RE")
 check "probe: this run's lock still there is LOCK=held, fails" 'has "$o" LOCK=held && ! verify_probe "$o" 2>/dev/null'
 mkdir -p "$t/st9/noaccess"
 chmod 000 "$t/st9/noaccess"
@@ -339,6 +455,14 @@ printf '#!/bin/sh\necho "LISTEN 0 4096 127.0.0.1:5037 0.0.0.0:*"\n' >"$t/ssok/ss
 chmod +x "$t/ssok/ss"
 o=$(PATH="$t/ssok:$PATH" probe "$t/nostate" run-x "$PORT_RANGES" none "$EMU_RE" "$ADB_RE" "$SCRIPT_RE")
 check "probe: a parsed listing with a new port in the ranges gives PORTS=open (control)" 'has "$o" PORTS=open && [ "$(PATH="$t/ssok:$PATH" listeners_now "$PORT_RANGES")" = LISTENERS=5037 ]'
+# A listing with no listener at all (as inside a network namespace) is unknown, not a complete empty one: nothing proves
+# that nothing listens, so PORTS is unknown and the postcheck refuses it.
+mkdir -p "$t/ssempty"
+printf '#!/bin/sh\nexit 0\n' >"$t/ssempty/ss"
+chmod +x "$t/ssempty/ss"
+o=$(PATH="$t/ssempty:$PATH" probe "$t/nostate" run-x "$PORT_RANGES" none "$EMU_RE" "$ADB_RE" "$SCRIPT_RE")
+check "probe: a listing with no listener at all is LISTENERS=unknown and PORTS=unknown, refused" \
+  'has "$o" PORTS=unknown && lacks "$o" PORTS=closed && [ "$(PATH="$t/ssempty:$PATH" listeners_now "$PORT_RANGES")" = LISTENERS=unknown ] && ! verify_probe "$o" 2>/dev/null'
 # Each step of each probe failing in turn gives unknown, never absent, released or closed (port 5037 is listening).
 for c in awk sort paste dirname id pgrep; do
   mkdir -p "$t/fail-$c"
@@ -608,7 +732,7 @@ done
 sel() { push=() models=() tests=''; select_tests "$@"; }
 check "selection: an unknown selection is refused" '! sel bogus && ! sel test PushE2eTest && ! sel test PushE2eTest#nope && ! sel test PushE2eTestX#connectorLifecycle && ! sel test ImageE2eTest && ! sel test M4E2eTest && ! sel m4x && ! sel test ShareE2eTest#nope'
 check "selection: --full never selects a push test nor a ledgered method, and its filter excludes PushE2eTest and the M4 classes" \
-  'sel full && [ "$tests" = all ] && [ "${#push[@]}" = 0 ] && [ "${#models[@]}" = 0 ] && [ "$(instrument_filter all)" = "-e package $PKG -e notClass $PKG.PushE2eTest,$PKG.ImageE2eTest,$PKG.M4E2eTest,$PKG.ShareE2eTest" ]'
+  'sel full && [ "$tests" = all ] && [ "${#push[@]}" = 0 ] && [ "${#models[@]}" = 0 ] && [ "$(instrument_filter all)" = "-e package $PKG -e notClass $PKG.PushE2eTest,$PKG.ImageE2eTest,$PKG.M4E2eTest,$PKG.ShareE2eTest,$PKG.PictureE2eTest" ]'
 check "selection: --push provisions the three gate 1 scenarios, no model start" \
   'sel push && [ "${push[*]}" = "connectorLifecycle hostilePushes permissionAndTestPush" ] && [ "${#models[@]}" = 0 ] && [ "$(instrument_filter push)" = "-e class $PKG.PushE2eTest#connectorLifecycle,$PKG.PushE2eTest#hostilePushes,$PKG.PushE2eTest#permissionAndTestPush" ]'
 check "selection: --push-model reserves the three model methods and provisions only the push one" \
@@ -630,7 +754,7 @@ check "selection: a multi-line scenario with one valid line is refused, selectin
 check "selection: the strict token check refuses a multi-line name even past the class lookup" '! (known_test() { return 0; }; sel test "$(printf "SurvivalE2eTest\nX")")'
 rc=0; o=$( (no_core_dumps() { echo "PASSED THE CHECKS"; return 1; }; main --scenario "$(printf 'connectAndChat\nconnectAndChat x')") 2>&1) || rc=$?
 check "main: a multi-line scenario is refused before the lock" '[ "$rc" != 0 ] && lacks "$o" "PASSED THE CHECKS"'
-for a in "--test push-model" "--test m4-model" "--m4 extra" "--push extra" "--test" "--test SurvivalE2eTest#connectAndChat extra" "--scenario bogus"; do
+for a in "--test push-model" "--test m4-model" "--m4 extra" "--push extra" "--test" "--test SurvivalE2eTest#connectAndChat extra" "--scenario bogus" "--m5-model extra" "--test m5-model"; do
   read -ra words <<<"$a"
   # The first step after the checks is stubbed to stop: a refusal that failed ends there, before any lock or the key.
   # shellcheck disable=SC2329
@@ -645,7 +769,8 @@ chmod 000 "$t/hw/.hermes/config.yaml"
 o=$(HOME=$t/hw hook_warning 2>&1)
 chmod 600 "$t/hw/.hermes/config.yaml"
 check "hook warning: an unreadable file is unknown, not 0" 'has "$o" "config.yaml=unknown"'
-check "selection: every ledgered method has a proved bound of 1" 'for m in "${PUSH_MODEL[@]}" "${M4_MODEL[@]}"; do [ "${MODEL_BOUND[$m]}" = 1 ] || exit 1; done; [ "${#MODEL_BOUND[@]}" = 6 ]'
+# (The loop runs in a subshell: a method without the bound fails this check instead of ending the selftest.)
+check "selection: every ledgered method has a proved bound of 1" '(for m in "${PUSH_MODEL[@]}" "${M4_MODEL[@]}" PictureE2eTest#agentPictureShows; do [ "${MODEL_BOUND[$m]:-}" = 1 ] || exit 1; done) && [ "${#MODEL_BOUND[@]}" = 7 ]'
 
 L=$t/ledger/model-budget
 # shellcheck disable=SC2034 # read by check
@@ -1180,6 +1305,850 @@ check "fixtures: MAX_SOURCE_BYTES and MAX_PIXELS in FixtureImageProvider.kt equa
 check "fixtures: the provider is in the e2e manifest only, not exported, granting URI permissions" \
   'tr -s " \n" "  " <"$e2e/AndroidManifest.xml" | grep -qF "<provider android:name=\".FixtureImageProvider\" android:authorities=\"xyz.rycerz.apofis.e2e.fixtures\" android:exported=\"false\" android:grantUriPermissions=\"true\" />" &&
    ! grep -qE "FixtureImageProvider|apofis\.e2e\.fixtures" "$here"/../../app/src/*/AndroidManifest.xml'
+
+# 16. Milestone 5: --m5-model, its own ledger, the readiness gate, the kept chat and the verdict.
+M5=PictureE2eTest#agentPictureShows
+CANARY=canary-ping-body-7f3a91 # a body canary: no output of the gate may hold it
+check "selection: --m5-model reserves the one picture method" \
+  'sel m5-model && [ "$tests" = m5-model ] && [ "${models[*]}" = "$M5" ] && [ "${#push[@]}" = 0 ] && [ -n "$model_capable" ] && [ "${MODEL_BOUND[$M5]}" = 1 ] && [ "$(instrument_filter m5-model)" = "-e class $PKG.$M5" ]'
+check "selection: PictureE2eTest is never a --test argument" \
+  '! sel test PictureE2eTest && ! sel test PictureE2eTest#agentPictureShows && ! sel test PictureE2eTest#nope && ! sel test m5-model'
+check "remote: accepts the m5-model token, and still refuses a space or a newline in it" \
+  '[ "$(remote_args m5-model)" = PASSED ] && [ "$(remote_args "m5-model x")" = "DIE args" ] && [ "$(remote_args "$(printf "m5-model\nx")")" = "DIE args" ]'
+rc=0; o=$( (main --bogus) 2>&1) || rc=$?
+check "main: the usage names --m5-model, and so does the header comment" \
+  '[ "$rc" = 2 ] && has "$o" "| --m5-model" && sed -n "1,20p" "$here/run-e2e.sh" | grep -q -- "--m5-model"'
+rc=0
+# shellcheck disable=SC2329
+o=$( (no_core_dumps() { echo "PASSED THE CHECKS"; return 1; }; main --m5-model extra) 2>&1) || rc=$?
+check "main: '--m5-model extra' is a bad argument (the option itself is known), refused before any side effect" \
+  '[ "$rc" != 0 ] && has "$o" "bad arguments: one selection" && lacks "$o" "PASSED THE CHECKS"'
+
+# The ledger of each selection: only m5-model changes it (its own file beside the current one, limit 1).
+ledger_choice_ok() {
+  local m
+  for m in smoke full scenario test push push-model m4 m4-model; do
+    LEDGER=$t/l6/model-budget-m4 LEDGER_LIMIT=10
+    ledger_for "$m" || return 1
+    [ "$LEDGER" = "$t/l6/model-budget-m4" ] && [ "$LEDGER_LIMIT" = 10 ] || return 1
+  done
+}
+check "ledger: m5-model uses model-budget-m5 with limit 1; other selections keep m4 and 10 (an injected ledger is never reset)" \
+  'ledger_choice_ok && LEDGER=$t/l6/model-budget-m4 LEDGER_LIMIT=10 && ledger_for m5-model && [ "$LEDGER" = "$t/l6/model-budget-m5" ] && [ "$LEDGER_LIMIT" = 1 ]'
+check "ledger: with the default ledger, --m5-model's lies beside it in the state directory" \
+  'LEDGER=$HOME/.local/state/apofis-e2e/model-budget-m4 LEDGER_LIMIT=10 && ledger_for m5-model && [ "$LEDGER" = "$HOME/.local/state/apofis-e2e/model-budget-m5" ] && [ "$LEDGER_LIMIT" = 1 ]'
+check "ledger: a second m5-model reservation is refused at limit 1; the Milestone 4 file is never written" \
+  'LEDGER=$t/l7/model-budget-m4 LEDGER_LIMIT=10 && ledger_for m5-model && ledger_reserve "$LEDGER" "$LEDGER_LIMIT" $R1 "$M5=1" && [ "$(ledger_total "$LEDGER")" = 1 ] && ! ledger_reserve "$LEDGER" "$LEDGER_LIMIT" $R2 "$M5=1" && [ "$(ledger_total "$LEDGER")" = 1 ] && ! grep -q $R2 "$LEDGER" && [ ! -e "$t/l7/model-budget-m4" ]'
+milestone_ok() { local m; for m in smoke full scenario test push push-model m4 m4-model; do [ "$(ledger_milestone "$m")" = "Milestone 4" ] || return 1; done; }
+check "summary: names Milestone 5 for m5-model, Milestone 4 otherwise" 'milestone_ok && [ "$(ledger_milestone m5-model)" = "Milestone 5" ]'
+rc=0
+# shellcheck disable=SC2030,SC2031 # the subshell is the point: the selftest's own variables stay untouched
+o=$( (mode=m5-model; LEDGER=$t/l7/model-budget-m5; LEDGER_LIMIT=1; owned=("$M5"); key_sent_local=1; observe_starts) 2>&1 |
+  sed 's/^\[e2e [0-9:]*\] //') || rc=$?
+check "summary: the ledger line of a handed-over m5-model run counts for Milestone 5" \
+  '[ "$o" = "$(printf "ledger: %s stays at its reserved 1 (the key was handed to the device)\nledger: 1 of 1 model starts counted for Milestone 5" "$M5")" ]'
+
+# The readiness gate: readiness_class makes one call through the recording curl and classifies the bounded body with
+# exact JSON types, after what the dumped response headers say. One check per case:
+# <name>|<curl exit>|<status>|<class>|<body>|<dumped headers>. The body is text, a scripted form of gate_body, - (no
+# body) or @NOFILE (no body, and no output file left); @CANARY is the body canary. The last field is the header dump
+# (gate_head): empty, the status line alone; @NOHEAD, no header file at all; or header lines, \n between them;
+# @HCANARY is the header canary. Every check also holds the recorder to account (gate_saw) and requires both files gone.
+READY='{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png","jpeg","gif","webp"]}'
+# The harness's own bound around the gate's curl (bounded 30 runs "timeout -k 5 30 <command>") is proven by a stand-in
+# for timeout, first in PATH only for the cases that name it: it checks its own arguments (the kill-after delay 5, the bound
+# 30, the command curl), marks the call for the recorder when they are exactly those, and always runs the real timeout
+# with the same arguments. The command line of no other process is read.
+real_timeout=$(command -v timeout)
+mkdir -p "$t/bound"
+{
+  cat <<'EOF'
+#!/usr/bin/env bash
+# A stand-in for timeout, first in PATH only for the cases that name it. bounded <seconds> runs "timeout -k 5 <seconds>
+# <command>": when its own arguments are exactly the harness's bound of the gate's curl (the delay 5, 30 seconds, the
+# command curl) it marks the call for the curl recorder; always it runs the real timeout with the same arguments.
+[ "$#" -gt 4 ] && [ "$1 $2 $3 $4" = "-k 5 30 curl" ] && export APOFIS_SELFTEST_BOUND=1
+EOF
+  printf 'exec %q "$@"\n' "$real_timeout"
+} >"$t/bound/timeout"
+chmod +x "$t/bound/timeout"
+GATE_CASES=$(cat <<'EOF'
+the exact READY body|0|200|READY|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png","jpeg","gif","webp"]}
+READY with a 30-digit max_bytes|0|200|READY|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":123456789012345678901234567890,"types":["png"]}
+READY with an unknown field holding a canary|0|200|READY|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"],"note":"@CANARY"}
+READY with a duplicate member whose last value is valid|0|200|READY|{"name":"other","name":"apofis-media","protocol":2,"protocol":1,"ready":false,"ready":true,"max_bytes":10485760,"types":["png"]}
+READY with an ignored member nested exactly to the app's bound (400 containers)|0|200|READY|@NEST400
+a 4,096-byte body (the READY body and spaces) with exit 0|0|200|READY|@4096
+404|0|404|add-on absent|-
+405|0|405|add-on absent|-
+401|0|401|key refused|-
+404 with an empty body that left no output file|0|404|add-on absent|@NOFILE
+401 with an empty body that left no output file|0|401|key refused|@NOFILE
+a 200 with an empty body that left no output file|0|200|not ready or incompatible|@NOFILE
+a 4,097-byte body (the READY body and spaces) with exit 0|0|200|not ready or incompatible|@4097
+a 4,097-byte body (the READY body and spaces) with status 404: the size is decided before the status|0|404|not ready or incompatible|@4097
+the READY body with Content-Encoding: br|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png","jpeg","gif","webp"]}|Content-Encoding: br
+the READY body with Content-Encoding: gzip|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png","jpeg","gif","webp"]}|Content-Encoding: gzip
+the READY body with an empty Content-Encoding|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|Content-Encoding:
+the READY body with Content-Encoding: identity and then br|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|Content-Encoding: identity\nContent-Encoding: br
+the READY body with Content-Encoding: gzip, identity (a list is no identity)|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|Content-Encoding: gzip, identity
+the READY body with Content-Encoding: br and then identity (every field counts, not the last)|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|Content-Encoding: br\nContent-Encoding: identity
+the READY body with Content-Encoding: identity twice|0|200|READY|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|Content-Encoding: identity\nContent-Encoding: identity
+the READY body with a Content-Encoding: identity line that br continues|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|Content-Encoding: identity\n\tbr
+the READY body with content-encoding: br (the name in lower case)|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|content-encoding: br
+the READY body with 256 KiB and more of other headers|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@HUGE
+a 200 whose dumped headers are empty|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@EMPTY
+a 200 with dumped header lines but no status line|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@NOSTATUS
+a 200 with no dumped headers left at all|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@NOHEAD
+the READY body with an empty Content-Encoding line that identity continues|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|Content-Encoding:\n identity
+the READY body with Content-Encoding: br, a CR CR LF line (no block end) and a status-looking line|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|Content-Encoding: br\n\r\nHTTP/1.1 200 OK
+the READY body with Content-Encoding: br, the block's end and a status-looking trailer|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|Content-Encoding: br\n\nHTTP/1.1 200 OK
+the READY body with a line continued after another header (a folded dump is not read)|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|X-Other: 1\n\tcontinued\nContent-Encoding: identity
+a 200 whose dump holds an informational answer alone|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@ONLYEARLY
+a 200 whose dump's final status is not 200|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@OTHER
+a 200 whose dump is cut before the blank line|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@CUT
+a 200 whose dump is closed by a CR CR LF line alone|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@CRCUT
+a 200 whose dump starts with a line that is no status line|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@JUNK
+the READY body with Content-Encoding: identity|0|200|READY|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png","jpeg","gif","webp"]}|Content-Encoding: identity
+the READY body with Content-Encoding in capitals and blanks around it|0|200|READY|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|Content-Encoding:\tIDENTITY\t
+the READY body behind an informational answer that carried Content-Encoding: br (the final one does not)|0|200|READY|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@EARLY
+the READY body with other headers whose names hold the words|0|200|READY|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|X-Content-Encoding: br\nContent-Encoding-Of: gzip
+the READY body with a header line that looks like a status line after Content-Encoding: br|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|Content-Encoding: br\nHTTP/1.1 200 OK: x
+the READY body with 256 KiB of headers exactly (the reader's bound)|0|200|READY|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@BOUND
+the READY body with an HTTP/2 style dump (no reason phrase, lower-case names)|0|200|READY|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@HTTP2
+the READY body with a dump of LF line ends and no reason phrase|0|200|READY|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@LF
+the READY body with an HTTP/1.0 status line|0|200|READY|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@RAW:HTTP/1.0 200 X\r\n\r\n
+the READY body with an HTTP/3 status line|0|200|READY|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@RAW:HTTP/3 200 X\r\n\r\n
+the READY body with an HTTP/1.2 status line (no spelling curl writes for the app's protocols)|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@RAW:HTTP/1.2 200 X\r\n\r\n
+the READY body with an HTTP/2.0 status line (curl writes HTTP/2)|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@RAW:HTTP/2.0 200 X\r\n\r\n
+the READY body with a status line whose version has one byte for the dot (HTTP/1x1)|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@RAW:HTTP/1x1 200 X\r\n\r\n
+the READY body with a lower-case status line (http/1.1)|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@RAW:http/1.1 200 X\r\n\r\n
+the READY body with a Set-Cookie line (the headers are never output)|0|200|READY|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|Set-Cookie: sid=@HCANARY; Path=/\nContent-Type: application/json
+the READY body behind two informational answers (100 and 103)|0|200|READY|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@RAW:HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 X\r\n\r\n
+the READY body with a header name of every kind of token character and a value of tabs and printable ASCII|0|200|READY|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|X-!#$%&'*+.^_`|~09az: a\tb ~!:
+a closed plain 200 followed by an unterminated field|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@RAW:HTTP/1.1 200 X\r\n\r\nX-Tail: 1
+a closed plain 200 followed by a second status line|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@RAW:HTTP/1.1 200 X\r\n\r\nHTTP/1.1 200 X\r\n
+a closed plain 200 followed by a second final block|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@RAW:HTTP/1.1 200 X\r\n\r\nHTTP/1.1 200 X\r\n\r\n
+a closed plain 200 followed by a trailer block|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@RAW:HTTP/1.1 200 X\r\n\r\nX-Tail: 1\r\n\r\n
+a closed plain 200 followed by one more empty line|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@RAW:HTTP/1.1 200 X\r\n\r\n\r\n
+a 101 block before the 200|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@RAW:HTTP/1.1 101 Switching Protocols\r\n\r\nHTTP/1.1 200 X\r\n\r\n
+a header name with a non-ASCII letter, a dotless i, before : br|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|Content-Encod\xc4\xb1ng: br
+a blank before the colon|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|X-Other : 1
+a header line without a colon|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|X-Other
+an empty header name|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|: 1
+a byte above 0x7E in a value|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|X-Other: \xc3\xa9
+a DEL byte in a value|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|X-Other: a\x7fb
+a CR inside a value|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|X-Other: a\rb
+a byte above 0x7E in the status line|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@RAW:HTTP/1.1 200 \xc3\xa9\r\n\r\n
+a line that is no field in an informational block|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}|@RAW:HTTP/1.1 103 X\r\nbad line\r\n\r\nHTTP/1.1 200 X\r\n\r\n
+404 with Content-Encoding: br: the encoding is read for a 200 only|0|404|add-on absent|-|Content-Encoding: br
+401 with Content-Encoding: br: the encoding is read for a 200 only|0|401|key refused|-|Content-Encoding: br
+the READY body behind a UTF-8 byte order mark|0|200|not ready or incompatible|@BOM
+the READY body in UTF-16 with its byte order mark|0|200|not ready or incompatible|@UTF16
+an invalid UTF-8 byte in an ignored member|0|200|not ready or incompatible|@BADUTF8
+NaN in an ignored member|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"],"note":NaN}
+Infinity in an ignored member|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"],"note":Infinity}
+-Infinity in an ignored member|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"],"note":-Infinity}
+an ignored member nested one deeper than the app's bound (401 containers)|0|200|not ready or incompatible|@NEST401
+that too deep member inside a duplicate that a later one overwrites|0|200|not ready or incompatible|@DUPDEEP
+a non-JSON 200|0|200|not ready or incompatible|<html>@CANARY</html>
+a JSON array|0|200|not ready or incompatible|[1,2]
+another name|0|200|not ready or incompatible|{"name":"other","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}
+"protocol": true|0|200|not ready or incompatible|{"name":"apofis-media","protocol":true,"ready":true,"max_bytes":10485760,"types":["png"]}
+"protocol": "1"|0|200|not ready or incompatible|{"name":"apofis-media","protocol":"1","ready":true,"max_bytes":10485760,"types":["png"]}
+"protocol": 1.0|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1.0,"ready":true,"max_bytes":10485760,"types":["png"]}
+"protocol": 1e0|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1e0,"ready":true,"max_bytes":10485760,"types":["png"]}
+a 30-digit protocol|0|200|not ready or incompatible|{"name":"apofis-media","protocol":123456789012345678901234567890,"ready":true,"max_bytes":10485760,"types":["png"]}
+"ready": "true"|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":"true","max_bytes":10485760,"types":["png"]}
+"ready": 1|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":1,"max_bytes":10485760,"types":["png"]}
+"ready": false|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":false,"max_bytes":10485760,"types":["png"]}
+"max_bytes": 0|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":0,"types":["png"]}
+"max_bytes": 1.0|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":1.0,"types":["png"]}
+"max_bytes": true|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":true,"types":["png"]}
+"types": "png"|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":"png"}
+"types": ["jpeg"]|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["jpeg"]}
+"types": ["png", 1]|0|200|not ready or incompatible|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png",1]}
+curl exit 63 with a READY body and status 200|63|200|ping failed|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}
+curl exit 28 with a READY body and status 200|28|200|ping failed|{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}
+a 500|0|500|ping failed|-
+EOF
+)
+tmp=$t/gate-tmp
+mkdir -p "$tmp"
+# gate_body <body or scripted form>: the bytes the recording curl answers with. - : none (an empty body). @4096 and @4097:
+# the READY body padded with spaces to exactly that many bytes. @BOM: a UTF-8 byte order mark before it. @UTF16: the
+# same object in UTF-16 with its mark. @BADUTF8: an ignored member with a byte that is no UTF-8. @NEST400 and @NEST401:
+# an ignored member nested to the app's bound and one deeper (the outer object counted: 400 and 401 containers).
+# @DUPDEEP: that too deep member, then a duplicate of it that overwrites it. Anything else: the text, @CANARY replaced.
+gate_body() {
+  local n=${1#@} deep
+  case $1 in
+    -) ;;
+    @4096 | @4097) printf '%s%*s' "$READY" $((n - ${#READY})) '' ;;
+    @BOM) printf '\xef\xbb\xbf%s' "$READY" ;;
+    @UTF16) printf '\xff\xfe'; for ((n = 0; n < ${#READY}; n++)); do printf '%s\0' "${READY:n:1}"; done ;;
+    @BADUTF8) printf '%s,"x":"\377"}' "${READY%\}}" ;;
+    @NEST400 | @NEST401 | @DUPDEEP)
+      n=399; [ "$1" = @NEST400 ] || n=400
+      printf -v deep '%*s' "$n" ''; deep=${deep// /[}
+      printf '%s,"x":%s%s' "${READY%\}}" "$deep" "${deep//[/]}"
+      [ "$1" != @DUPDEEP ] || printf ',"x":1'
+      printf '}' ;;
+    *) printf '%s' "${1//@CANARY/$CANARY}" ;;
+  esac
+}
+# gate_head <status> <dumped headers or scripted form>: what the recording curl dumps with -D for a case's last field
+# (empty: the recorder's own, the status line alone). @EMPTY: an empty file. @NOSTATUS: header lines without a status
+# line. @EARLY: an informational answer first, carrying Content-Encoding: br, then the final one without it. @HUGE:
+# one header of 256 KiB and the lines around it, past the reader's bound of 256 KiB; @BOUND: 256 KiB in all, the bound
+# itself; @HTTP2: "HTTP/2 <status> " and a lower-case name; @LF: LF line ends and no reason phrase; @ONLYEARLY: an
+# informational answer alone; @OTHER: a 404 block, whatever the status; @CUT: no blank line at the end; @CRCUT: a
+# line of two CRs where the blank line belongs; @JUNK: another line and a blank one before the status line;
+# @RAW:<text>: that text as the whole dump, nothing added (\r, \n, \t and \x escapes in it). Anything
+# else: the status line, then those header lines (\n between them, \t in them), each ending in CRLF and a blank line
+# last, as curl writes them; @HCANARY is replaced.
+gate_head() {
+  local status=$1 x=${2//@HCANARY/$HCANARY}
+  case $2 in
+    @EMPTY) ;;
+    @NOSTATUS) printf 'Content-Type: application/json\r\n\r\n' ;;
+    @EARLY) printf 'HTTP/1.1 103 Early Hints\r\nContent-Encoding: br\r\nLink: </x.css>; rel=preload\r\n\r\nHTTP/1.1 %s X\r\n\r\n' "$status" ;;
+    @HUGE) printf 'HTTP/1.1 %s X\r\nX-Pad: %s\r\n\r\n' "$status" "$(head -c 262144 /dev/zero | tr '\0' a)" ;;
+    @BOUND) printf 'HTTP/1.1 %s X\r\nX-Pad: %s\r\n\r\n' "$status" "$(head -c $((262144 - 24 - ${#status})) /dev/zero | tr '\0' a)" ;;
+    @HTTP2) printf 'HTTP/2 %s \r\ncontent-encoding: Identity\r\n\r\n' "$status" ;;
+    @LF) printf 'HTTP/1.1 %s\nContent-Encoding: identity\n\n' "$status" ;;
+    @ONLYEARLY) printf 'HTTP/1.1 100 Continue\r\n\r\n' ;;
+    @OTHER) printf 'HTTP/1.1 404 X\r\n\r\n' ;;
+    @CUT) printf 'HTTP/1.1 %s X\r\nContent-Type: application/json\r\n' "$status" ;;
+    @CRCUT) printf 'HTTP/1.1 %s X\r\n\r\r\n' "$status" ;;
+    @JUNK) printf 'junk\r\n\r\nHTTP/1.1 %s X\r\n\r\n' "$status" ;;
+    @RAW:*) printf '%b' "${x#@RAW:}" ;;
+    *) printf 'HTTP/1.1 %s X\r\n' "$status"; printf '%b\r\n' "${x//$'\\n'/$'\r\n'}"; printf '\r\n' ;;
+  esac
+}
+# gate_script <curl exit> <status> <body or scripted form> [<dumped headers or scripted form> [<the run's temp directory>]]:
+# what the recording curl answers the gate's next call with, and the argument array that call must have (gate_want).
+# Sets bytes to the scripted body's size (0 for none).
+gate_script() {
+  bytes=0
+  rm -f "$t/curl.body" "$t/curl.status" "$t/curl.exit" "$t/curl.nofile" "$t/curl.noread" "$t/curl.head" "$t/curl.nohead" "$t/curl.want"
+  case $3 in @NOFILE) : >"$t/curl.nofile" ;; -) ;; *) gate_body "$3" >"$t/curl.body"; bytes=$(wc -c <"$t/curl.body") ;; esac
+  case ${4:-} in @NOHEAD) : >"$t/curl.nohead" ;; '') ;; *) gate_head "$2" "$4" >"$t/curl.head" ;; esac
+  gate_want "${5:-$tmp}" >"$t/curl.want"
+  printf '%s' "$2" >"$t/curl.status"
+  printf '%s\n' "$1" >"$t/curl.exit"
+}
+# gate_want <dir>: the one argument array the gate's request must have, one argument per line, its two files in <dir>, the
+# run's temp directory: -q first, both time bounds (the harness's own timeout, around curl, and -m 20), the proxy bypass,
+# the body bound, the output file, the header dump file, the status format, the key's header file, the request for an
+# unencoded body and the loopback URL of the ping route. The key travels in a header file that is a process substitution,
+# so its line is @DEVFD: any descriptor's number. The recorder compares a call's real arguments with these lines, one by
+# one; nothing splits a flattened line on blanks.
+gate_want() {
+  printf '%s\n' -q -s -m 20 --noproxy '*' --max-filesize 4097 -o "$1/ping" -D "$1/ping.headers" -w '%{http_code}' -H @DEVFD \
+    -H 'Accept-Encoding: identity' "http://127.0.0.1:$HERMES_PORT/apofis-media/v1/ping"
+}
+# shellcheck disable=SC2329 # invoked by check
+gate_gone() { [ ! -e "$tmp/ping" ] && [ ! -e "$tmp/ping.headers" ]; } # the gate removed its body file and its header file
+# gate_saw <curl calls before> <bytes>: the recorder saw exactly one more call since, and its line is "<bytes> key
+# bound ok": the call wrote the scripted body to the output file; its header file held the fake key (the recorder's
+# fixed flag: the key itself is never logged); the harness's own timeout started it (the stand-in's mark); and the
+# recorder found its real argument array equal to the gate's one request, line by line of curl.want (gate_want), an
+# argument with a space in it being one argument. The comparison is the recorder's: no flattened line is split here.
+# shellcheck disable=SC2329 # invoked by check
+gate_saw() {
+  [ "$(rec_calls curl)" = "$(($1 + 1))" ] && [ "$(rec_lines "$t/curl.seen")" = "$(($1 + 1))" ] && [ "$(tail -n1 "$t/curl.seen")" = "$2 key bound ok" ]
+}
+# gate_case <name> <curl exit> <status> <class> <body or scripted form> [<dumped headers>]: scripts the recording curl
+# and runs the gate once, the timeout stand-in first in PATH. Its whole output is the verdict line (READY answers 0,
+# anything else 1); both files are gone; the recorder saw exactly the gate's one request and wrote the scripted body
+# (with @NOFILE it left no file).
+gate_case() {
+  local erc=1
+  rm -f "$tmp/ping" "$tmp/ping.headers"
+  gate_script "$2" "$3" "$5" "${6:-}"
+  before=$(rec_calls curl)
+  gate_calls=$((gate_calls + 1))
+  [ "$4" != READY ] || erc=0
+  rc=0
+  # shellcheck disable=SC2030,SC2031 # the subshell is the point: the stand-in is in PATH for the gate's call alone
+  o=$( (PATH=$t/bound:$PATH; readiness_class; echo "rc=$? class=$gate_class") 2>&1 | sed 's/^\[e2e [0-9:]*\] //') || rc=$?
+  gate_out+=$o$'\n'
+  check "gate: $1: $4" "[ \"\$o\" = 'rc=$erc class=$4' ] && gate_gone && gate_saw \"\$before\" $bytes"
+}
+gate_out=''
+HCANARY=canary-head-4e8a2c # a header canary: no output of the gate may hold it
+check "fixtures: the @BOUND dump is 256 KiB in all and the @HUGE dump is larger" '[ "$(gate_head 200 @BOUND | wc -c)" = 262144 ] && [ "$(gate_head 200 @HUGE | wc -c)" -gt 262144 ]'
+while IFS='|' read -r name xit status class body head; do
+  [ -n "$name" ] || continue
+  gate_case "$name" "$xit" "$status" "$class" "$body" "$head"
+done <<<"$GATE_CASES"
+check "gate: every case printed its class alone; no gate output holds a canary or the key" \
+  'lacks "$gate_out" "$CANARY" && lacks "$gate_out" "$HCANARY" && lacks "$gate_out" "$key" && [ "$(grep -c "^rc=" <<<"$gate_out")" = "$(grep -c . <<<"$GATE_CASES")" ]'
+# A temp directory whose path holds a space: the gate's two files are one argument each still, and the recorder's
+# comparison, argument by argument, sees them so (a check that split a flattened line on blanks would fail here).
+mkdir "$t/space dir"
+tmp="$t/space dir"
+gate_case "the exact READY body, the temp directory's path holding a space" 0 200 READY "$READY"
+tmp=$t/gate-tmp
+rmdir "$t/space dir"
+
+# gate_and_reserve, as main runs it once ledger_for has set the ledger: a spy stands in for the reservation and only
+# records its arguments (owned is production's to set). <mode> <curl exit> <status> <class> <body or scripted form>
+# [<a helper that fails, or a marker> [<dumped headers>]]. A private fake, for this one call alone: wc answers nothing
+# (wc) or what is no number (number); rm fails (rm), fails noisily for both files (noisyrm), or fails noisily for the
+# header file alone after removing the body (header); wc fails noisily (noisywc). A noisy fake prints the path canary
+# beside a file's name. The marker noread has the recorder leave its output file unreadable.
+gate_run() {
+  rm -f "$tmp/ping" "$tmp/ping.headers" "$t/spy"
+  gate_script "$2" "$3" "$5" "${7:-}"
+  # shellcheck disable=SC2034 # read by check
+  before=$(rec_calls curl)
+  [ "$1" != m5-model ] || gate_calls=$((gate_calls + 1))
+  rc=0; o=$( (
+    # shellcheck disable=SC2031 # owned is read at the subshell's exit, where it was set
+    trap 'echo "owned=${owned[*]} rc=$?"' EXIT
+    # shellcheck disable=SC2030,SC2031 # the subshell is the point: main's own variables stay untouched
+    mode=$1 LEDGER=$t/gate/model-budget-m4 LEDGER_LIMIT=10 run_id=$R1 gate_class='' PATH=$t/bound:$PATH # the timeout stand-in, for the gate's call
+    # shellcheck disable=SC2030,SC2031 # the subshell is the point: main's own variables stay untouched
+    if [ "$mode" = m5-model ]; then models=("$M5"); else models=("${M4_MODEL[@]}"); fi
+    owned=()
+    ledger_for "$mode"
+    # shellcheck disable=SC2329 # called by gate_and_reserve
+    ledger_reserve() { printf '%s\n' "$*" >>"$t/spy"; } # the spy: it records the call and owns nothing
+    # A private failing fake, for this one call alone.
+    # shellcheck disable=SC2329 # called by readiness_class
+    case ${6:-} in
+      wc) wc() { return 1; } ;;
+      number) wc() { echo "not a number"; } ;;
+      rm) rm() { return 1; } ;;
+      header) rm() { echo "rm: cannot remove '$3': $PATH_CANARY" >&2; command rm -f -- "$2"; return 1; } ;;
+      noisywc) wc() { echo "wc: cannot open '$tmp/ping': $PATH_CANARY" >&2; return 1; } ;;
+      noisyrm) rm() { echo "rm: cannot remove '$*': $PATH_CANARY" >&2; return 1; } ;;
+      noread) : >"$t/curl.noread" ;;
+    esac
+    gate_and_reserve
+  ) 2>&1 | sed 's/^\[e2e [0-9:]*\] //') || rc=$?
+}
+gate_run m5-model 0 200 READY '{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"],"note":"@CANARY"}'
+check "gate order: READY reserves exactly once, with the m5 ledger and limit 1, under one line naming the class" \
+  '[ "$rc" = 0 ] && [ "$o" = "$(printf "readiness gate: READY\nledger: reserved %s=1 (0 of 1 counted)\nowned=%s rc=0" "$M5" "$M5")" ] && [ "$(cat "$t/spy")" = "$t/gate/model-budget-m5 1 $R1 $M5=1" ] && gate_gone && lacks "$o" "$CANARY" && lacks "$o" "$HCANARY" && lacks "$o" "$key" && gate_saw "$before" "$bytes"'
+while IFS='|' read -r name xit status class body head; do
+  [ -n "$name" ] && [ "$class" != READY ] || continue
+  gate_run m5-model "$xit" "$status" "$class" "$body" '' "$head"
+  want=$(printf 'FAILED: readiness gate: %s, nothing reserved, no model started\nowned= rc=1' "$class")
+  check "gate order: $name: the function fails, the reservation is never asked, owned stays empty, both files are gone" \
+    "[ \"\$rc\" != 0 ] && [ \"\$o\" = \"\$want\" ] && [ ! -e \"$t/spy\" ] && gate_gone && lacks \"\$o\" \"\$CANARY\" && lacks \"\$o\" \"\$HCANARY\" && lacks \"\$o\" \"\$key\" && gate_saw \"\$before\" \$bytes"
+done <<<"$GATE_CASES"
+# A size that cannot be read, and a body file or the header file that cannot be removed, are each "ping failed",
+# whatever the body and the status say, and reserve nothing. The fakes are private to the one call. Nothing the gate
+# prints names a file: a helper that fails noisily (its diagnostic names the file and holds the path canary), a body
+# file that cannot be opened (the shell's own diagnostic would name it) and a removal that fails noisily leave neither
+# the canary nor the path in the output.
+PATH_CANARY=canary-path-6b4c8e # what a noisy helper's diagnostic carries beside the path
+want=$(printf 'FAILED: readiness gate: ping failed, nothing reserved, no model started\nowned= rc=1')
+gate_run m5-model 0 200 READY "$READY" wc
+check "gate order: a size read that fails: ping failed, the reservation is never asked, owned stays empty, both files are gone" \
+  '[ "$rc" != 0 ] && [ "$o" = "$want" ] && [ ! -e "$t/spy" ] && gate_gone && gate_saw "$before" "$bytes"'
+gate_run m5-model 0 200 READY @4097 wc
+check "gate order: a size read that fails on a 4,097-byte body: ping failed, nothing reserved (the reader never sees that body)" \
+  '[ "$rc" != 0 ] && [ "$o" = "$want" ] && [ ! -e "$t/spy" ] && gate_gone && gate_saw "$before" "$bytes"'
+gate_run m5-model 0 200 READY "$READY" number
+check "gate order: a size that is no number: ping failed, nothing reserved" \
+  '[ "$rc" != 0 ] && [ "$o" = "$want" ] && [ ! -e "$t/spy" ] && gate_gone && gate_saw "$before" "$bytes"'
+gate_run m5-model 0 200 READY "$READY" noisywc
+check "gate order: a size read by a helper that fails noisily, naming the body file: ping failed, nothing reserved, no canary and no path in the output" \
+  '[ "$rc" != 0 ] && [ "$o" = "$want" ] && [ ! -e "$t/spy" ] && gate_gone && gate_saw "$before" "$bytes" && lacks "$o" "$PATH_CANARY" && lacks "$o" "$tmp"'
+gate_run m5-model 0 200 READY "$READY" noread
+check "gate order: a body file that cannot be opened (the shell's own diagnostic would name it): ping failed, nothing reserved, no path in the output" \
+  '[ "$rc" != 0 ] && [ "$o" = "$want" ] && [ ! -e "$t/spy" ] && gate_gone && gate_saw "$before" "$bytes" && lacks "$o" "$tmp"'
+gate_run m5-model 0 200 READY "$READY" rm
+check "gate order: a body file and a header file that cannot be removed: ping failed, nothing reserved (both stay for the cleanup)" \
+  '[ "$rc" != 0 ] && [ "$o" = "$want" ] && [ ! -e "$t/spy" ] && [ -e "$tmp/ping" ] && [ -e "$tmp/ping.headers" ] && gate_saw "$before" "$bytes"'
+command rm -f "$tmp/ping" "$tmp/ping.headers"
+gate_run m5-model 0 200 READY "$READY" noisyrm
+check "gate order: a removal that fails noisily for both files: ping failed, nothing reserved, no canary and no path in the output" \
+  '[ "$rc" != 0 ] && [ "$o" = "$want" ] && [ ! -e "$t/spy" ] && [ -e "$tmp/ping" ] && [ -e "$tmp/ping.headers" ] && gate_saw "$before" "$bytes" && lacks "$o" "$PATH_CANARY" && lacks "$o" "$tmp"'
+command rm -f "$tmp/ping" "$tmp/ping.headers"
+gate_run m5-model 0 200 READY "$READY" header
+check "gate order: a removal that fails for the header file alone: ping failed, nothing reserved, no canary in the output (the body file is gone, the header file stays)" \
+  '[ "$rc" != 0 ] && [ "$o" = "$want" ] && [ ! -e "$t/spy" ] && [ ! -e "$tmp/ping" ] && [ -e "$tmp/ping.headers" ] && gate_saw "$before" "$bytes" && lacks "$o" "$PATH_CANARY"'
+command rm -f "$tmp/ping.headers"
+# The fallback cleanup, as main runs it: the gate's own removal failed, so its two files are still there when the run
+# dies at the gate, and the cleanup (main's EXIT trap) removes them. gate_fallback <which rm>: gate fails in the gate
+# alone; noisy fails everywhere, printing the canary and every name. The temp directory is the fixture's own; the timeout
+# stand-in is first in PATH for the gate's call alone.
+gate_fallback() {
+  mkdir -p "$t/fallback"
+  command rm -f "$t/fallback/ping" "$t/fallback/ping.headers" "$t/fallback/wd"
+  gate_script 0 200 "$READY" '' "$t/fallback"
+  # shellcheck disable=SC2034 # read by check
+  before=$(rec_calls curl)
+  gate_calls=$((gate_calls + 1))
+  rc=0; o=$( (
+    trap local_cleanup EXIT # the run dies at the gate: the cleanup runs as after main
+    # shellcheck disable=SC2030,SC2031,SC2034 # the subshell is the point: main's own variables stay untouched; local_cleanup reads them
+    mode=m5-model LEDGER=$t/gate/model-budget-m4 LEDGER_LIMIT=10 run_id=$R1 gate_class='' models=("$M5") owned=() model_capable=''
+    tmp=$t/fallback
+    ledger_for "$mode"
+    # shellcheck disable=SC2329 # the spy (never asked: the gate refuses)
+    ledger_reserve() { printf '%s\n' "$*" >>"$t/spy"; } # the spy: it records the call and owns nothing
+    # shellcheck disable=SC2329 # the private fake, called by the gate and by the cleanup
+    case $1 in
+      gate) rm() { [ "${FUNCNAME[1]}" != readiness_class ] || return 1; command rm "$@"; } ;;
+      noisy) rm() { echo "rm: cannot remove '$*': $PATH_CANARY" >&2; return 1; } ;;
+    esac
+    # shellcheck disable=SC2030,SC2031 # the subshell is the point: the stand-in is in PATH for the gate's call alone
+    (PATH=$t/bound:$PATH; gate_and_reserve)
+  ) 2>&1 | sed 's/^\[e2e [0-9:]*\] //') || rc=$?
+}
+# shellcheck disable=SC2034 # read by check
+want=$(printf 'FAILED: readiness gate: ping failed, nothing reserved, no model started\nsessions: the key never left this host, so the app created none')
+gate_fallback gate
+check "fallback cleanup: the gate could not remove its files, the cleanup does, printing nothing: no path in the output, the temp directory gone, nothing reserved" \
+  '[ "$rc" != 0 ] && [ "$o" = "$want" ] && [ ! -e "$t/fallback" ] && [ ! -e "$t/spy" ] && lacks "$o" "$PATH_CANARY" && gate_saw "$before" "$bytes"'
+# shellcheck disable=SC2034 # read by check (evaluated)
+kept_line="FAILED: could not remove the run's temp directory (its name is not printed): a file of this run is still in it; remove the directory by hand"
+gate_fallback noisy
+check "fallback cleanup: a removal that fails noisily there too: one fixed line, neither canary nor path in the output, the run fails, the files stay" \
+  '[ "$rc" != 0 ] && [ "$o" = "$(printf "%s\n%s" "$want" "$kept_line")" ] && [ -e "$t/fallback/ping" ] && [ -e "$t/fallback/ping.headers" ] && [ ! -e "$t/spy" ] && lacks "$o" "$PATH_CANARY" && lacks "$o" "$t/fallback" && gate_saw "$before" "$bytes"'
+command rm -f "$t/fallback/ping" "$t/fallback/ping.headers" "$t/fallback/wd"
+rmdir "$t/fallback"
+# The cleanup's own verdict (the run above fails at the gate anyway): in --m5-model a temp directory that stays, here for
+# a file the cleanup does not know, fails it under the fixed line; kept push evidence is the one reason it may stay. Every
+# other selection keeps main's exit status (no failure). No selection prints the temp directory's path any more: main's
+# rmdir printed its own diagnostic, which named it.
+# end_stays <selection> <keep_push>
+end_stays() {
+  # shellcheck disable=SC2030,SC2031,SC2034 # the subshell is the point: main's own variables stay untouched; end_local reads them
+  rc=0; o=$( (mode=$1 tmp=$t/stays incoming='' wd_pid='' push_dir='' keep_push=$2; end_local) 2>&1 | sed 's/^\[e2e [0-9:]*\] //') || rc=$?
+}
+mkdir "$t/stays"
+: >"$t/stays/other"
+end_stays m5-model ''
+check "end_local, m5-model: a temp directory that stays fails the cleanup under one fixed line, its name not printed" \
+  '[ "$rc" = 1 ] && [ "$o" = "$kept_line" ] && [ -e "$t/stays/other" ]'
+end_stays m5-model 1
+check "end_local, m5-model: with kept push evidence the temp directory stays without a line or a failure" \
+  '[ "$rc" = 0 ] && [ -z "$o" ] && [ -e "$t/stays/other" ]'
+# shellcheck disable=SC2329 # invoked by check
+others_stay() { local m; for m in smoke full scenario test push push-model m4 m4-model; do end_stays "$m" ''; [ "$rc" = 0 ] && [ -z "$o" ] || return 1; done; }
+check "end_local, every other selection: a temp directory that stays changes no exit status and prints nothing" \
+  'others_stay && [ -e "$t/stays/other" ]'
+command rm -f "$t/stays/other"
+rmdir "$t/stays"
+# The budget refusal: the real reservation through gate_and_reserve, in a ledger directory whose name is the path canary.
+# budget_run <selection> [noisytotal: the count after the reservation fails noisily] [<the ledger's limit before
+# ledger_for>: 1 unless given, so that no variable of the environment decides (m5-model sets its own)]
+budget_run() {
+  gate_script 0 200 "$READY"
+  [ "$1" != m5-model ] || gate_calls=$((gate_calls + 1))
+  rc=0; o=$( (
+    # shellcheck disable=SC2031 # owned is read at the subshell's exit, where it was set
+    trap 'echo "owned=${owned[*]} rc=$?"' EXIT
+    # shellcheck disable=SC2030,SC2031 # the subshell is the point: main's own variables stay untouched
+    mode=$1 LEDGER=$t/$PATH_CANARY/model-budget-m4 LEDGER_LIMIT=${3:-1} run_id=$R2 gate_class='' PATH=$t/bound:$PATH
+    # shellcheck disable=SC2030,SC2031 # the subshell is the point: main's own variables stay untouched
+    if [ "$mode" = m5-model ]; then models=("$M5"); else models=("${M4_MODEL[@]}"); fi
+    owned=()
+    ledger_for "$mode"
+    # shellcheck disable=SC2329 # called by gate_and_reserve
+    [ "${2:-}" != noisytotal ] || ledger_total() { echo "awk: cannot open $LEDGER" >&2; return 1; }
+    gate_and_reserve
+  ) 2>&1 | sed 's/^\[e2e [0-9:]*\] //') || rc=$?
+}
+mkdir "$t/$PATH_CANARY"
+full="reserve $R1 $M5 1"
+printf '%s\n' "$full" >"$t/$PATH_CANARY/model-budget-m5"
+# shellcheck disable=SC2034 # read by check
+want=$(printf 'readiness gate: READY\nFAILED: ledger: reserving %s=1 would pass 1 model starts, or model-budget-m5 is unreadable or ambiguous; nothing started\nowned= rc=1' "$M5")
+budget_run m5-model
+check "budget, m5-model: a start already counted: the refusal names the ledger by its file name and the limit, no canary in the output, nothing appended" \
+  '[ "$rc" != 0 ] && [ "$o" = "$want" ] && lacks "$o" "$PATH_CANARY" && [ "$(cat "$t/$PATH_CANARY/model-budget-m5")" = "$full" ]'
+command rm -f "$t/$PATH_CANARY/model-budget-m5.lock"
+mkdir "$t/$PATH_CANARY/model-budget-m5.lock"
+budget_run m5-model
+check "budget, m5-model: a lock file that cannot be opened (the shell's diagnostic would name it): the same refusal, no canary in the output" \
+  '[ "$rc" != 0 ] && [ "$o" = "$want" ] && lacks "$o" "$PATH_CANARY" && [ "$(cat "$t/$PATH_CANARY/model-budget-m5")" = "$full" ]'
+rmdir "$t/$PATH_CANARY/model-budget-m5.lock"
+command rm -f "$t/$PATH_CANARY/model-budget-m5"
+budget_run m5-model noisytotal
+check "budget, m5-model: a count after the reservation that fails noisily, naming the ledger: reserved and appended, the count unknown, no canary in the output" \
+  '[ "$rc" = 0 ] && [ "$o" = "$(printf "readiness gate: READY\nledger: reserved %s=1 (unknown of 1 counted)\nowned=%s rc=0" "$M5" "$M5")" ] && lacks "$o" "$PATH_CANARY" && [ "$(cat "$t/$PATH_CANARY/model-budget-m5")" = "reserve $R2 $M5 1" ]'
+command rm -f "$t/$PATH_CANARY/model-budget-m4" "$t/$PATH_CANARY/model-budget-m4.lock"
+budget_run m4-model noisytotal 10
+check "budget, m4-model: a count after the reservation that fails keeps main's line, the diagnostic and the empty place (control)" \
+  '[ "$rc" = 0 ] && [ "$o" = "$(printf "awk: cannot open %s\nledger: reserved %s ( of 10 counted)\nowned=%s rc=0" "$t/$PATH_CANARY/model-budget-m4" "${b4[*]}" "${M4_MODEL[*]}")" ]'
+command rm -f "$t/$PATH_CANARY/model-budget-m4.lock"
+printf '%s\n' "$full" >"$t/$PATH_CANARY/model-budget-m4"
+budget_run m4-model
+check "budget, m4-model: the refusal keeps its text, the ledger's path in it (control)" \
+  '[ "$rc" != 0 ] && [ "$o" = "$(printf "FAILED: ledger: reserving %s would pass 1 model starts, or %s is unreadable or ambiguous; nothing started\nowned= rc=1" "${b4[*]}" "$t/$PATH_CANARY/model-budget-m4")" ]'
+command rm -f "$t/$PATH_CANARY/model-budget-m4.lock"
+mkdir "$t/$PATH_CANARY/model-budget-m4.lock"
+budget_run m4-model
+check "budget, m4-model: the reservation's own diagnostic still prints (control)" \
+  '[ "$rc" != 0 ] && has "$o" "model-budget-m4.lock: " && has "$o" "owned= rc=1"'
+rmdir "$t/$PATH_CANARY/model-budget-m4.lock"
+# The cleanup's release and count of that ledger, through main's EXIT trap after a reservation whose key never left, in
+# the same canary directory. settle_run <selection> <release: the lock path is a directory, so the shell's own diagnostic
+# names it | count: the count after the release fails noisily>
+settle_run() {
+  local f=$t/$PATH_CANARY/model-budget-m4
+  [ "$1" != m5-model ] || f=$t/$PATH_CANARY/model-budget-m5
+  command rm -f "$f" "$f.lock"
+  mkdir -p "$t/settle"
+  rc=0; o=$( (
+    # shellcheck disable=SC2030,SC2031,SC2034 # the subshell is the point: main's own variables stay untouched; local_cleanup reads them
+    mode=$1 LEDGER=$t/$PATH_CANARY/model-budget-m4 LEDGER_LIMIT=10 run_id=$R2 key='' key_sent_local='' model_capable='' tmp=$t/settle
+    if [ "$mode" = m5-model ]; then owned=("$M5"); else owned=("${M4_MODEL[0]}"); fi
+    ledger_for "$mode"
+    ledger_reserve "$LEDGER" "$LEDGER_LIMIT" "$run_id" "${owned[0]}=1"
+    # shellcheck disable=SC2329 # the stub is called by the cleanup
+    case $2 in
+      release) command rm -f "$LEDGER.lock"; mkdir "$LEDGER.lock" ;;
+      count) ledger_total() { echo "awk: cannot open $LEDGER" >&2; return 1; } ;;
+    esac
+    trap local_cleanup EXIT
+  ) 2>&1 | sed 's/^\[e2e [0-9:]*\] //') || rc=$?
+  [ "$2" != release ] || rmdir "$f.lock"
+}
+settle_run m5-model release
+check "cleanup, m5-model: a release that fails with the shell's own diagnostic (it would name the lock file): the fixed line alone, no canary in the output, the start stays counted" \
+  '[ "$rc" = 1 ] && [ "$o" = "FAILED: ledger: could not release the reservation of $M5" ] && lacks "$o" "$PATH_CANARY" && [ "$(ledger_total "$t/$PATH_CANARY/model-budget-m5")" = 1 ]'
+settle_run m5-model count
+check "cleanup, m5-model: a count after the release that fails noisily, naming the ledger: released, the count unknown, no canary in the output" \
+  '[ "$rc" = 0 ] && [ "$o" = "$(printf "ledger: %s released (the key never left this host)\nledger: unknown of 1 model starts counted for Milestone 5" "$M5")" ] && lacks "$o" "$PATH_CANARY" && [ "$(ledger_total "$t/$PATH_CANARY/model-budget-m5")" = 0 ]'
+settle_run m4-model release
+check "cleanup, m4-model: the release's own diagnostic still prints before the fixed line (control: as on main)" \
+  '[ "$rc" = 1 ] && [ "$(lines_of "$o")" = 2 ] && has "$(head -n1 <<<"$o")" "$t/$PATH_CANARY/model-budget-m4.lock: " && [ "$(tail -n1 <<<"$o")" = "FAILED: ledger: could not release the reservation of ${M4_MODEL[0]}" ]'
+settle_run m4-model count
+check "cleanup, m4-model: the count's own diagnostic still prints (control: as on main)" \
+  '[ "$rc" = 0 ] && [ "$o" = "$(printf "ledger: %s released (the key never left this host)\nawk: cannot open %s\nledger: unknown of 10 model starts counted for Milestone 4" "${M4_MODEL[0]}" "$t/$PATH_CANARY/model-budget-m4")" ]'
+gate_run m4-model 0 200 READY -
+check "gate order: m4-model reserves its four methods once and never asks the gate" \
+  '[ "$rc" = 0 ] && [ "$(cat "$t/spy")" = "$t/gate/model-budget-m4 10 $R1 ${b4[*]}" ] && lacks "$o" "readiness gate" && [ "$(rec_calls curl)" = "$gate_calls" ]'
+
+# main itself, in a subshell, up to its first action on the emulator host (stage 0): the ledger is chosen before the
+# host lock is taken, the key is read, the gate runs under that lock, then the reservation. A fake key file in the
+# private HOME stands in for the real one, with a value other than the fake key the selftest itself holds: main starts
+# with no key, and the gate's stand-in notes only whether the key it finds equals the file's (never the value). The
+# lock, the gate and the reservation only record their turn; the spy owns nothing: owned is production's to set.
+mkdir -p "$HOME/.hermes"
+MAIN_KEY=SELFTESTfileKEY0123456789abcdef0123456789abcdef # the fake key file's value: another fake key, never the real one
+printf 'API_SERVER_KEY=%s\n' "$MAIN_KEY" >"$HOME/.hermes/.env"
+main_order() { # <selection>
+  (
+    # shellcheck disable=SC2030 # the subshell is the point: the selftest's own variables stay untouched
+    LEDGER=$t/main/model-budget-m4 LEDGER_LIMIT=10 mode='' arg='' XDG_RUNTIME_DIR=$t/xdg key=''
+    # shellcheck disable=SC2329 # called by main and by the cleanup's ledger locks
+    flock() { # main's own call (the host lock, -n) records its turn with the ledger it finds; a ledger lock does not
+      local r=0
+      command flock "$@" || r=$?
+      [ "$1" != -n ] || echo "lock $LEDGER $LEDGER_LIMIT" >>"$t/order"
+      return "$r"
+    }
+    # shellcheck disable=SC2329 # called by main
+    readiness_class() {
+      local held=yes k=other
+      if ( exec 7>"$t/xdg/apofis-e2e.lock"; command flock -n 7 ); then held=no; fi
+      [ "$key" != "$MAIN_KEY" ] || k='read'
+      echo "gate key=$k lock-held=$held" >>"$t/order"
+      gate_class=READY
+      return "${GATE_ANSWER:-0}"
+    }
+    # shellcheck disable=SC2329,SC2030,SC2031 # called by main; the subshell is the point
+    ledger_reserve() { # records its turn and, like the real one, writes the ledger the cleanup releases; it owns nothing
+      local m
+      echo "reserve ${LEDGER##*/} $2" >>"$t/order"
+      mkdir -p "${LEDGER%/*}"
+      for m in "${models[@]}"; do printf 'reserve %s %s 1\n' "$run_id" "$m" >>"$LEDGER"; done
+    }
+    # shellcheck disable=SC2329 # called by main
+    take_lock() { echo "stage 0" >>"$t/order"; exit 0; }
+    main "$1"
+  ) >/dev/null 2>&1
+}
+: >"$t/order"
+rc=0; GATE_ANSWER=0 main_order --m5-model || rc=$?
+check "main, --m5-model with a READY add-on: the ledger chosen, the host lock taken, the key read, the gate asked under the lock, one reservation, then stage 0" \
+  '[ "$rc" = 0 ] && [ "$(cat "$t/order")" = "$(printf "lock %s\n%s\nreserve model-budget-m5 1\nstage 0" "$t/main/model-budget-m5 1" "gate key=read lock-held=yes")" ]'
+: >"$t/order"
+rc=0; GATE_ANSWER=1 main_order --m5-model || rc=$?
+check "main, --m5-model with a refusing add-on: the run ends at the gate, nothing reserved, stage 0 never reached" \
+  '[ "$rc" != 0 ] && [ "$(cat "$t/order")" = "$(printf "lock %s\n%s" "$t/main/model-budget-m5 1" "gate key=read lock-held=yes")" ]'
+: >"$t/order"
+rc=0; main_order --m4-model || rc=$?
+check "main, --m4-model: no gate asked; its four methods reserved once, in the injected ledger" \
+  '[ "$rc" = 0 ] && [ "$(cat "$t/order")" = "$(printf "lock %s\nreserve model-budget-m4 10\nstage 0" "$t/main/model-budget-m4 10")" ]'
+# --m5-model's port: the gate's request carries the key to a URL that holds HERMES_PORT, so a value that is no port number
+# could name another host. The public input alone is driven: the script is sourced again with APOFIS_HERMES_PORT set or
+# unset, so that its own first lines make HERMES_PORT. Then main itself, with the real gate and the recording curl
+# (scripted READY for the port the input should give); the order file notes a read of the key file, a reservation and
+# stage 0. main_port <selection> [<value of APOFIS_HERMES_PORT>; none: unset]
+main_port() {
+  HERMES_PORT=${2:-8642} gate_script 0 200 "$READY" # unset and empty are both the default
+  # shellcheck disable=SC2034 # read by check
+  before=$(rec_calls curl)
+  : >"$t/order"
+  command rm -f "$t/port/model-budget-m4" "$t/port/model-budget-m5"
+  rc=0; o=$( (
+    if [ "$#" -gt 1 ]; then export APOFIS_HERMES_PORT=$2; else unset APOFIS_HERMES_PORT; fi
+    # shellcheck source=/dev/null # followed at the top; following it again here would mark all its variables as the subshell's
+    APOFIS_E2E_LIB=1 source "$here/run-e2e.sh"
+    # shellcheck disable=SC2030,SC2031 # the subshell is the point: the selftest's own variables stay untouched
+    LEDGER=$t/port/model-budget-m4 LEDGER_LIMIT=10 XDG_RUNTIME_DIR=$t/xdg
+    # shellcheck disable=SC2329 # called by main for the key
+    grep() { case $* in */.hermes/.env) echo "key read" >>"$t/order" ;; esac; command grep "$@"; }
+    # shellcheck disable=SC2329,SC2030,SC2031 # called by main; the subshell is the point
+    ledger_reserve() { # records its turn and writes the ledger the cleanup releases
+      local m
+      echo "reserve ${LEDGER##*/} $2" >>"$t/order"
+      mkdir -p "${LEDGER%/*}"
+      for m in "${models[@]}"; do printf 'reserve %s %s 1\n' "$run_id" "$m" >>"$LEDGER"; done
+    }
+    # shellcheck disable=SC2329 # called by main
+    take_lock() { echo "stage 0" >>"$t/order"; exit 0; }
+    main "$1"
+  ) 2>&1 | sed 's/^\[e2e [0-9:]*\] //') || rc=$?
+}
+# shellcheck disable=SC2034 # read by check
+port_text='FAILED: APOFIS_HERMES_PORT is not a port number from 1 to 65535 (its value is not shown); nothing reserved, no model started'
+# A host in the value, below and above the range, a blank, an embedded line feed, twenty digits that wrap to 8642 in
+# 64 bits, and a valid port padded past five digits.
+for port in '8642@other.invalid' 0 65536 '8642 ' $'8642\n8642' 18446744073709560258 008642; do
+  main_port --m5-model "$port"
+  check "port, --m5-model: ${port@Q} is refused under the fixed text: no key read, no call, nothing reserved" \
+    '[ "$rc" != 0 ] && [ "$o" = "$port_text" ] && [ "$(rec_calls curl)" = "$before" ] && [ ! -s "$t/order" ] && [ ! -e "$t/port/model-budget-m5" ]'
+done
+# port_passes <a spelling of the port the input names> [<value of APOFIS_HERMES_PORT>; none: unset]: the key read, one
+# ping to the literal loopback host and the ping route, its port the number the input names, spelled as given or as a
+# plain decimal (a padded 08642 may reach the URL as 08642 or as 8642), and one reservation.
+# shellcheck disable=SC2329 # invoked by check
+port_ping() { [[ $1 == *" http://127.0.0.1:$2/apofis-media/v1/ping" || $1 == *" http://127.0.0.1:$3/apofis-media/v1/ping" ]]; } # under either spelling
+port_passes() {
+  local url=$1 v=unset plain spellings
+  plain=$((10#$url))
+  shift
+  [ "$#" = 0 ] || v=${1@Q}
+  spellings=$url
+  [ "$url" = "$plain" ] || spellings+=" or $plain"
+  main_port --m5-model "$@"
+  gate_calls=$((gate_calls + 1))
+  check "port, --m5-model: $v passes as $spellings: the key read, one ping to that loopback port, one reservation" \
+    '[ "$rc" = 0 ] && [ "$(rec_calls curl)" = "$((before + 1))" ] && port_ping "$(tail -n1 "$t/curl.calls")" "$url" "$plain" && [ "$(cat "$t/order")" = "$(printf "key read\nreserve model-budget-m5 1\nstage 0")" ]'
+}
+# Unset and empty are the default; 1 and 65535 are the range's ends. The padded 08642 names the default port, so a helper
+# that dropped the override and asked the default port would pass it: the padded 08643 (8643) does not.
+port_passes 8642
+port_passes 8642 ''
+for port in 1 8642 08642 08643 65535; do port_passes "$port" "$port"; done
+main_port --m4-model '8642@other.invalid'
+check "port, --m4-model: no port check is added to another selection (control)" \
+  '[ "$rc" = 0 ] && [ "$(rec_calls curl)" = "$before" ] && [ "$(cat "$t/order")" = "$(printf "key read\nreserve model-budget-m4 10\nstage 0")" ]'
+# The recorder's flags are not constants: a private copy of the recorder (so that the gate's own counts stay exact), with
+# the same expected key, says none when it is called without a header file and with a header file of another content,
+# and key only for the one the gate forms. Given the gate's expected list in its own directory (a temp directory with a
+# space in its path), its form is ok for the gate's exact argument array, other when one argument is fused into a word
+# (--max-filesize 4097 as one) or one more follows the URL, and its bound is bound only under the timeout stand-in's own
+# form (-k 5 30 curl), direct under any other caller. The key line counts byte for byte: ended by two line feeds, or by
+# none, it is none. None of its logs holds the key.
+mkdir -p "$t/neg/rec" "$t/neg/dir with space"
+cp "$t/rec/curl" "$t/neg/rec/curl"
+cp "$t/curl.expect" "$t/neg/curl.expect"
+# shellcheck disable=SC2031 # the selftest's own port is untouched (main_port's subshell set its copy only)
+ping_url=http://127.0.0.1:$HERMES_PORT/apofis-media/v1/ping
+printf 'Authorization: Bearer another-key-000000000000\n' >"$t/neg/other-header"
+"$t/neg/rec/curl" -q -s -o "$t/neg/out" -w '%{http_code}' "$ping_url" >/dev/null
+"$t/neg/rec/curl" -q -s -o "$t/neg/out" -w '%{http_code}' -H @"$t/neg/other-header" "$ping_url" >/dev/null
+# shellcheck disable=SC2031 # the selftest's own key is untouched (main_order's subshell emptied its copy only)
+"$t/neg/rec/curl" -q -s -o "$t/neg/out" -w '%{http_code}' -H @<(printf 'Authorization: Bearer %s\n' "$key") "$ping_url" >/dev/null
+# neg_call <seconds of the bound> <the body bound, as one word or two>: the gate's call, made through the timeout stand-in
+# and the private recorder. NEG_TAIL: one more argument after the URL. NEG_END: what ends the key line instead of its one
+# line feed (printf %b).
+neg_call() {
+  local d="$t/neg/dir with space"
+  # shellcheck disable=SC2031 # the selftest's own key is untouched (main_order's subshell emptied its copy only)
+  PATH=$t/neg/rec:$t/bound:$PATH "$t/bound/timeout" -k 5 "$1" curl -q -s -m 20 --noproxy '*' "${@:2}" -o "$d/ping" -D "$d/ping.headers" \
+    -w '%{http_code}' -H @<(printf 'Authorization: Bearer %s' "$key"; printf '%b' "${NEG_END-\\n}") -H 'Accept-Encoding: identity' \
+    "$ping_url" ${NEG_TAIL:+"$NEG_TAIL"} >/dev/null
+}
+gate_want "$t/neg/dir with space" >"$t/neg/curl.want"
+neg_call 30 --max-filesize 4097
+neg_call 30 '--max-filesize 4097'
+neg_call 20 --max-filesize 4097
+NEG_TAIL=--compressed neg_call 30 --max-filesize 4097
+check "recorder control: none without the gate's header file, key only with it; ok only for the gate's exact argument array (a fused argument and one more after the URL are other); bound only under the stand-in's own form" \
+  '[ "$(cat "$t/neg/curl.seen")" = "$(printf "0 none direct other\n0 none direct other\n0 key direct other\n0 key bound ok\n0 key bound other\n0 key direct ok\n0 key bound other")" ] && [ "$(grep -c . "$t/neg/curl.calls")" = 7 ] && lacks "$(cat "$t/neg/curl.calls" "$t/neg/curl.seen")" "$key"'
+NEG_END='\n\n' neg_call 30 --max-filesize 4097
+NEG_END='' neg_call 30 --max-filesize 4097
+check "recorder control: the key line is compared byte for byte: ended by two line feeds, and by none, it is a wrong key line (the call is otherwise the gate's own)" \
+  '[ "$(tail -n 2 "$t/neg/curl.seen")" = "$(printf "0 none bound ok\n0 none bound ok")" ] && [ "$(grep -c . "$t/neg/curl.calls")" = 9 ] && lacks "$(cat "$t/neg/curl.calls" "$t/neg/curl.seen")" "$key"'
+command rm -f "$t/neg/dir with space/ping" "$t/neg/dir with space/ping.headers"
+rmdir "$t/neg/dir with space"
+command rm -f "$HOME/.hermes/.env"
+rmdir "$HOME/.hermes"
+
+# The kept chat: check_sessions as the session cases drive it, with a stub server that counts every request. An id in
+# $t/gone answers 404; an id in $t/foreign answers 200 with another run's title.
+# shellcheck disable=SC2329 # replaces the real server call
+hermes() {
+  local id=${2#api/sessions/}
+  echo "$1 $2" >>"$t/server-calls"
+  case $1 in
+    GET) if grep -qxF "$id" "$t/deleted" "$t/gone" 2>/dev/null; then echo 404 # deleted by the stub, or gone
+         elif grep -qxF "$id" "$t/foreign" 2>/dev/null; then printf '{"session":{"id":"%s","title":"apofis picture check 99999999"}}' "$id" >"$3"; echo 200
+         else printf '{"session":{"id":"%s","title":"Test %s-1"}}' "$id" "$nonce" >"$3"; echo 200; fi ;;
+    DELETE) echo "$id" >>"$t/deleted"; printf '{"id":"%s","deleted":true}' "$id" >"$3"; echo 200 ;;
+  esac
+}
+# shellcheck disable=SC2329 # both are invoked by check
+dels() { local n; n=$(grep -c "^DELETE " "$t/server-calls" 2>/dev/null) || true; echo "${n:-0}"; }
+# shellcheck disable=SC2329 # invoked by check
+kepts() { local n; n=$(grep -cE "sessions: [^ ]+ kept for the phone check$" <<<"$o") || true; echo "${n:-0}"; } # a kept line
+# shellcheck disable=SC2329 # invoked by check
+kept_list() { sed -nE 's/.*sessions: ([^ ]+) kept for the phone check$/\1/p' <<<"$o" | paste -sd' ' -; } # the kept ids, in their order
+mkdir -p "$E2E_OUT/sess"
+sessions_case m5-model PictureE2eTest.agentPictureShows "send $K1 agentPictureShows" "chat agentPictureShows $K1 $K1"
+check "kept chat: m5-model keeps its one verified session and logs it" \
+  '[ "$rc" = 0 ] && [ "$(cat "$t/server-calls")" = "GET api/sessions/$K1" ] && [ "$(kepts)" = 1 ] && [ "$(kept_list)" = "$K1" ] && has "$o" "sessions: $K1 kept for the phone check" && [ "$(dels)" = 0 ]'
+# The same picture journal under another selection: only the mode differs, so keeping is by the selection, never by the
+# scenario of the journal.
+sessions_case m4-model PictureE2eTest.agentPictureShows "send $K1 agentPictureShows" "chat agentPictureShows $K1 $K1"
+check "kept chat: the same picture journal under m4-model deletes and checks gone, as every other selection does" \
+  '[ "$rc" = 0 ] && [ "$(cat "$t/server-calls")" = "$(printf "GET api/sessions/%s\nDELETE api/sessions/%s\nGET api/sessions/%s" "$K1" "$K1" "$K1")" ] && [ "$(kepts)" = 0 ] && [ "$(kept_list)" = "" ] && [ "$(dels)" = 1 ]'
+sessions_case m5-model PictureE2eTest.agentPictureShows "send $K1 agentPictureShows" "chat agentPictureShows $K1 $K1,$K9"
+check "kept chat: m5-model keeps every verified id of its one chat line, exactly those and no other" \
+  '[ "$rc" = 0 ] && [ "$(cat "$t/server-calls")" = "$(printf "GET api/sessions/%s\nGET api/sessions/%s" "$K1" "$K9")" ] && [ "$(kepts)" = 2 ] && [ "$(kept_list)" = "$K1 $K9" ] && has "$o" "sessions: $K9 kept for the phone check" && [ "$(dels)" = 0 ]'
+echo "$K9" >"$t/gone"
+sessions_case m5-model PictureE2eTest.agentPictureShows "send $K1 agentPictureShows" "chat agentPictureShows $K1 $K1,$K9"
+check "kept chat: an id already gone (404) is neither kept nor a failure" \
+  '[ "$rc" = 0 ] && [ "$(cat "$t/server-calls")" = "$(printf "GET api/sessions/%s\nGET api/sessions/%s" "$K1" "$K9")" ] && [ "$(kepts)" = 1 ] && [ "$(kept_list)" = "$K1" ] && has "$o" "sessions: $K9 not on the server (already gone)" && [ "$(dels)" = 0 ]'
+echo "$K1" >"$t/gone"
+sessions_case m5-model PictureE2eTest.agentPictureShows "send $K1 agentPictureShows" "chat agentPictureShows $K1 $K1,$K9"
+check "kept chat: a lineage whose first id is gone: only the other id is kept" \
+  '[ "$rc" = 0 ] && [ "$(cat "$t/server-calls")" = "$(printf "GET api/sessions/%s\nGET api/sessions/%s" "$K1" "$K9")" ] && [ "$(kept_list)" = "$K9" ] && [ "$(dels)" = 0 ]'
+command rm -f "$t/gone"
+echo "$K9" >"$t/foreign"
+sessions_case m5-model PictureE2eTest.agentPictureShows "send $K1 agentPictureShows" "chat agentPictureShows $K1 $K1,$K9"
+check "kept chat: an id that answers without this run's identity is neither kept nor deleted, and fails the run" \
+  '[ "$rc" = 1 ] && [ "$(kepts)" = 1 ] && [ "$(kept_list)" = "$K1" ] && has "$o" "sessions: $K9 answered 200 without this run'"'"'s identity; left alone" && [ "$(dels)" = 0 ]'
+command rm -f "$t/gone" "$t/foreign"
+sessions_case m5-model PictureE2eTest.agentPictureShows
+check "kept chat: an empty journal with a PASS row (no journaled send): fails, nothing requested, deleted or kept" \
+  '[ "$rc" = 1 ] && has "$o" "may remain" && [ "$(requests)" = 0 ] && [ "$(kepts)" = 0 ] && [ "$(kept_list)" = "" ] && [ "$(dels)" = 0 ]'
+sessions_case m5-model PictureE2eTest.agentPictureShows "send $K1 agentPictureShows"
+check "kept chat: a send without its chat line: fails, nothing requested, deleted or kept" \
+  '[ "$rc" = 1 ] && has "$o" "may remain" && [ "$(requests)" = 0 ] && [ "$(kepts)" = 0 ] && [ "$(kept_list)" = "" ] && [ "$(dels)" = 0 ]'
+sessions_case m5-model PictureE2eTest.agentPictureShows "send $K1 agentPictureShows" "chat agentPictureShows $K1 $K1" "send $K9 connectAndChat" "chat connectAndChat $K9 $K9"
+check "kept chat: an extra complete entry of another scenario beside the picture entry: fails, every id left alone" \
+  '[ "$rc" = 1 ] && has "$o" "may remain" && [ "$(requests)" = 0 ] && [ "$(kepts)" = 0 ] && [ "$(kept_list)" = "" ] && [ "$(dels)" = 0 ]'
+# The scenario clause of the m5-model guard alone: a journal that is one complete, matched entry of another scenario (the
+# results file agrees with it) has the right length and the right count of entries; only its scenario is wrong. Without
+# that clause the entry would be verified (a request) and kept (a kept line).
+sessions_case m5-model connectAndChat "send $K1 connectAndChat" "chat connectAndChat $K1 $K1"
+check "kept chat: a single complete entry of another scenario, and no picture entry: fails, nothing requested, kept or deleted" \
+  '[ "$rc" = 1 ] && has "$o" "may remain" && [ "$(requests)" = 0 ] && [ "$(kepts)" = 0 ] && [ "$(kept_list)" = "" ] && [ "$(dels)" = 0 ]'
+# The length clause alone: the picture's complete entry and one more line, a run line that is well formed. Without the
+# length clause the entry would be verified (a request), kept (a kept line) and its run read.
+RUN1=run_0123456789abcdef0123456789abcdef
+sessions_case m5-model PictureE2eTest.agentPictureShows "send $K1 agentPictureShows" "chat agentPictureShows $K1 $K1" "run $RUN1 $K1"
+check "kept chat: the picture's two lines and one more line: fails, nothing requested, kept or deleted" \
+  '[ "$rc" = 1 ] && has "$o" "may remain" && [ "$(requests)" = 0 ] && [ "$(kepts)" = 0 ] && [ "$(kept_list)" = "" ] && [ "$(dels)" = 0 ]'
+echo "$K1" >"$t/gone"
+sessions_case m5-model PictureE2eTest.agentPictureShows "send $K1 agentPictureShows" "chat agentPictureShows $K1 $K1"
+check "kept chat: every id of the chat gone (404): fails, nothing deleted or kept" \
+  '[ "$rc" = 1 ] && [ "$(cat "$t/server-calls")" = "GET api/sessions/$K1" ] && [ "$(dels)" = 0 ] && [ "$(kepts)" = 0 ] && [ "$(kept_list)" = "" ] && has "$o" "no verified chat is kept for the phone check"'
+command rm -f "$t/gone"
+# The method failed and the journal is empty after the key was handed over: a failed result does not prove that the
+# failure came before the send, so nothing is accepted: the missing-entry message, no request, nothing kept or deleted.
+sessions_case m5-model ''
+printf 'SmokeE2eTest.connectViaLoopback PASS\nPictureE2eTest.agentPictureShows FAIL\n' >"$E2E_OUT/sess/results.txt"
+instrument_for <"$E2E_OUT/sess/results.txt" >"$E2E_OUT/sess/instrument.txt"
+rc=0; o=$(check_sessions 2>&1) || rc=$?
+check "kept chat: the method failed with an empty journal after the key was handed over: fails with the missing-entry message, nothing requested, kept or deleted" \
+  '[ "$rc" = 1 ] && has "$o" "the session journal is missing a line, or a line is incomplete or unmatched" && [ "$(requests)" = 0 ] && [ "$(kepts)" = 0 ] && [ "$(kept_list)" = "" ] && [ "$(dels)" = 0 ] && lacks "$o" "complete and empty"'
+# Before the handover the key never left this host, so no session can exist: the check ends there without a request.
+key_sent_local=''
+rc=0; o=$(check_sessions 2>&1) || rc=$?
+check "kept chat: the key never handed over: no session is possible, the check passes with no request (control)" \
+  '[ "$rc" = 0 ] && has "$o" "the key never left this host" && [ "$(requests)" = 0 ] && [ "$(kepts)" = 0 ] && [ "$(dels)" = 0 ]'
+unset -f hermes
+# The verification GET's own options, which no stub can see: the real helper runs against a private copy of the recorder
+# (the gate's counts stay exact) under the timeout stand-in. In --m5-model its argument array has the gate's policy, -q
+# first and no proxy; every other selection's is main's. A stand-in for mktemp names the body file.
+mkdir -p "$t/get/rec"
+cp "$t/rec/curl" "$t/get/rec/curl"
+cp "$t/curl.expect" "$t/get/curl.expect"
+printf '{"session":{"id":"%s","title":"Test %s-1"}}' "$K1" "$nonce" >"$t/get/curl.body"
+# get_run <selection> <status answered> [<arguments expected before main's>...]: check_sessions on the picture journal;
+# true when it made exactly one call, whose recorder line is "<bytes> key bound ok". The port is a known nondefault one,
+# for the expected argument array and for the helper under test alike: a helper that ignored the checked port and sent to
+# the default one (8642) fails here, where every argument is compared.
+get_run() {
+  local m=$1 n port=8643
+  n=$(rec_lines "$t/get/curl.seen")
+  echo "$2" >"$t/get/curl.status"
+  shift 2
+  printf '%s\n' "$@" -s -m 20 -o "$t/get/body" -w '%{http_code}' -X GET -H @DEVFD "http://127.0.0.1:$port/api/sessions/$K1" >"$t/get/curl.want"
+  eval "$real_hermes"
+  # shellcheck disable=SC2329 # called by check_sessions
+  mktemp() { : >"$t/get/body"; echo "$t/get/body"; }
+  # shellcheck disable=SC2031 # the selftest's own PATH and port are untouched (the gate's cases set PATH in their subshells only)
+  HERMES_PORT=$port PATH=$t/get/rec:$t/bound:$PATH sessions_case "$m" PictureE2eTest.agentPictureShows "send $K1 agentPictureShows" "chat agentPictureShows $K1 $K1"
+  unset -f hermes mktemp
+  [ "$(rec_lines "$t/get/curl.seen")" = $((n + 1)) ] && [ "$(tail -n1 "$t/get/curl.seen")" = "$(wc -c <"$t/get/curl.body") key bound ok" ]
+}
+check "kept chat request, m5-model: the one GET reads no curl configuration (-q first) and uses no proxy, to the loopback port; the chat is kept" \
+  'get_run m5-model 200 -q --noproxy "*" && [ "$rc" = 0 ] && [ "$(kept_list)" = "$K1" ]'
+# A 404 ends every other selection's check after that one GET.
+# shellcheck disable=SC2329 # invoked by check
+others_get() { local m; for m in smoke full scenario test push push-model m4 m4-model; do get_run "$m" 404 || return 1; has "$o" "already gone" || return 1; done; }
+check "kept chat request, every other selection: the same GET has main's argument array (control)" 'others_get'
+command rm -f "$E2E_OUT/sess/results.txt" "$E2E_OUT/sess/instrument.txt"
+rmdir "$E2E_OUT/sess"
+
+# evaluate for --m5-model: its one method passed, and nothing else ran.
+mkdir -p "$t/ev5"
+printf 'I ApofisE2e: ok\n' >"$t/ev5/logcat.txt"
+printf 'PictureE2eTest.agentPictureShows PASS\n' >"$t/ev5/results.txt"
+instrument_for <"$t/ev5/results.txt" >"$t/ev5/instrument.txt"
+rc=0; o=$( (mode=m5-model; evaluate "$t/ev5") 2>&1) || rc=$?
+check "evaluate: m5-model with its one method passed: passes" '[ "$rc" = 0 ] && has "$o" "pass  PictureE2eTest#agentPictureShows"'
+printf 'SmokeE2eTest.connectViaLoopback PASS\n' | instrument_for >"$t/ev5/instrument.txt"
+rc=0; o=$( (mode=m5-model; evaluate "$t/ev5") 2>&1) || rc=$?
+check "evaluate: m5-model with its method missing: fails" '[ "$rc" = 1 ] && has "$o" "MISSING or not passed: PictureE2eTest#agentPictureShows"'
+printf 'PictureE2eTest.agentPictureShows PASS\nSmokeE2eTest.connectViaLoopback PASS\n' | instrument_for >"$t/ev5/instrument.txt"
+rc=0; o=$( (mode=m5-model; evaluate "$t/ev5") 2>&1) || rc=$?
+check "evaluate: m5-model with another test run beside its method: fails" \
+  '[ "$rc" = 1 ] && has "$o" "FAIL  SmokeE2eTest#connectViaLoopback: not the one method --m5-model selects"'
+printf 'PictureE2eTest.agentPictureShows PASS\nPictureE2eTest.agentPictureShows PASS\n' | instrument_for >"$t/ev5/instrument.txt"
+rc=0; o=$( (mode=m5-model; evaluate "$t/ev5") 2>&1) || rc=$?
+check "evaluate: m5-model with its one method's PASS row twice: fails" '[ "$rc" = 1 ] && has "$o" "FAIL  2 test rows where --m5-model runs exactly one"'
+printf 'PictureE2eTest.agentPictureShows FAIL\n' | instrument_for >"$t/ev5/instrument.txt"
+rc=0; o=$( (mode=m5-model; evaluate "$t/ev5") 2>&1) || rc=$?
+check "evaluate: m5-model with its one method's failing row: fails, naming the row and the missing pass" \
+  '[ "$rc" = 1 ] && has "$o" "FAIL  PictureE2eTest#agentPictureShows (code -2)" && has "$o" "MISSING or not passed: PictureE2eTest#agentPictureShows"'
+LEDGER=$HOME/.local/state/apofis-e2e/model-budget-m4 LEDGER_LIMIT=10 owned=() key_sent_local='' sessions_state='' journal=() published='' mode=smoke tmp=$t/tmp
+
+# 17. Isolation (the preamble at the top): HOME is private and the recorders shadow curl, ssh and adb on the PATH (type -P
+# looks past shell functions: the sourced script defines adb() for the emulator host); after the cases that put the stand-in
+# for timeout first in PATH (the gate's cases, the kept chat's request cases and the recorder's own controls, each in its
+# own subshell or for its one call), the ordinary timeout is the one in PATH again; the readiness gate's calls are the only
+# curl calls of the shared recorder, each to the ping route (and every gate check of section 16 holds the recorder's account
+# of its one call: gate_saw; the recorder's own controls and the kept chat's request cases call private copies of it, with
+# logs of their own); nothing called ssh or adb through a recorder (the fake ssh and rsync of sections 10 and 11 are other
+# executables, put first in PATH by those checks alone); and no recorder ever saw the fake key (it travels in a header file,
+# which is not logged; the recorder notes a fixed flag of it).
+check "isolation: a private HOME, curl, ssh and adb resolve to the recorders, and timeout to the real one again after the cases that put the stand-in first" \
+  '[ "$HOME" = "$t/home" ] && [ "$(type -P curl)" = "$t/rec/curl" ] && [ "$(type -P ssh)" = "$t/rec/ssh" ] && [ "$(type -P adb)" = "$t/rec/adb" ] && [ "$(type -P timeout)" = "$real_timeout" ]'
+check "isolation: the gate reached the recorder: one curl call per scripted gate case, each to the ping route" \
+  '[ "$(rec_calls curl)" = "$gate_calls" ] && [ "$(rec_pings)" = "$gate_calls" ]'
+check "isolation: no ssh or adb call reached a recorder" '[ "$(rec_calls ssh)" = 0 ] && [ "$(rec_calls adb)" = 0 ]'
+check "isolation: no recorder saw the key" \
+  'lacks "$(cat "$t"/*.calls "$t/curl.seen" "$t/neg/curl.calls" "$t/neg/curl.seen" "$t/get/curl.calls" "$t/get/curl.seen" 2>/dev/null)" "$key"'
+check "isolation: no recorder log holds the dumped headers (the header canary)" \
+  'lacks "$(cat "$t"/*.calls "$t/curl.seen" "$t/neg/curl.calls" "$t/neg/curl.seen" 2>/dev/null)" "$HCANARY"'
 
 remove_tree "$t"
 echo "$passed passed, $failed failed"

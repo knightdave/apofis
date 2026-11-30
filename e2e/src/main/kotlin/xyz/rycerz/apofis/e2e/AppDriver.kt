@@ -7,6 +7,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
 import java.net.HttpURLConnection
@@ -25,6 +26,45 @@ private val SESSION_ID = Regex("apofis-(tmp-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4
 private val RUN_ID = Regex("run_[0-9a-f]{32}")
 private val SCENARIO = Regex("[A-Za-z]{1,40}")
 private val UUID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+/** The status strings an attachment tile can show below its name (every state but a drawn picture). */
+private val TILE_STATES = listOf(
+    "attachment_off", "attachment_loading", "attachment_unavailable", "attachment_failed", "attachment_too_large", "attachment_preview_too_large",
+    "attachment_not_picture",
+)
+/** A stored reply's key: `r` and ASCII digits (a live reply's key is `live`). */
+private val STORED_REPLY = Regex("r[0-9]+")
+/**
+ * The scroll actions that page a list down and up as a person sees it. Every list of the app follows the screen, its
+ * reversed transcript included: the scroll range of a reversed lazy list reverses its scrolling for these actions.
+ */
+private val PAGE_DOWN = AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+private val PAGE_UP = AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+/** How one scroll of a list ended: the list moved, took the scroll without moving, refused it, or was not asked. */
+private enum class Scroll { MOVED, UNCHANGED, REFUSED, NONE }
+/** A direction of a look through a list is given up also after this many accepted scrolls in a row that changed nothing in the list. */
+private const val NO_PROGRESS = 3
+/** The clock passed its deadline inside a walk that was to stop there: the look is no observation, and awaitBy reads it as not yet. */
+private class OutOfTime : RuntimeException()
+/**
+ * Throws [OutOfTime] past the absolute [until]. A look with a deadline asks before it fetches a root or a child, and
+ * before it visits what it got, so it fetches nothing more once the time is up. A platform call already issued cannot
+ * be recalled: it may return after [until], and what it gave is no observation.
+ */
+private fun inTime(until: Long) {
+    if (SystemClock.uptimeMillis() > until) throw OutOfTime()
+}
+/** How long one pass of the picture search stays on a viewport that shows a row still loading. */
+private const val DWELL_MS = 2_000L
+/** Once the picture search has seen a drawn picture of another name, it keeps this much of its budget to take such a picture. */
+private const val RETURN_MS = 10_000L
+/** The rows the server puts into one page of a session's messages at most (`docs/hermes-api-notes.md`), when its answer does not say. */
+private const val SERVER_PAGE = 500
+/** A drawn picture on screen, as the picture search sees it: the clickable box and its label. */
+private class Tile(val box: AccessibilityNodeInfo, val label: String)
+/** One look at the viewport by the picture search: the reply's attachment rows visible on it, those seen loading on it, and the pictures drawn on them. */
+private class Look(val rows: List<String>, val loading: List<String>, val tiles: List<Tile>)
+/** A reply's attachment row by its number (`attachment:<key>/a<i>`); rows that do not follow the tag's form sort last. */
+private fun attachmentIndex(tag: String): Int = tag.substringAfterLast("/a").toIntOrNull() ?: Int.MAX_VALUE
 
 fun fail(message: String): Nothing = throw AssertionError(message)
 
@@ -310,10 +350,18 @@ class AppDriver {
     /** The root of each of the app's own windows (a bottom sheet or dialog is a window of its own). */
     fun appRoots(): List<AccessibilityNodeInfo> = roots().filter { it.packageName == APP }
 
-    private fun roots(): List<AccessibilityNodeInfo> {
+    /** Every window's root, else the active window's; each is fetched only by the absolute [until] ([inTime]). */
+    private fun roots(until: Long = Long.MAX_VALUE): List<AccessibilityNodeInfo> {
         val ua = instrumentation.uiAutomation
         ua.clearCache() // nodes from another process can be stale otherwise
-        return ua.windows.mapNotNull { it.root }.ifEmpty { listOfNotNull(ua.rootInActiveWindow) }
+        inTime(until)
+        return ua.windows.mapNotNull {
+            inTime(until)
+            it.root
+        }.ifEmpty {
+            inTime(until)
+            listOfNotNull(ua.rootInActiveWindow)
+        }
     }
 
     /** The app's own windows as plain data, for [UiTree]'s decisions. */
@@ -452,6 +500,26 @@ class AppDriver {
         return found
     }
 
+    /**
+     * The nodes under the [roots] (themselves included) that [match], in tree order, as [nodesIn] finds them. The walk
+     * stops at the absolute [until] ([inTime]): past it no node is visited, a null or stale one included, and no child
+     * is fetched.
+     */
+    private fun nodesBy(until: Long, roots: List<AccessibilityNodeInfo>, match: (AccessibilityNodeInfo) -> Boolean): List<AccessibilityNodeInfo> {
+        val found = mutableListOf<AccessibilityNodeInfo>()
+        fun walk(node: AccessibilityNodeInfo?) {
+            inTime(until)
+            node ?: return
+            if (match(node)) found += node
+            for (i in 0 until node.childCount) {
+                inTime(until)
+                walk(node.getChild(i))
+            }
+        }
+        roots.forEach(::walk)
+        return found
+    }
+
     /** Taps the first enabled element whose label [matches], within 10 s; [name] is what the log and a failure say. */
     private fun tap(name: String, matches: (String) -> Boolean) {
         fun find() = nodes { n -> n.label()?.let(matches) == true }.firstNotNullOfOrNull { n -> clickableOf(n)?.takeIf { it.isEnabled } }
@@ -475,6 +543,494 @@ class AppDriver {
         val target = find() ?: fail("No enabled \"$desc\" ($tag). Screen: ${screen()}")
         if (!target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) fail("Clicking \"$desc\" ($tag) failed")
         log("clicked \"$desc\" ($tag)")
+    }
+
+    // ---- Milestone 5: rows by tag prefix, a click by node, Settings by text, the transcript list
+
+    /**
+     * Activates [node]'s own click action: it goes to that node, wherever the list has moved it meanwhile (rows move
+     * while other rows of the reply finish loading). [step] names it in the log and in a failure, never the node's label.
+     */
+    fun clickNode(step: String, node: AccessibilityNodeInfo) {
+        log("click: $step")
+        if (!node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) fail("Clicking failed: $step")
+    }
+
+    /**
+     * The nodes whose test tag starts with [prefix], in tree order (a reply's text rows `reply:<key>/`, its attachment
+     * rows `attachment:<key>/`), read by the absolute [until]: a walk that runs out of time is no reading.
+     */
+    fun tagged(until: Long, prefix: String): List<AccessibilityNodeInfo> = nodesBy(until, roots(until)) { it.viewIdResourceName?.startsWith(prefix) == true }
+
+    /** The texts of [n] and of every node below it, in tree order, read by the absolute [until]. */
+    private fun textsBy(until: Long, n: AccessibilityNodeInfo): List<String> = nodesBy(until, listOf(n)) { true }.mapNotNull { it.text?.toString() }
+
+    /** Settings is on screen: one of its section headings is visible (the drawer shows the screen's name too, but no heading). */
+    fun onSettings(): Boolean = nodes { it.isHeading && it.isVisibleToUser && it.text?.toString() in settingsHeadings() }.isNotEmpty()
+
+    private fun settingsHeadings() = (PushE2eTest.SECTIONS + "settings_pictures").map { str(it) }.toSet()
+
+    /** Opens Settings from the chat's drawer when it is not on screen, then waits for one of its headings. */
+    fun openSettings() {
+        if (onSettings()) return
+        click(str("drawer_open"))
+        click(str("settings_title"))
+        waitFor("Settings", 15_000) { onSettings() }
+    }
+
+    /** The Settings row titled [title] that is on screen, read by the absolute [until]: its clickable row shows the title first. Null while it is not. */
+    private fun settingsRowOnScreen(title: String, until: Long): AccessibilityNodeInfo? =
+        nodesBy(until, roots(until)) { it.isClickable && it.isVisibleToUser }.singleOrNull { row -> segments(textsBy(until, row)).firstOrNull() == title }
+
+    /** Brings the Settings row titled [title] into view by one [sweep] of the Settings list inside the absolute [until]; the row, or null when no look saw it in time. */
+    fun settingsRowBy(title: String, until: Long): AccessibilityNodeInfo? = sweep(until, ::settingsList) { settingsRowOnScreen(title, until) }
+
+    /**
+     * The value the Settings row titled [title] shows as it lies on screen, read by the absolute [until]: its text after
+     * the title. Read without scrolling; null when the row is not on screen or shows its title only.
+     */
+    fun settingsRowValueOnScreen(title: String, until: Long): String? =
+        settingsRowOnScreen(title, until)?.let { segments(textsBy(until, it)).getOrNull(1) }
+
+    /** The Settings screen's own scrolling container, read by the absolute [until]: in the app window that shows the Settings title, the first visible scrollable holding a section heading; null when there is none. */
+    private fun settingsList(until: Long): AccessibilityNodeInfo? {
+        val title = str("settings_title")
+        val headings = settingsHeadings()
+        val titled = roots(until).filter { r -> r.packageName == APP && nodesBy(until, listOf(r)) { it.text?.toString() == title }.isNotEmpty() }
+        return titled.firstNotNullOfOrNull { r ->
+            nodesBy(until, listOf(r)) { it.isScrollable && it.isVisibleToUser && nodesBy(until, listOf(it)) { h -> h.isHeading && h.text?.toString() in headings }.isNotEmpty() }.firstOrNull()
+        }
+    }
+
+    /** Back until a chat is on screen again (from Settings): fails naming the step when none comes back. Its key. */
+    fun backToChat(): String {
+        snapshot().chatKey()?.let { return it }
+        device.pressBack()
+        waitFor("the chat after Back", 10_000) { snapshot().chatKey() != null }
+        return snapshot().chatKey() ?: fail("No chat after Back")
+    }
+
+    /** The chat screen's transcript list, read by the absolute [until]: the largest scrollable node of the chat screen (tag `chat.key:`) outside the composer area; null when the screen has none that fits. */
+    fun transcriptList(until: Long): AccessibilityNodeInfo? {
+        val screen = nodesBy(until, roots(until)) { it.viewIdResourceName?.startsWith("chat.key:") == true }.singleOrNull() ?: return null
+        val bottom = nodesBy(until, roots(until)) { it.viewIdResourceName == "chat.bottom" }.singleOrNull()?.let { Rect().also(it::getBoundsInScreen) }
+        fun area(n: AccessibilityNodeInfo) = Rect().also(n::getBoundsInScreen).let { it.width() * it.height() }
+        return nodesBy(until, listOf(screen)) { n -> n.isScrollable && !n.isEditable && Rect().also(n::getBoundsInScreen).let { r -> bottom == null || !bottom.contains(r) } }
+            .maxByOrNull(::area)
+    }
+
+    // ---- against an absolute deadline: a look through a list never runs past it, and what it reads after it is nothing
+
+    /** The absolute time [timeoutMs] from now: the deadline of the searches below. */
+    fun deadline(timeoutMs: Long): Long = SystemClock.uptimeMillis() + timeoutMs
+
+    /**
+     * [waitFor] against the absolute [until] (by default [timeoutMs] from now). [condition] is given that deadline and
+     * keeps its own scrolling and discovery inside the time that remains ([sweep] does), and its pauses never pass
+     * [until]. Its first answer is returned, but only when it was read by [until]: the clock is read after the probe
+     * too, so an observation that ends late is no observation. Fails naming [what] as [waitFor] does.
+     */
+    fun <T : Any> awaitBy(what: String, timeoutMs: Long, until: Long = deadline(timeoutMs), condition: (until: Long) -> T?): T {
+        var answer: T? = null
+        val seen = observedBy(until, SystemClock::uptimeMillis, { SystemClock.sleep((until - SystemClock.uptimeMillis()).coerceIn(0, 500)) }) { condition(until).also { answer = it } != null }
+        if (!seen) {
+            if (quiet) fail("Not seen within ${timeoutMs / 1000} s: $what") // the step only
+            log("screen when \"$what\" timed out:\n${dump()}")
+            fail("Not seen within ${timeoutMs / 1000} s: $what. Screen: ${screen()}")
+        }
+        return answer!!
+    }
+
+    /**
+     * One look through the list [findList] gives (looked up again before each scroll, so a node the app replaced is
+     * no failure): [visit] is asked on screen first and after every scroll the list accepted, of [directions] (scroll
+     * actions, down then up by default), also after one whose wait ended before anything was seen to change. A
+     * direction goes on until the list refuses it (an end), or until [NO_PROGRESS] accepted scrolls in a row changed
+     * nothing in the list (taken for an end; the viewport after the last of them is visited too): for no other reason
+     * does the look turn. The first non-null answer ends the look and is returned; one read after [until] is none, a
+     * look or a scroll whose reads run out of time is none too ([OutOfTime]), and no scroll starts after it, nor once
+     * [over] says so. Null when no look gave an answer, the list was gone, the time ran out or [over] ended the look.
+     *
+     * A bounded best effort, not a proof that every row was seen: a list can stand still on the screen for
+     * [NO_PROGRESS] scrolls short of its end (inside a very tall row), and the deadline can end a look anywhere.
+     */
+    private fun <T : Any> sweep(
+        until: Long, findList: (Long) -> AccessibilityNodeInfo?, directions: List<Int> = listOf(PAGE_DOWN, PAGE_UP), over: () -> Boolean = { false },
+        visit: () -> T?,
+    ): T? {
+        fun look(): T? = try {
+            inTime(until) // a slow scroll or progress read before it may have used the time: then no visit starts
+            visit()
+        } catch (e: OutOfTime) {
+            null
+        }?.takeIf { SystemClock.uptimeMillis() <= until }
+        if (SystemClock.uptimeMillis() > until) return null
+        look()?.let { return it }
+        for (action in directions) {
+            var unchanged = 0
+            while (unchanged < NO_PROGRESS && !over()) {
+                val scroll = try { scrollBy(findList, action, until) } catch (e: OutOfTime) { Scroll.NONE }
+                if (scroll == Scroll.REFUSED || scroll == Scroll.NONE) break
+                unchanged = if (scroll == Scroll.UNCHANGED) unchanged + 1 else 0
+                look()?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /**
+     * One scroll of the list [findList] gives by [action]: MOVED once what the list shows changed ([viewport]); UNCHANGED
+     * when the list took the scroll but nothing of it changed within 2 s, judged also when the idle wait used the whole
+     * time; REFUSED when the list refused the action (that direction's end). NONE without a list, or when the time
+     * [until] is up (then no scroll is asked for). Its reads stop at [until] ([OutOfTime]), its pauses never pass it, and
+     * the idle wait is given no more time than is left.
+     */
+    private fun scrollBy(findList: (Long) -> AccessibilityNodeInfo?, action: Int, until: Long): Scroll {
+        if (SystemClock.uptimeMillis() >= until) return Scroll.NONE
+        val list = findList(until) ?: return Scroll.NONE
+        inTime(until)
+        if (!list.refresh()) return Scroll.NONE
+        val before = viewport(until, list)
+        if (SystemClock.uptimeMillis() >= until) return Scroll.NONE
+        if (!list.performAction(action)) return Scroll.REFUSED
+        val settle = minOf(until, SystemClock.uptimeMillis() + 2_000)
+        (settle - SystemClock.uptimeMillis()).takeIf { it > 0 }?.let { device.waitForIdle(it) }
+        while (true) {
+            if (SystemClock.uptimeMillis() > until) return Scroll.NONE
+            if (viewport(until, list) != before) return Scroll.MOVED // the new viewport is read after every accepted scroll, however long the idle wait took
+            val left = settle - SystemClock.uptimeMillis()
+            if (left <= 0) return Scroll.UNCHANGED
+            SystemClock.sleep(minOf(200L, left))
+        }
+    }
+
+    /**
+     * What the list [list] shows, for a scroll's progress, read by the absolute [until]: its visible nodes' tags (their
+     * class when they have none) and where they lie, in tree order. Only the list's own rows are read, never texts
+     * elsewhere: a text that changes while the list stands still is no progress, and two viewports are the same only
+     * when the same rows lie at the same places.
+     */
+    private fun viewport(until: Long, list: AccessibilityNodeInfo): List<String> =
+        nodesBy(until, listOf(list)) { it.isVisibleToUser }.map { "${it.viewIdResourceName ?: it.className}@" + Rect().also(it::getBoundsInScreen) }
+
+    /** What is shown, for [seek]'s progress: every visible text and where it lies. */
+    private fun shown(): List<String> = nodes { it.isVisibleToUser && it.text != null && !it.isEditable }.map { "${it.text}@" + Rect().also(it::getBoundsInScreen) }
+
+    /**
+     * Looks for the node [find] returns, on screen first and, while it is not visible, after each scroll of [list]
+     * (kept for the whole search; null: a list that fits, searched as it is) forward to its end and then backward to
+     * its start ([seek]). [what] names the search in a failure. Null when the node was nowhere.
+     */
+    fun seekIn(what: String, list: AccessibilityNodeInfo?, find: () -> AccessibilityNodeInfo?): AccessibilityNodeInfo? =
+        seek(list, 40, "$what: the list is too long to search", "$what: the list is gone", ::shown, find)
+
+    /**
+     * The key of the stored reply right after the user message [prompt] ([UiTree.replyAfter]), looked for through the
+     * transcript until the absolute [until]. Only a stored key is an answer (`r` and digits), never a live reply's.
+     * Null when none was in time.
+     */
+    fun storedReplyAfter(prompt: String, until: Long): String? =
+        sweep(until, ::transcriptList) { snapshotBy(until).replyAfter(prompt)?.takeIf(STORED_REPLY::matches) }
+
+    /** [snapshot] read by the absolute [until]: the same walk of the app's windows, which stops at the deadline ([OutOfTime]). */
+    private fun snapshotBy(until: Long): UiTree {
+        val out = mutableListOf<UiNode>()
+        fun walk(n: AccessibilityNodeInfo?, parent: Int) {
+            inTime(until)
+            n ?: return
+            val r = Rect().also(n::getBoundsInScreen)
+            val id = out.size
+            out += UiNode(
+                id, parent, n.text?.toString(), n.contentDescription?.toString(), n.stateDescription?.toString(), n.className?.toString(),
+                r.left, r.top, r.right, r.bottom, n.isClickable, n.isEnabled, n.isHeading, n.liveRegion, n.isEditable, n.viewIdResourceName,
+            )
+            for (i in 0 until n.childCount) {
+                inTime(until)
+                walk(n.getChild(i), id)
+            }
+        }
+        roots(until).filter { it.packageName == APP }.forEach { walk(it, -1) }
+        return UiTree(out)
+    }
+
+    /**
+     * Reply [key]'s attachment rows that are on screen (tag `attachment:<key>/a<i>`, at least partly visible), looked
+     * for through the transcript until the absolute [until]; null when none was in time.
+     */
+    fun attachmentRowsBy(key: String, until: Long): List<AccessibilityNodeInfo>? =
+        sweep(until, ::transcriptList) { tagged(until, "attachment:$key/").filter { it.isVisibleToUser }.takeIf { it.isNotEmpty() } }
+
+    /**
+     * The state attachment row [row] shows, as the name of a tile string: the status line it shows ([TILE_STATES]);
+     * `attachment_file` for a file row (no status line); null for a drawn picture. [status] maps the status names to
+     * the app's strings, [fileLabel] is the file tile's label without the name. Read by the absolute [until].
+     */
+    private fun tileState(until: Long, row: AccessibilityNodeInfo, status: Map<String, String>, fileLabel: String): String? {
+        val all = nodesBy(until, listOf(row)) { true }
+        status.entries.firstOrNull { (_, text) -> all.any { it.text?.toString() == text } }?.key?.let { return it }
+        return "attachment_file".takeIf { all.any { it.contentDescription?.toString()?.startsWith(fileLabel) == true } }
+    }
+
+    /** The name a tile of attachment [row] shows with its label ([fileLabel] without the name), read by the absolute [until]; null when it shows none. */
+    private fun tileName(until: Long, row: AccessibilityNodeInfo, fileLabel: String): String? =
+        nodesBy(until, listOf(row)) { it.contentDescription?.toString()?.startsWith(fileLabel) == true }.firstOrNull()
+            ?.contentDescription?.toString()?.removePrefix(fileLabel)?.takeIf(String::isNotEmpty)
+
+    /**
+     * The picture tile drawn on attachment [row], read by the absolute [until]: the clickable, enabled, visible box
+     * labelled [labelPrefix] with a name after it (the label its own, or on a node below it); null while the row shows none.
+     */
+    private fun pictureTile(until: Long, row: AccessibilityNodeInfo, labelPrefix: String): Pair<AccessibilityNodeInfo, String>? =
+        nodesBy(until, listOf(row)) { it.isClickable && it.isEnabled && it.isVisibleToUser }.firstNotNullOfOrNull { c ->
+            nodesBy(until, listOf(c)) { n -> n.label()?.startsWith(labelPrefix) == true }.firstOrNull()?.let { n -> c to n.label()!! }
+        }?.takeIf { it.second.length > labelPrefix.length }
+
+    /**
+     * The drawn picture of reply [key] to click, looked for until the absolute [until]. One pass ([sweep], a bounded
+     * best effort) goes through the transcript: on screen first, then after each page down to the list's end, then
+     * after each page up to its other end. The picture labelled [preferred] ends the search as soon as a look sees it
+     * drawn. One of another name is only noted as seen while the pass goes on. A row that shows no picture and is not
+     * loading is passed; on a viewport with a row still loading the look stays for [DWELL_MS].
+     *
+     * After a pass the search goes back to a row that is still loading and keeps it on screen until that row is through
+     * (drawn, or showing another status) or the asked picture is drawn: the one named [preferred] when its tile tells
+     * the name, else one whose name could not be read (it may be the asked one), else the first by index (the only one
+     * when there is one). A row's fetch runs only while the row is on screen, so a pass that paged on would cancel it
+     * every time. The other rows still loading get their hold from the next pass.
+     *
+     * From the look that first sees a drawn picture of another name, [RETURN_MS] of the budget is kept for taking one:
+     * the passes, their dwells, the way back to a held row and the hold all end when only that is left. A drawn picture
+     * is taken then, or as soon as no row still loading may be the asked one: from the last look when it holds one,
+     * with no new read, else from the first look on a way through the transcript that shows one. The asked picture goes
+     * first wherever a look shows it. [onStates] hears the names of the tile strings the rows showed so far whenever
+     * one is added. Null when no picture was taken by [until]; nothing here reads or sleeps past it.
+     */
+    fun pictureTileBy(
+        key: String, labelPrefix: String, preferred: String, until: Long, onStates: (List<String>) -> Unit = {},
+    ): Pair<AccessibilityNodeInfo, String>? {
+        val status = TILE_STATES.associateWith { str(it) }
+        val fileLabel = str("attachment_file", "")
+        val prefix = "attachment:$key/"
+        val asked = preferred.removePrefix(labelPrefix)
+        val seen = sortedSetOf<String>()
+        val loading = HashMap<String, String?>() // the reply's rows last seen loading: by tag, the names their tiles show
+        var otherSeen = false // a drawn picture of another name was seen: the end of the time is kept for taking one
+        var lastTiles = emptyList<Tile>() // the pictures of the last whole look
+
+        /** The time left to look for the asked picture: to [until], less [RETURN_MS] once a picture of another name was seen drawn. */
+        fun askedLeft(): Long = (if (otherSeen) until - RETURN_MS else until) - SystemClock.uptimeMillis()
+        fun askedOver(): Boolean = askedLeft() <= 0
+
+        /**
+         * One look at the viewport; [loading], [otherSeen] and [lastTiles] follow what it showed. A tile cut by an edge
+         * of the band (its status line hidden: it reads as a file row, or shows nothing) tells nothing: what was known
+         * of the row stays.
+         */
+        fun look(): Look {
+            val rows = mutableListOf<String>()
+            val loadingHere = mutableListOf<String>()
+            val tiles = mutableListOf<Tile>()
+            for (row in tagged(until, prefix).filter { it.isVisibleToUser }) {
+                val tag = row.viewIdResourceName ?: continue
+                rows += tag
+                val state = tileState(until, row, status, fileLabel)
+                if (state != null && seen.add(state)) onStates(seen.toList())
+                if (state == "attachment_loading") {
+                    loadingHere += tag
+                    loading[tag] = tileName(until, row, fileLabel)
+                    continue
+                }
+                val tile = pictureTile(until, row, labelPrefix)
+                if (tile != null) {
+                    tiles += Tile(tile.first, tile.second)
+                    loading.remove(tag)
+                } else if (state != null && state != "attachment_file") {
+                    loading.remove(tag) // a status line of another state: the row is through
+                }
+            }
+            if (tiles.any { it.label != preferred }) otherSeen = true
+            lastTiles = tiles
+            return Look(rows, loadingHere, tiles)
+        }
+
+        /**
+         * From the look [first], another one twice a second while [stays] holds for the last one and it shows no asked
+         * picture, to [stop] and to the end of the asked picture's time ([askedLeft]) at the latest: the last look.
+         */
+        fun watch(first: Look, stop: Long, stays: (Look) -> Boolean): Look {
+            var view = first
+            while (view.tiles.none { it.label == preferred } && stays(view)) {
+                val left = minOf(stop - SystemClock.uptimeMillis(), askedLeft())
+                if (left <= 0) break
+                SystemClock.sleep(minOf(500L, left)) // never past the deadline
+                if (SystemClock.uptimeMillis() > until) break // no look after the deadline
+                view = look()
+            }
+            return view
+        }
+
+        /** The pass's look at one viewport: the asked picture when it is drawn there; while a row on screen is seen loading, the look stays for [DWELL_MS]. */
+        fun visit(): Tile? =
+            watch(look(), SystemClock.uptimeMillis() + DWELL_MS) { it.loading.isNotEmpty() }.tiles.firstOrNull { it.label == preferred }
+
+        /**
+         * Row [row] back on screen, to a viewport where it is seen loading (past one that shows a cut of it only), then
+         * the look kept there until that row is through or off the screen, whatever other rows still load, or [watch]
+         * ends it: the last look. A way back that sees the row through, or the asked picture, ends there. Null when no
+         * such viewport was reached in the asked picture's time.
+         */
+        fun hold(row: String): Look? {
+            val first = sweep(until, ::transcriptList, over = ::askedOver) {
+                look().takeIf { v -> row in v.loading || row !in loading || v.tiles.any { it.label == preferred } }
+            } ?: return null
+            return watch(first, until) { row in it.rows && row in loading }
+        }
+
+        /** The asked picture of these, else the first. */
+        fun List<Tile>.pick(): Tile? = firstOrNull { it.label == preferred } ?: firstOrNull()
+
+        /**
+         * A drawn picture to take, once one of another name was seen and the asked one is not waited for: one of the
+         * last look, with no new read, else one of the first look on a way through the transcript that shows any. In
+         * time, the last look is still what the screen shows: every scroll the list took was followed by a whole look.
+         * Past [until] a scroll may have had none, so nothing of the last look is used then.
+         */
+        fun otherTile(): Tile? {
+            if (!otherSeen) return null
+            return lastTiles.pick()?.takeIf { SystemClock.uptimeMillis() <= until }
+                ?: sweep(until, ::transcriptList) { look().tiles.pick() }
+        }
+
+        while (SystemClock.uptimeMillis() < until) {
+            sweep(until, ::transcriptList, over = ::askedOver, visit = ::visit)?.let { return it.box to it.label }
+            // The pass is over. A row still loading is held on screen: the asked name when a tile tells it, else one
+            // whose name could not be read (it may be the asked one), else the first by index.
+            val row = loading.filterValues { it == asked }.keys.minByOrNull(::attachmentIndex)
+                ?: loading.filterValues { it == null }.keys.minByOrNull(::attachmentIndex)
+                ?: loading.keys.minByOrNull(::attachmentIndex)
+            // No hold once only the kept time is left: it would read again what the last look may already show.
+            if (row != null && !askedOver()) {
+                hold(row)?.tiles?.firstOrNull { it.label == preferred }?.let { return it.box to it.label }
+            }
+            // No row loads any more, no row that does may still be the asked picture (its name is another one's), or
+            // only the kept time is left: the asked one was not found, and another drawn picture is taken. The other
+            // rows still loading get their hold from the next pass.
+            val askedMayCome = loading.any { it.value == null || it.value == asked }
+            if (!askedMayCome || askedOver()) otherTile()?.let { return it.box to it.label }
+            SystemClock.sleep((until - SystemClock.uptimeMillis()).coerceIn(0, 500))
+        }
+        return null
+    }
+
+    /** The app's own windows on screen, each with its root (a dialog is a window of its own); empty when none is listed. Fetched only by [until], as [roots]. */
+    private fun appWindows(until: Long = Long.MAX_VALUE): List<Pair<AccessibilityWindowInfo, AccessibilityNodeInfo>> = instrumentation.uiAutomation.let { ua ->
+        ua.clearCache() // as [roots] does: nodes from another process can be stale otherwise
+        inTime(until)
+        ua.windows.mapNotNull { w ->
+            inTime(until)
+            w.root?.let { w to it }
+        }.filter { it.second.packageName == APP }
+    }
+
+    /** Whether [n] is the chat screen's own root: a node tagged `chat.key:`. */
+    private fun isChatScreen(n: AccessibilityNodeInfo): Boolean = n.viewIdResourceName?.startsWith("chat.key:") == true
+
+    /**
+     * The id of the window that holds the chat screen (a node tagged `chat.key:`), read before a click may open a
+     * window of its own over the chat; [viewerPicture] tells the viewer's window from the chat's by it. Fails naming
+     * [step] unless exactly one app window holds the chat screen, so no click is made whose viewer could not be told
+     * apart. With no app window listed at all ([appWindows] is empty) the failure says that instead; there is no
+     * fallback to the active window's root, as the viewer is looked for in the same list.
+     */
+    fun chatWindowId(step: String): Int =
+        appWindows().ifEmpty { fail("No app window is listed before the click: $step") }
+            .filter { (_, r) -> nodesIn(r, ::isChatScreen).isNotEmpty() }.singleOrNull()?.first?.id ?: fail("The chat screen is not in one window before the click: $step")
+
+    /**
+     * The open viewer, read by the absolute [until]: the app window, other than the chat's ([chatWindow], read before
+     * the picture was clicked), that holds no chat screen (no tag `chat.key:`) and holds the viewer's close button as a
+     * real button (visible, enabled, clickable, labelled `viewer_close`). The chat's own content (a data image whose
+     * alt text is that label) lies in the chat's window and never qualifies. Null while no such window, or more than
+     * one, is on screen.
+     */
+    private fun viewerRoot(chatWindow: Int, until: Long): AccessibilityNodeInfo? {
+        val close = str("viewer_close")
+        return appWindows(until).filter { (w, r) -> w.id != chatWindow && nodesBy(until, listOf(r), ::isChatScreen).isEmpty() }.mapNotNull { it.second }
+            .singleOrNull { r -> nodesBy(until, listOf(r)) { it.isVisibleToUser && it.isEnabled && it.isClickable && it.contentDescription?.toString() == close }.isNotEmpty() }
+    }
+
+    /**
+     * The decoded picture in the open viewer (its node labelled `md_image`), visible; null while no viewer is open
+     * or it shows nothing yet. Fails when the viewer shows its failure text (a visible text node `md_image_failed`).
+     * Both are read in the viewer's own window only ([chatWindow] is the chat's, read before the click): the same
+     * labels in the chat, under a data image's alt text, decide nothing here. Read by the absolute [until]: a look
+     * that runs out of time is no observation.
+     */
+    fun viewerPicture(chatWindow: Int, until: Long): AccessibilityNodeInfo? {
+        val viewer = viewerRoot(chatWindow, until) ?: return null
+        val all = nodesBy(until, listOf(viewer)) { true }
+        if (all.any { it.isVisibleToUser && it.text?.toString() == str("md_image_failed") }) fail("The viewer could not show the picture")
+        return all.firstOrNull { it.isVisibleToUser && it.contentDescription?.toString() == str("md_image") }
+    }
+
+    /**
+     * What a reply's rows establish about a Markdown table: DRAWN is the app's own table bar (its title beside its
+     * Copy button) with no raw pipe line on screen, RAW is an on-screen raw pipe line, and anything else is
+     * INCONCLUSIVE. The check proves that a table was drawn, not how many columns it has.
+     */
+    enum class TableShown { DRAWN, RAW, INCONCLUSIVE }
+
+    /**
+     * What the rows of reply [key] establish about a Markdown table by the absolute [until], using the same bounded
+     * sweep as the other picture searches. RAW requires an on-screen text node of this reply holding a raw pipe line.
+     * With no raw pipe line on screen, DRAWN requires the table bar, by structure ([tableBar]), in one of this reply's
+     * visible text rows; a node that merely carries the Copy button's label is not one. Anything else, including a
+     * read out of time, is INCONCLUSIVE.
+     */
+    fun tableShown(key: String, until: Long): TableShown =
+        sweep(until, ::transcriptList) { tableOnScreen(key, until) } ?: TableShown.INCONCLUSIVE
+
+    /** What the rows of reply [key] on screen establish ([TableShown]), read by the absolute [until]; null when they establish nothing. */
+    private fun tableOnScreen(key: String, until: Long): TableShown? {
+        val rows = tagged(until, "reply:$key/").filter { it.isVisibleToUser }
+        val raw = rows.firstOrNull { row ->
+            nodesBy(until, listOf(row)) { true }.any { n -> n.isVisibleToUser && n.text?.toString()?.lines()?.any { it.trimStart().startsWith("|") } == true }
+        }
+        return when {
+            raw != null -> TableShown.RAW
+            rows.any { tableBar(it, until) } -> TableShown.DRAWN
+            else -> null
+        }
+    }
+
+    /**
+     * Whether the text [row] holds the app's table bar, by structure and not by a label alone: among the row's own
+     * nodes in order, a visible text node with the table's title (`md_table`) and right after it the Copy button
+     * (visible, enabled, clickable, labelled `md_table_copy`) on the title's line ([onOneLine]). The app draws the two
+     * so only in a parsed table's bar; a data image whose alt text is the label has no such title on its line, and is
+     * not a table. Read by the absolute [until]: the row's children are not read past it.
+     */
+    private fun tableBar(row: AccessibilityNodeInfo, until: Long): Boolean {
+        val title = str("md_table")
+        val copy = str("md_table_copy")
+        return (0 until row.childCount - 1).any { i ->
+            inTime(until)
+            val a = row.getChild(i)
+            inTime(until)
+            val b = row.getChild(i + 1)
+            a != null && b != null && a.isVisibleToUser && a.text?.toString() == title &&
+                b.isVisibleToUser && b.isEnabled && b.isClickable && b.contentDescription?.toString() == copy && onOneLine(a, b)
+        }
+    }
+
+    /**
+     * Whether the title [a] lies on the button's [b] line: its middle within the button's height, as the bar centres
+     * them. The blocks of a reply are stacked one above another, so a text above or below a node is never on its line.
+     */
+    private fun onOneLine(a: AccessibilityNodeInfo, b: AccessibilityNodeInfo): Boolean {
+        val ta = Rect().also { a.getBoundsInScreen(it) }
+        val tb = Rect().also { b.getBoundsInScreen(it) }
+        return ta.centerY() in tb.top..tb.bottom
     }
 
     /** Fills the Connect screen and waits for the new chat; returns its id. Nothing is journaled: nothing was sent. */
@@ -758,7 +1314,16 @@ class AppDriver {
      * The rows of session [id] on the server, oldest first. First proves the session is this run's (a GET on [id]
      * names [id], an app id, with this run's nonce in its title); fails unless both answers name exactly [id].
      */
-    fun serverMessages(id: String): List<JSONObject> {
+    fun serverMessages(id: String): List<JSONObject> = serverMessagePage(id).rows
+
+    /**
+     * One page of the rows of session [id] on the server, oldest first, and whether that page was full
+     * ([ServerPage]): for the picture method, which takes a line missing from a reply as a verdict only when the page
+     * cannot have cut the reply. The same proof, requests, checks and failures as [serverMessages]; one request of
+     * the first page, and no further page is asked for. A page is full when it holds as many rows as the answer's
+     * `pagination.limit` says ([SERVER_PAGE] when it says nothing usable).
+     */
+    fun serverMessagePage(id: String): ServerPage {
         if (!SESSION_ID.matches(id)) fail("Not an app session id")
         val (sc, sb) = http("GET", "api/sessions/$id")
         val s = if (sc == 200) runCatching { JSONObject(sb).getJSONObject("session") }.getOrNull() else null
@@ -768,7 +1333,8 @@ class AppDriver {
         val json = JSONObject(body)
         if (json.optString("session_id") != id) fail("The server answered for ${json.optString("session_id")}, not $id")
         val rows = json.getJSONArray("data")
-        return (0 until rows.length()).map(rows::getJSONObject)
+        val limit = json.optJSONObject("pagination")?.optInt("limit")?.takeIf { it > 0 } ?: SERVER_PAGE
+        return ServerPage((0 until rows.length()).map(rows::getJSONObject), rows.length() >= limit)
     }
 
     private fun http(method: String, path: String, timeoutMs: Int = 20_000): Pair<Int, String> {
@@ -785,6 +1351,9 @@ class AppDriver {
         }
     }
 }
+
+/** One page of a session's rows on the server ([AppDriver.serverMessagePage]): the rows, oldest first, and whether the page was full, so that rows may follow it that this page does not hold. */
+class ServerPage(val rows: List<JSONObject>, val full: Boolean)
 
 /** How a send ended ([AppDriver.awaitSendEnd]). */
 sealed interface SendEnd {
