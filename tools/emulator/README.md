@@ -35,6 +35,7 @@ shell user. Tests:
   model run), and `pushWakesKilledApp` (one model run). `--full` never runs them: they need push provisioning.
 - `ShareE2eTest`, `M4E2eTest` and `ImageE2eTest` (Milestone 4, see "Milestone 4" below): sharing into the app,
   temporary chats and the per-chat model choice. `--full` never runs them.
+- `PictureE2eTest` (Milestone 5, see "Milestone 5" below): the one picture method, reached through `--m5-model` only.
 
 ## The two hosts
 
@@ -99,7 +100,8 @@ shell user. Tests:
    requires the steered turn in order (exactly one steer row with exactly the steering text, every ordinary user row
    before it, the last final answer after it ending with BANANA); for the journaled stopped run, `GET /v1/runs/<id>`
    must name that session and say `cancelled`. Anything else is left alone and fails. A missing or unreadable journal fails
-   the run ("sessions may remain") with no server request at all.
+   the run ("sessions may remain") with no server request at all. `--m5-model` alone keeps its one chat instead (see
+   "Milestone 5").
 9. Within one 240 s deadline: waits until no e2e process is left on the emulator host, removes this run's directory,
    releases the lock (only if it holds this run's id), and requires one token per fact with its expected value:
    `EMULATOR=absent ADB=absent REMOTE=absent AVD=absent RUNDIR=absent LOCK=released PORTS=closed DONE` (PORTS: no
@@ -134,6 +136,7 @@ tools/emulator/run-e2e.sh --push                       # the push scenarios with
 tools/emulator/run-e2e.sh --push-model                 # pushWakesKilledApp, connectAndChat, replySurvivesProcessDeath
 tools/emulator/run-e2e.sh --m4                         # the Milestone 4 share and temporary chat scenarios: no live transport, no model run
 tools/emulator/run-e2e.sh --m4-model                   # imageSendConfirms, temporaryChatGoneAfterLeaving, modelChoiceReachesRun, replySurvivesProcessDeath
+tools/emulator/run-e2e.sh --m5-model                   # PictureE2eTest#agentPictureShows: one model start, its own ledger, the add-on READY first
 tools/emulator/run-e2e-selftest.sh                     # the script's own safeguards, locally: no host, no key
 ```
 
@@ -168,7 +171,7 @@ contacts ntfy.sh or any other push host.
 | `--m4` | `ShareE2eTest#shareTextAndImageOpensNewChat`, `ShareE2eTest#pixelCapJustOverRefused`, `M4E2eTest#temporaryToggleMarks`, with no live transport (Milestone 4) | no | 0 |
 | `--m4-model` | `ImageE2eTest#imageSendConfirms`, `M4E2eTest#temporaryChatGoneAfterLeaving`, `M4E2eTest#modelChoiceReachesRun`, `SurvivalE2eTest#replySurvivesProcessDeath` (Milestone 4) | no | at most 4 |
 | `--test <Class#method>` | a push method or a method of `--push-model` or `--m4-model`: as its row, reserving 1; any other test of the module: as before | per row | per row |
-| anything else (`--test PushE2eTest`, `--test ImageE2eTest`, `--test M4E2eTest`, a suite name such as `--test push-model` or `--test m4-model`, an unknown class, method or scenario, extra arguments) | refused before any action | | |
+| anything else (`--test PushE2eTest`, `--test ImageE2eTest`, `--test M4E2eTest`, `--test PictureE2eTest`, a suite name such as `--test push-model`, `--test m4-model` or `--test m5-model`, an unknown class, method or scenario, extra arguments) | refused before any action | | |
 
 - **Identities.** Before anything else the build host mints one install id (a random UUID) per push scenario, the topic
   (`up` and 12 random letters and digits) and, once the tunnel port is known, a port free on both hosts. For each
@@ -301,6 +304,119 @@ contacts ntfy.sh or any other push host.
   reads, the ledger and the refusals) name none of them, and never a model or provider (checked with canaries by the
   self-test).
 
+## Milestone 5
+
+| Invocation | Selects | Model starts (proved upper bound) |
+|---|---|---|
+| `--m5-model` | `PictureE2eTest#agentPictureShows`: the agent is asked for one small picture; it must show under its reply and open in the viewer | 1 (one message, no steer) |
+
+`PictureE2eTest` is reached no other way: `--smoke` and `--full` leave the class out, and `--test PictureE2eTest` and
+`--test PictureE2eTest#<method>` are refused. The method costs one paid model turn, so who runs it is fixed: the owner,
+or the controller after the owner's explicit go for that one run, starts the driver on the build host, and it drives the
+emulator host. Never an agent on a general grant.
+
+- **Its own ledger.** `--m5-model` reserves its one start in the ledger file `model-budget-m5` (limit 1), beside
+  `model-budget-m4`, Milestone 4's ledger, which it never writes. Milestone 4's limit of 10 and every other selection
+  are unchanged: only `--m5-model` moves to the new file, and it does so before the host lock is taken. The start is
+  released only when the run failed before any attempt to hand the key to the device. The harness marks that handoff
+  before it writes the key, so from the first attempt on the start stays counted, also when the write or the method
+  failed, and a second `--m5-model` is refused. That refusal names the ledger by its file name and the limit, never by
+  its path, and neither the reservation nor the cleanup's release and count lets through a diagnostic that would name
+  the path. A count that `--m5-model` cannot read, after a successful reservation or in the cleanup, is logged
+  `unknown`; that does not undo the reservation.
+- **The port.** The gate sends the key to a URL that holds `APOFIS_HERMES_PORT`. Unset or empty means 8642. Otherwise it
+  must be one to five decimal digits naming a port from 1 to 65535, which `--m5-model` checks before the key is read.
+  Anything else, a longer number that pads a valid port with zeros included, ends the run with a fixed text that does
+  not repeat the value: no request, nothing reserved.
+- **The readiness gate.** Under the host lock, after the key is read and before anything is reserved, the build host
+  asks the add-on once (`GET /apofis-media/v1/ping` on this host's loopback, directly: with none of the user's curl
+  configuration and no proxy; it asks for the body unencoded, as the app does, and asks curl to stop at 4,097 bytes) and
+  sorts the answer into one class. A transfer that curl stops, one that runs out of time (20 s) and any other curl
+  failure are `ping failed`, read before any status. The gate never accepts a completed body over 4,096 bytes: it is
+  `not ready or incompatible`, whatever the status. By its manual, a curl older than 8.4.0 does not stop a body of
+  unannounced size: there such a body is bounded by the transfer time only, not by its size. A body file whose size
+  cannot be read is `ping failed` too. Then the status decides: 404 or 405
+  `add-on absent`, 401 `key refused`, any other status than 200 `ping failed`, and a 200 is `READY` only when the app's
+  own ping would accept the answer, else `not ready or incompatible`. An empty body (a body file that curl did not leave
+  counts as one) is classed by its status. A 200 is judged by its headers first and then by its body. The gate reads the
+  response's headers from a dump it keeps in a private file, removes with the body file and never prints. It takes the
+  dump only when all of it, at most 256 KiB, has one grammar: zero or more informational blocks (status 1xx, but not
+  101), then exactly one final block, a 200, then nothing. A block is a status line (its version spelled `HTTP/1.0`,
+  `HTTP/1.1`, `HTTP/2` or `HTTP/3`), field lines and one empty line; every line ends in LF, a CR before it allowed; a
+  field line is a name of token characters, directly a colon, then printable ASCII and tabs. A dump the gate cannot read
+  whole by this grammar is `not ready or incompatible`: another version spelling, a folded line, a blank before the
+  colon, a byte above 0x7E, a second final status, a trailer block or an unterminated line, for example. The gate asks
+  the add-on on this host's loopback directly, and the grammar is ASCII only, narrower than HTTP on purpose: a 200 with
+  a non-ASCII byte in a header value (as some reverse proxies add) is `not ready or incompatible`. So is a final block
+  with any `Content-Encoding` field that is not `identity` (in any letter case; each field counts on its own, and a list
+  is no identity): the app refuses any other encoding before it reads the body. The body is `READY` only as strict UTF-8
+  without a byte order mark; one JSON value nested at most 400 containers deep,
+  with no `NaN`, `Infinity` or `-Infinity` anywhere; and an object with `name` equal to `"apofis-media"`, `protocol` the
+  integer 1, `ready` the literal `true`, `max_bytes` a positive integer and `types` an array of strings that holds
+  `"png"` (`1.0`, `1e0`, `true` and `"1"` are not an integer). So a byte order mark, another encoding than UTF-8, those
+  three constants, nesting past the bound, a non-JSON body and wrong types are all `not ready or incompatible`. No class
+  is final, `READY` included, before both files are removed, and no path is ever printed when a file cannot be counted
+  or removed: a removal that fails is `ping failed`, and a temp file that stays, and with it the run's temp directory,
+  fails an `--m5-model` run with a fixed text (other selections end as before). One line names the class, never the
+  headers, the body or the status. Every class but `READY` ends the run with "nothing reserved, no model started".
+- **The method and its logs.** The method's own new log lines and failure texts hold fixed facts: they name a step,
+  never a label, a file name, a path, a reply text or a body. The shared driver helpers it uses log as they do for every
+  model method (the server address, the harness's own prompt, the test session ids), so an exported log is not
+  redacted: those logs stay on the owner's machines. The method fails before any send unless Settings, Pictures says
+  Ready within 60 s. In a new chat it sends one fixed prompt (a 64 by 64 PNG in one colour, a two-column comparison
+  table), awaits the completed run (300 s) and then the phone's own settlement of the chat. Three results, each on its
+  own log line:
+  - **Picture shows** (the pass): a drawn picture among the reply's attachment rows. The search looks at the reply's
+    rows, also those below the fold, within its time and progress bounds: it has 120 s, and it gives a direction up
+    when the list refuses a scroll or after three accepted scrolls in a row that changed nothing in the list. That is a
+    bounded best effort, not a proof that every row was seen. After a pass it goes back to a row that is still loading
+    and keeps it on screen until that row is through, the asked picture is drawn or the time to look for it is up. It
+    prefers the picture the prompt asked for: one of another name is opened only when the asked one was not found,
+    because no row still loading may be it or because only the last 10 s are left, which the search keeps, once it has
+    seen such a picture, for going back to it. The tile is activated through its own click action (the tile is not
+    tapped at screen coordinates; the setup steps tap, as every method's do), and the picture counts as shown only when
+    the viewer's own window shows it: a window other than the chat's, with the viewer's close button. Logged `picture
+    shows: true`.
+  - **Name matched** (recorded): `true` only for a picture that was opened, when the viewer showed it and its tile's
+    label names the file the prompt asked for. The line is written after the viewer showed the picture; a search that
+    found none, a refused click or a viewer without the picture says `false`.
+  - **Instructions followed** (recorded): the shown picture's path, read from the app's binding table (exactly one row
+    for this chat, this reply and the shown name), contains `/cache/generated/images/` and stands in the reply's text
+    as the app joined it (the reply's assistant rows, scanned once), outside fenced blocks, on a line that is exactly
+    `MEDIA:` followed by that path (no space, marker or punctuation around it); and the reply draws a table: the app's
+    own table bar (the table's title beside its Copy button) is on screen and no raw pipe line is. One fixed line,
+    `instructions followed: true`, `false` or `A15 not shown` when it cannot be judged. On a message page that was
+    full while nothing on it ended the reply, so that the reply may go on past it, only a missing line is left
+    unjudged: a line that is found counts.
+  The three lines appear however the method ends, also after a failure (a killed process writes no further line; for a
+  failing device log see "Known limits"): each line the steps did not write is written with its fixed words (`false`,
+  `false`, `A15 not shown`) before the journal's completing line. A missing recorded result never fails the method and
+  never repeats the run. While the method waits for the picture, a line `tile states: ...` names the tile states it sees
+  (string names only).
+- **The kept chat.** `--m5-model` deletes nothing. The session journal must hold exactly the one scenario's send and
+  chat line; anything else fails the run with "sessions may remain" and no id is touched. An empty journal fails the
+  same way: once the key was handed to the device, a method that failed does not prove that it failed before it sent.
+  Every id of that chat line that is verified as this run's (a GET on that exact id returns it with the run's nonce in
+  its title) is logged `sessions: <id> kept for the phone check`, and no other id is, several when the chat has a
+  lineage; an id that answers 404 is gone and is not kept. With no verified id the run fails and nothing is deleted.
+  That GET follows the gate's curl policy: none of the user's curl configuration, no proxy, this host's loopback and the
+  checked port (the other selections' requests are unchanged).
+  The owner then opens that chat on the phone for the picture check, deletes it in the app and removes the picture
+  file on the server by hand (`rm -i`): the harness does neither.
+- **The verdict.** `evaluate` requires exactly one test row in the instrumentation results, the pass of
+  `PictureE2eTest#agentPictureShows`; any other test, or that method reported twice, fails the run.
+- **What the self-test covers.** The shell guards are tested offline: the selection, the port check, the ledger, the
+  readiness gate, the kept chat and the verdict. Recording `curl`, `ssh` and `adb` executables are put first in `PATH`,
+  `HOME` is a private directory, for the gate's cases and the kept chat's request a stand-in for `timeout` checks the
+  harness's own time bound, and the last check asserts what the recorders saw. The device behaviour of the method has
+  never been executed: no emulator has run `--m5-model` (CI runs the harness's self-test, not the emulator). On a host
+  where a real Hermes listens, run it inside a network namespace, with a fresh `HOME`:
+  `env HOME="$(mktemp -d)" unshare -rn bash tools/emulator/run-e2e-selftest.sh`. There the script is root in its user
+  namespace, so it starts itself once more without any capability (`setpriv`): its checks that rely on file
+  permissions keep their meaning. Run it in the foreground only: started in the background (`&` from a script or a
+  tool) it inherits an ignored SIGINT, which bash cannot undo, and the check that interrupts an import then fails on
+  correct code.
+
 ## Cleaning up by hand
 
 Normally nothing is left: the script verifies it. If the postcheck cannot verify that the run's processes are gone,
@@ -332,3 +448,19 @@ are simulated through `cmd connectivity` and key events, which is close to, but 
 pocket: airplane mode cuts the emulator's virtual Wi-Fi and cellular, so the app really loses the path to
 `10.0.2.2` (the scenarios assert the status line shows it), and screen off does not put the emulator into Doze
 within 40 s. The Connect screen cannot be captured in screenshots (`FLAG_SECURE`).
+
+Milestone 5: the table part of the "instructions followed" result proves that the app drew a table in the reply, not how
+many columns it has (the check is the app's own table bar, the table's title beside its Copy button, and no raw pipe
+line on screen; when the method cannot tell that structure apart in the accessibility tree, the result is `A15 not
+shown`); the result is recorded, never required. The `MEDIA:` line check reads the server's text uncut, so it can also
+count a line the app never scanned (one after the sixteenth distinct path the app takes from a reply, or past the
+400,000 characters it stores of one row), which takes a reply unlike the short one this method's prompt asks for. The
+gate's reading of the response headers has only been exercised with the selftest's recorder, never with a real curl;
+if a run refuses a READY add-on as not ready or incompatible, look there first. The budget ledger is enforced by the
+driver on the build host; the script's internal worker entry points are trusted, as for the Milestone 4 ledger. A
+second loading picture whose row is partly cut off can keep the search waiting on it. The three result lines are written
+to the device log: if the log itself fails, no line can be promised (the journal's completing line is written
+independently of that). The attachment tree self-test, `HarnessSelfTest#attachmentRowIsItsReplysItem`, runs
+automatically in the `--smoke` and `--full` selections, not in `--m5-model`, and can also be selected by name with
+`--test`, always on the emulator. The e2e module has no host test source set, so this check of the `attachment:`
+mapping of `UiTree` runs only in an emulator run that selects it.
