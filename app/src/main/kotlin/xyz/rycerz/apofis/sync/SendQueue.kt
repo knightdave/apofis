@@ -116,6 +116,7 @@ private class KeyRefused : Exception()
  * throws IllegalStateException("closed") and [drain] returns false, each checked inside the lock of the write and again
  * before every request, so a queue bound to the old server never sends or changes rows that belong to the new one.
  * [readImage] and [imageSize] give an image file's bytes and size by digest, null when it is missing.
+ * [instructions] are chosen once at store, and become part of the stored request body.
  */
 class SendQueue(
     private val api: HermesApi,
@@ -127,6 +128,7 @@ class SendQueue(
     private val settle: suspend (runId: String) -> Unit = {},
     private val readImage: (String) -> ByteArray? = { null },
     private val imageSize: (String) -> Long? = { null },
+    private val instructions: () -> String? = { null },
 ) {
     private val pendingDao = db.pendingSendDao()
 
@@ -177,6 +179,7 @@ class SendQueue(
      * death right after the commit still leaves a worker to send it. A drain waits for [handoff], so a worker the arming
      * started at once cannot find the queue empty and end before the row is in it. With [steer], a session with a
      * running run gets a steer of that run, stored as such before any request (not yet attempted).
+     * Chooses the run instructions once, before admission, without waiting for a ping.
      */
     private suspend fun store(
         sessionKey: String,
@@ -186,14 +189,15 @@ class SendQueue(
         steerRun: String? = null,
         steerOnly: Boolean = false,
     ): PendingSendEntity? {
+        val value = instructions()
         require(images.size <= MAX_IMAGES) { "too many images" } // before the copy: a huge list is never walked
         val digests = images.toList() // the caller's list may change while this suspends
-        withContext(Dispatchers.IO) { admit(text, digests) }
+        withContext(Dispatchers.IO) { admit(text, digests, value) }
         return handoff.withLock {
             schedule()
             db.withTransaction {
                 ensureOpen()
-                insert(sessionKey, text, steer, digests, steerRun, steerOnly) // null: a steer-only send with no run, nothing stored
+                insert(sessionKey, text, steer, digests, steerRun, steerOnly, value) // null: a steer-only send with no run, nothing stored
             }
         }
     }
@@ -203,14 +207,14 @@ class SendQueue(
      * (IllegalArgumentException), no file, the row and the expanded body over their bounds ([MAX_ROW_BYTES],
      * MAX_BODY_BYTES; [SendTooLarge]). Measured without the session id and choice, which ride in the margins of both.
      */
-    private fun admit(text: String, images: List<String>) {
+    private fun admit(text: String, images: List<String>, instructions: String?) {
         require(images.size <= MAX_IMAGES) { "too many images" } // on the snapshot: the caller's list may have grown
         require(images.all { d -> d.length == 64 && d.all { it in '0'..'9' || it in 'a'..'f' } }) { "bad digest" }
         if (text.length > MAX_ROW_BYTES) throw SendTooLarge() // each character is at least one byte
         val sizes = images.map { d ->
             requireNotNull(imageSize(d)?.takeIf { it >= 0 }) { "image missing" }.also { if (it > MAX_BODY_BYTES) throw SendTooLarge() }
         }
-        val body = buildRunBody("", text, images)
+        val body = buildRunBody("", text, images, instructions = instructions)
         if (text.encodeToByteArray().size + body.encodeToByteArray().size > MAX_ROW_BYTES) throw SendTooLarge()
         if (expandedSize(body, sizes) > MAX_BODY_BYTES) throw SendTooLarge()
     }
@@ -338,6 +342,7 @@ class SendQueue(
         images: List<String>,
         steerRun: String?,
         steerOnly: Boolean,
+        instructions: String?,
     ): PendingSendEntity? {
         require(!isReservedId(sessionKey)) { "reserved session id" }
         val session = requireNotNull(db.sessionDao().get(sessionKey)) { "unknown session" }
@@ -352,7 +357,7 @@ class SendQueue(
         if (steerOnly && run == null) return null
         val row = PendingSendEntity(
             idempotencyKey = UUID.randomUUID().toString(), sessionKey = sessionKey, text = text,
-            requestBody = buildRunBody(session.currentId, text, images, session.choice()), createdAt = now(), state = PendingState.QUEUED,
+            requestBody = buildRunBody(session.currentId, text, images, session.choice(), instructions), createdAt = now(), state = PendingState.QUEUED,
             runId = null, error = null, images = images.joinToString(","),
         ).let {
             when {
