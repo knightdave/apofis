@@ -1,7 +1,7 @@
 #!/bin/sh
 # Self-test for prerelease-name.sh in temporary Git repositories of its own: no signing, a fixed
-# identity, no host configuration, no network. With the argument "nested" it leaves out the check
-# that runs the test a second time.
+# identity, no host configuration, no network. It runs itself again for two checks: with the
+# argument "nested" it makes no further run, with "odd" only the first of the two.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 script="$here/prerelease-name.sh"
@@ -12,10 +12,11 @@ mkdir "$tmp/tmp" "$tmp/stubs"
 # clean [name=value...] <command...>: runs it with an environment made here, nothing inherited but
 # PATH. Every Git call goes through it, also the first: an inherited GIT_TRACE*, GIT_DIR or
 # GIT_CONFIG* could write, read or connect outside this directory. Only file:// may be fetched.
+# The object and ref formats are set, whatever Git's default: broken refs are written here by hand.
 # No path is written into a script made here: it reads HOME, or TOOL_PATH, when it runs.
 clean() {
     env -i PATH="$PATH" TOOL_PATH="$PATH" HOME="$tmp" TMPDIR="$tmp/tmp" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-        GIT_CEILING_DIRECTORIES="$tmp" GIT_ALLOW_PROTOCOL=file \
+        GIT_CEILING_DIRECTORIES="$tmp" GIT_ALLOW_PROTOCOL=file GIT_DEFAULT_HASH=sha1 GIT_DEFAULT_REF_FORMAT=files \
         GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.org GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.org "$@"
 }
 git() { clean git "$@"; }
@@ -262,31 +263,53 @@ if [ "$st" -eq 0 ] && [ -s "$tmp/calls" ] && ! grep -qvx 'lazy=1 protocols= no_r
 fi
 unstub; with=
 
-# This test again, started where Git's tracing, redirection and configuration all point outside
-# the directory it makes for itself: it passes and writes nothing there.
-if [ "${1-}" != nested ]; then
+# The further runs of this test.
+mode=${1-}
+if [ "$mode" != nested ]; then
+    self="$here/$(basename "$0")"
+    # Run them with the shell of this run, where the system shows it (Linux) and that program takes
+    # a script (BusyBox under its own name does not), else with sh. No executable bit is needed.
+    shell=$(readlink "/proc/$$/exe") || shell='sh'
+    "$shell" -c : 2>/dev/null || shell='sh'
+
+    # First where Git's tracing, redirection and configuration all point outside the directory a run
+    # makes for itself: it passes and writes nothing there.
     mkdir "$tmp/outside" "$tmp/hostile"
     git config --file "$tmp/hostile/.gitconfig" trace2.normalTarget "$tmp/outside/from-config"
-    st=0
-    env HOME="$tmp/hostile" TMPDIR="$tmp/tmp" GIT_CONFIG_GLOBAL="$tmp/hostile/.gitconfig" GIT_DIR="$tmp/outside/repository" \
+    set -- HOME="$tmp/hostile" GIT_CONFIG_GLOBAL="$tmp/hostile/.gitconfig" GIT_DIR="$tmp/outside/repository" \
         GIT_TRACE="$tmp/outside/trace" GIT_TRACE_SETUP="$tmp/outside/setup" GIT_TRACE2="$tmp/outside/trace2" \
-        GIT_TRACE2_EVENT="$tmp/outside/event" GIT_TRACE2_PERF="$tmp/outside/perf" \
-        "$here/$(basename "$0")" nested > "$tmp/out" 2> "$tmp/err" || st=$?
+        GIT_TRACE2_EVENT="$tmp/outside/event" GIT_TRACE2_PERF="$tmp/outside/perf"
+    # Control: Git given one of these settings alone, on purpose, writes there. A misspelled one
+    # would not, and the run could not show a leak through it. init writes at GIT_DIR; for-each-ref
+    # sets a repository up, which GIT_TRACE_SETUP records.
+    silent=
+    for setting; do
+        env -i PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 "$setting" git init -q "$tmp/probe" || :
+        env -i PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 "$setting" git -C "$tmp/probe" for-each-ref || :
+        [ -n "$(ls -A "$tmp/outside")" ] || silent="$silent ${setting%%=*}"
+        find "$tmp/outside" -mindepth 1 -delete
+    done
+    c="control: Git given any one of those outside settings writes there"
+    if [ -z "$silent" ]; then ok "$c"; else echo "FAIL $c (nothing written for:$silent)"; fail=1; fi
+    st=0
+    env TMPDIR="$tmp/tmp" "$@" "$shell" "$self" nested > "$tmp/out" 2> "$tmp/err" || st=$?
     c="a run with tracing, GIT_DIR and configuration pointing outside writes nothing there"
-    written=$(find "$tmp/outside" -mindepth 1)
+    written=$(ls -A "$tmp/outside")
     if [ "$st" -eq 0 ] && [ -z "$written" ]; then ok "$c"; else
-        bad "$c" "status 0 and nothing written"; printf '%s\n' "$written" | sed 's/^/     written: /'
+        bad "$c" "status 0 and nothing written; written there: $(printf '%s' "${written:-nothing}" | tr '\n' ' ')"
     fi
 
-    # Again with its directory, and the tools it stands in for, under a name that means something to
-    # a shell: every path is data.
-    odd="$tmp/a'b c\$d\`e\"f"
-    mkdir -p "$odd/bin"
-    for tool in git grep sed sort expr; do ln -s "$(unset -f git; command -v "$tool")" "$odd/bin/$tool"; done
-    st=0
-    env TMPDIR="$odd" PATH="$odd/bin:$PATH" "$here/$(basename "$0")" nested > "$tmp/out" 2> "$tmp/err" || st=$?
-    c="a run under a path with both quotes, a space, a dollar sign and a backquote passes"
-    if [ "$st" -eq 0 ]; then ok "$c"; else bad "$c" "status 0"; fi
+    # Then all of it but this run, with its directory, and the tools it stands in for, under a name
+    # that means something to a shell: every path is data.
+    if [ "$mode" != odd ]; then
+        odd="$tmp/a'b c\$d\`e\"f"
+        mkdir -p "$odd/bin"
+        for tool in git grep sed sort expr; do ln -s "$(unset -f git; command -v "$tool")" "$odd/bin/$tool"; done
+        st=0
+        env TMPDIR="$odd" PATH="$odd/bin:$PATH" "$shell" "$self" odd > "$tmp/out" 2> "$tmp/err" || st=$?
+        c="a run under a path with both quotes, a space, a dollar sign and a backquote passes"
+        if [ "$st" -eq 0 ]; then ok "$c"; else bad "$c" "status 0"; fi
+    fi
 fi
 
 exit "$fail"
