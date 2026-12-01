@@ -46,6 +46,8 @@ gives "annotated v0.2.0 on the parent" 0.2.1-pre.194 194
 tag pre-193; tag v0.3.0-rc.1
 gives "pre-193 and a closer v0.3.0-rc.1 change nothing" 0.2.1-pre.194 194
 gives "run 195 changes only the suffix" 0.2.1-pre.195 195
+git -C "$r" branch v0.2.0
+gives "a branch named like the tag changes nothing" 0.2.1-pre.194 194
 
 # In the same repository, where a good run number succeeds.
 refuses "no run number" "run number"
