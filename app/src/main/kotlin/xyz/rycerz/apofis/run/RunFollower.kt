@@ -76,7 +76,9 @@ private sealed interface Next {
     data object Queued : Next
     data object Poll : Next // no stream any more: read status and transcript every 3 s
     data object Unknown : Next
-    data class Finish(val status: String?) : Next // null: the server no longer knows the run, so no outcome
+    // null: the server no longer knows the run; no finish notice, but a stored terminal status can still determine
+    // the reply outcome
+    data class Finish(val status: String?) : Next
 }
 
 /**
@@ -738,6 +740,7 @@ class RunFollower(
         /**
          * Inside the repository lock and a transaction. A pending send is removed only when the transcript the user
          * would see ([items]; null: unknown) shows it; otherwise it becomes failed `unconfirmed` and stays on screen.
+         * With a null [status] only the reply's outcome (never the notice) falls back to a terminal one the row holds.
          */
         private suspend fun write(status: String?, items: List<ChatItem>?, verified: Boolean): Boolean {
             beforeFinishWrite()
@@ -760,7 +763,7 @@ class RunFollower(
                 outboxRow = row
             }
             val stopped = owned.stopRequested
-            val outcome = when (status) {
+            val outcome = when (status ?: owned.status.takeIf { it in TERMINAL }) {
                 "failed" -> ReplyOutcome.FAILED
                 "interrupted" -> ReplyOutcome.INTERRUPTED
                 "cancelled" -> if (stopped) ReplyOutcome.STOPPED else ReplyOutcome.INTERRUPTED
