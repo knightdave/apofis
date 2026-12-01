@@ -79,9 +79,9 @@ sealed interface DisplayChunk {
  * The display chunks of [block] in [source] (line breaks LF only). A PARSED block is parsed whole once and then
  * sliced, so styles, list numbering and table widths survive the cuts; LITERAL and CODE blocks are cut as raw text by
  * [rawPieces]. Whatever the parser should not get, or returns in a shape the slicer does not expect, shows as literal
- * text: a stored reply always opens.
+ * text: a stored reply always opens. With [links], the parse also makes bare web addresses links ([parseMarkdown]).
  */
-fun displayChunks(source: CharSequence, block: LogicalBlock): List<DisplayChunk> {
+fun displayChunks(source: CharSequence, block: LogicalBlock, links: Boolean = false): List<DisplayChunk> {
     if (block.kind == BlockKind.CODE || block.mode == BlockMode.LITERAL || !parseable(source, block)) {
         val out = ArrayList<DisplayChunk>()
         // A closed fence is highlighted once over its whole source, so a comment or string keeps its color across cuts.
@@ -92,7 +92,7 @@ fun displayChunks(source: CharSequence, block: LogicalBlock): List<DisplayChunk>
     if (BuildConfig.DEBUG) Work.markdownParses++
     if (BuildConfig.DEBUG) Work.largestParse = maxOf(Work.largestParse, block.end - block.start)
     val chunks = try {
-        val blocks = parseMarkdown(source.substring(block.start, block.end), tables = block.kind == BlockKind.TABLE)
+        val blocks = parseMarkdown(source.substring(block.start, block.end), tables = block.kind == BlockKind.TABLE, links = links)
         // A scanned table parses to exactly one table; anything else (the scanner and the parser disagree) is literal.
         if (block.kind == BlockKind.TABLE && blocks.singleOrNull() !is MdBlock.Table) null else sliceBlocks(blocks)
     } catch (_: RuntimeException) {
