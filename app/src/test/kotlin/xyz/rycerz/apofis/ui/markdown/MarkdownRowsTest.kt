@@ -1393,6 +1393,7 @@ class MarkdownRowsTest {
             if (n == 2_910) {
                 assertEquals(name, listOf(DisplayChunk.Blocks(parseMarkdown("- " + words(n)))), rows.map { it.chunk })
             } else {
+                assertEquals(name, 2, rows.size)
                 assertEquals(name, listOf(false, true), rows.map { itemIn(it).continued })
                 assertEquals(name, words(n), textOf(rows.flatMap { itemIn(it).blocks }))
             }
@@ -1439,6 +1440,7 @@ class MarkdownRowsTest {
                 assertEquals(name, listOf(3_000), rows.map(::rowCost))
             } else {
                 // two rows, each one quote around one one-item list
+                assertEquals(name, 2, rows.size)
                 val lists = rows.map { ((it.chunk as DisplayChunk.Blocks).blocks.single() as MdBlock.Quote).blocks.single() as MdBlock.ListBlock }
                 assertEquals(name, listOf(false, true), lists.map { it.items.single().continued })
                 assertEquals(name, words(n), textOf(lists.flatMap { it.items.single().blocks }))
