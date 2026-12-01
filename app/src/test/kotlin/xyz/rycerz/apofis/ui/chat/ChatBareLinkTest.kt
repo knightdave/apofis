@@ -353,16 +353,16 @@ class ChatBareLinkTest {
         val transcript = settled() // one list instance, here and when the live item is cleared
         state = streaming(text, transcript)
         rule.waitForIdle()
-        tap("reply:r1/b3/c0", bare)
-        assertEquals("settling", listOf(docs), handler.opened)
+        // The explicit link first: it opens in this very row and state, so the bare tap after it is a tap that arrived.
+        tapBoth("settling", "reply:r1/b3/c0", listOf(docs, docs), listOf(docs, docs))
         assertEquals("settling", mixed(explicitSpan) + mixed(explicitSpan), textRows(kept, state.items).map { it.chunk })
 
         // Finished: the live item is cleared from that same instance. The same, plus the bare link.
         val first = idle(transcript)
         state = first
         rule.waitForIdle()
-        assertEquals("the change to finished opens nothing", listOf(docs), handler.opened)
-        tapBoth("finished", "reply:r1/b3/c0", listOf(docs, docs), listOf(docs, docs, bare)) // the screen first
+        assertEquals("the change to finished opens nothing", listOf(docs, docs), handler.opened)
+        tapBoth("finished", "reply:r1/b3/c0", listOf(docs, docs, docs), listOf(docs, docs, docs, bare)) // the screen first
         val done = textRows(kept, first.items)
         assertEquals("finished", mixed(explicitSpan, bareSpan), done.map { it.chunk })
 
@@ -374,8 +374,8 @@ class ChatBareLinkTest {
         state = again
         rule.waitForIdle()
         assertSame("the holder took the new state, so the new screen got it", again, state)
-        assertEquals("reopening opens nothing", listOf(docs, docs, bare), handler.opened)
+        assertEquals("reopening opens nothing", listOf(docs, docs, docs, bare), handler.opened)
         assertEquals("reopened", done, textRows(ChatRows(ZoneOffset.UTC), again.items))
-        tapBoth("reopened", "reply:r1/b3/c0", listOf(docs, docs, bare, docs), listOf(docs, docs, bare, docs, bare))
+        tapBoth("reopened", "reply:r1/b3/c0", listOf(docs, docs, docs, bare, docs), listOf(docs, docs, docs, bare, docs, bare))
     }
 }
