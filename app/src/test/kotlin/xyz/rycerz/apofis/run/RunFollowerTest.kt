@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteException
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import java.time.ZoneOffset
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -56,16 +57,24 @@ import xyz.rycerz.apofis.api.ApiError
 import xyz.rycerz.apofis.api.ApprovalChoice
 import xyz.rycerz.apofis.api.HermesApi
 import xyz.rycerz.apofis.api.fixture
+import xyz.rycerz.apofis.chat.AssistantReply
 import xyz.rycerz.apofis.chat.ChatItem
+import xyz.rycerz.apofis.chat.ReplyOutcome
 import xyz.rycerz.apofis.chat.ToolStep
 import xyz.rycerz.apofis.chat.UserMessage
 import xyz.rycerz.apofis.db.ActiveRunEntity
 import xyz.rycerz.apofis.db.AppDatabase
 import xyz.rycerz.apofis.db.PendingSendEntity
 import xyz.rycerz.apofis.db.SessionEntity
+import xyz.rycerz.apofis.notify.Notice
 import xyz.rycerz.apofis.sync.ChatRepository
 import xyz.rycerz.apofis.sync.SendQueue
 import xyz.rycerz.apofis.sync.withRepositoryLock
+import xyz.rycerz.apofis.ui.chat.ChatRows
+import xyz.rycerz.apofis.ui.chat.TextRow
+import xyz.rycerz.apofis.ui.markdown.DisplayChunk
+import xyz.rycerz.apofis.ui.markdown.MdBlock
+import xyz.rycerz.apofis.ui.markdown.SpanKind
 
 private const val KEY = "apofis-a"
 private const val RUN = "run_1"
@@ -538,6 +547,137 @@ class RunFollowerTest {
         assertTrue(outcomes().isEmpty())
         assertTrue(db.activeRunDao().all().isEmpty())
         assertTrue(db.pendingSendDao().observe(KEY).first().isEmpty())
+    }
+
+    // ---- a run the server has forgotten, whose result the phone had recorded ----
+
+    /** The reply ends in the prefix of an address, as a stop can leave it. */
+    private val cutReply = messagesWith(
+        """{"id":10,"role":"user","content":"text p1","timestamp":1.0}""",
+        """{"id":11,"role":"assistant","content":"see https://exam","timestamp":2.0}""",
+    )
+
+    /** What a process that died between the status commit and the finish left behind; the server forgot the run. */
+    private suspend fun forgottenRun(status: String, stopRequested: Boolean) {
+        on(STATUS, notFound())
+        on(MESSAGES, cutReply)
+        addSession()
+        addRun(status = status)
+        if (stopRequested) db.activeRunDao().setStopRequested(RUN)
+        addSend("p1", "sending", RUN)
+    }
+
+    private suspend fun recorded() = outcomes().map { Triple(it.outcome, it.afterMessageId, it.detail) }
+
+    private fun atTheReply(outcome: String) = listOf(Triple(outcome, 11L, null as String?))
+
+    @Test
+    fun aRecordedStopSurvivesAForgottenRun() = runFollowerTest {
+        val done = CompletableDeferred<Unit>()
+        val f = follower(done)
+        forgottenRun("cancelled", stopRequested = true)
+        f.resumeAll()
+        done.await()
+
+        assertEquals("stored outcomes", atTheReply("STOPPED"), recorded())
+        assertTrue(db.activeRunDao().all().isEmpty())
+        suspend fun shownReply(from: ChatRepository) = from.transcript(KEY).first().filterIsInstance<AssistantReply>().single()
+        assertEquals(ReplyOutcome.STOPPED, shownReply(repo).outcome)
+        val reopened = shownReply(ChatRepository(api, db)) // a new repository over the same database
+        assertEquals(ReplyOutcome.STOPPED, reopened.outcome)
+    }
+
+    @Test
+    fun aStoppedForgottenRunsReplyShowsNoBareLink() = runFollowerTest {
+        val done = CompletableDeferred<Unit>()
+        val f = follower(done)
+        forgottenRun("cancelled", stopRequested = true)
+        f.resumeAll()
+        done.await()
+
+        // No outcome is asserted here: if the recorded stop is lost, this test has to fail on the link itself.
+        val rows = ChatRows(ZoneOffset.UTC).rows(ChatRepository(api, db).transcript(KEY).first()).filterIsInstance<TextRow>()
+        assertTrue("parsed rows: $rows", rows.isNotEmpty() && rows.all { it.chunk is DisplayChunk.Blocks })
+        val texts = rows.flatMap { (it.chunk as DisplayChunk.Blocks).blocks }.map { (it as MdBlock.Paragraph).text }
+        assertEquals(listOf("see https://exam"), texts.map { it.text })
+        val links = texts.flatMap { it.spans }.filter { it.kind == SpanKind.LINK }
+        assertTrue("links in the stopped reply: $links", links.isEmpty())
+    }
+
+    @Test
+    fun aRecordedResultSurvivesAForgottenRunInEveryMapping() = runFollowerTest {
+        // Stored status and stop intent to the outcome; a stop request alone does not say how the run ended.
+        val expected = mapOf(
+            ("cancelled" to false) to atTheReply("INTERRUPTED"),
+            ("failed" to false) to atTheReply("FAILED"),
+            ("interrupted" to false) to atTheReply("INTERRUPTED"),
+            ("completed" to false) to emptyList(),
+            ("failed" to true) to atTheReply("FAILED"),
+            ("interrupted" to true) to atTheReply("INTERRUPTED"),
+            ("completed" to true) to emptyList(),
+            ("running" to true) to emptyList(),
+        )
+
+        val actual = expected.keys.associateWith { (status, stopRequested) ->
+            db.sessionDao().delete(KEY) // clears the previous case
+            val done = CompletableDeferred<Unit>()
+            val f = follower(done)
+            forgottenRun(status, stopRequested)
+            f.resumeAll()
+            done.await()
+            f.pauseAll()
+            assertTrue("$status: the run's row is gone", db.activeRunDao().all().isEmpty())
+            recorded()
+        }
+
+        assertEquals(expected, actual)
+    }
+
+    @Test
+    fun aRecordedStopSurvivesAForgottenRunInTheBackground() = runFollowerTest {
+        val f = follower() // never resumed: the app is in the background
+        forgottenRun("cancelled", stopRequested = true)
+
+        val read = f.settle(RUN)
+
+        assertEquals("stored outcomes", atTheReply("STOPPED"), recorded())
+        assertTrue(db.activeRunDao().all().isEmpty())
+        assertNull(read)
+    }
+
+    @Test
+    fun aForgottenRunStillSendsNoNotice() = runFollowerTest {
+        val done = CompletableDeferred<Unit>()
+        val notices = CopyOnWriteArrayList<Notice>()
+        val retired = CopyOnWriteArrayList<Boolean>()
+        val f = RunFollower(
+            api, db, repo, followers(backgroundScope), delayMs = {}, onRunFinished = { done.complete(Unit) },
+            onNotice = { _, _, _, notice, _, _, _ -> notices += notice },
+            onControlsCleared = { _, _, ended -> retired += ended },
+        )
+        forgottenRun("failed", stopRequested = false)
+        f.resumeAll()
+        done.await()
+
+        assertTrue("no notice is written", db.noticeOutboxDao().all(0).isEmpty())
+        assertTrue("no notice is delivered: $notices", notices.isEmpty())
+        assertEquals("the run is retired without one", listOf(true), retired)
+        assertEquals("stored outcomes", atTheReply("FAILED"), recorded())
+    }
+
+    @Test
+    fun aRecordedStopSurvivesAForgottenRunWithoutATranscript() = runFollowerTest {
+        val done = CompletableDeferred<Unit>()
+        val f = follower(done)
+        forgottenRun("cancelled", stopRequested = true)
+        repo.syncMessages(KEY) // an earlier poll stored the cut reply
+        on(MESSAGES, notFound()) // the finish gets no transcript
+        f.resumeAll()
+        done.await()
+
+        assertEquals(2, requestsTo(MESSAGES).size)
+        assertEquals("stored outcomes", atTheReply("STOPPED"), recorded())
+        assertTrue(db.activeRunDao().all().isEmpty())
     }
 
     @Test
