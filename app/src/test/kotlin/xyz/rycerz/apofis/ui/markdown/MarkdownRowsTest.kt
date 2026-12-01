@@ -299,6 +299,7 @@ class MarkdownRowsTest {
                 is DisplayChunk.Blocks -> {
                     assertTrue("${r.key}: ${c.blocks.sumOf(::nodes)} nodes", c.blocks.sumOf(::nodes) <= 120)
                     assertTrue("${r.key}: ${c.blocks.sumOf(::chars)} characters", c.blocks.sumOf(::chars) <= 2 * CHUNK)
+                    assertTrue("${r.key}: cost ${c.blocks.sumOf(::cost)}", c.blocks.sumOf(::cost) <= 2 * CHUNK)
                 }
                 is DisplayChunk.Literal -> assertTrue(c.text.length <= CHUNK)
                 is DisplayChunk.TableSlice -> assertTrue((c.to - c.from + 1) * c.widths.size <= 500)
@@ -1305,5 +1306,265 @@ class MarkdownRowsTest {
         assertEquals(Triple(false, BlockMode.LITERAL, false), Triple(blocks[1].stable, blocks[1].mode, blocks[1].refused))
         assertEquals(4_000L, scanned(t).let { it.leadCols + it.leadCells })
         assertTrue(allSlices(allRows(t).filter { it.key.startsWith("r1/b1/") }))
+    }
+
+    // ---- Milestone 6, P04: slicing inside an oversized list item ----
+
+    /** Exactly [n] characters of five-character words, the last one ending in "z". */
+    private fun words(n: Int) = ("abcd ".repeat(n / 5 + 1).take(n - 1) + "z").also { assertEquals(n, it.length) }
+
+    /** The rows of [text] as a finished chat shows them: none literal, each within a row's bounds. */
+    private fun cutRows(text: String) = allRows(text).also {
+        assertTrue("${it.size} rows, not all parsed", allBlocks(it))
+        assertBounded(it)
+    }
+
+    private fun rowCost(row: TextRow) = (row.chunk as DisplayChunk.Blocks).blocks.sumOf(::cost)
+
+    /** The one list [row] shows. */
+    private fun listIn(row: TextRow) = (row.chunk as DisplayChunk.Blocks).blocks.single() as MdBlock.ListBlock
+
+    /** The one item of that list: a piece of a cut item, or an item sliced alone. */
+    private fun itemIn(row: TextRow) = listIn(row).items.single()
+
+    /** The text of paragraphs, joined as the pieces of a cut item join. */
+    private fun textOf(blocks: List<MdBlock>) = blocks.joinToString("") { (it as MdBlock.Paragraph).text.text }
+
+    @Test
+    fun oneHugeItemIsCutIntoPieces() {
+        val rows = cutRows("9. a\n10. **strong** " + "word ".repeat(700) + "end\n11. b\n\n")
+        assertEquals(listOf(9, 10, 10, 10, 11), rows.map { listIn(it).start })
+        assertEquals(listOf(false, false, true, true, false), rows.map { itemIn(it).continued })
+        assertTrue(rows.all { listIn(it).ordered && listIn(it).tight })
+        assertEquals("strong " + "word ".repeat(700) + "end", textOf(rows.slice(1..3).flatMap { itemIn(it).blocks }))
+        assertEquals(listOf(MdSpan(0, 6, SpanKind.STRONG)), (itemIn(rows[1]).blocks.single() as MdBlock.Paragraph).text.spans)
+    }
+
+    @Test
+    fun aNestedItemIsCutAtItsOwnLevel() {
+        val rows = cutRows("- top\n  - " + "word ".repeat(700) + "\n  - next\n- second\n\n")
+        // five pieces of the first outer item, then the second one
+        assertEquals(listOf(1, 1, 1, 1, 1, 2), rows.map { listIn(it).start })
+        assertEquals(listOf(false, true, true, true, true, false), rows.map { itemIn(it).continued })
+        assertEquals(listOf(para("top")), itemIn(rows[0]).blocks)
+        val inner = rows.slice(1..4).map { itemIn(it).blocks.single() as MdBlock.ListBlock }
+        assertEquals(listOf(false, true, true), inner.take(3).map { it.items.single().continued })
+        assertEquals("word ".repeat(700).trimEnd(), textOf(inner.take(3).flatMap { it.items.single().blocks }))
+        // the next nested item is a new one, with its marker
+        assertEquals(MdBlock.ListBlock(false, 2, listOf(MdListItem(false, false, listOf(para("next"))))), inner[3])
+        assertEquals(MdBlock.ListBlock(false, 2, listOf(MdListItem(false, false, listOf(para("second"))))), listIn(rows[5]))
+    }
+
+    @Test
+    fun aCheckedItemKeepsItsStateOnEveryPiece() {
+        for ((box, checked) in listOf("[x]" to true, "[ ]" to false)) {
+            val rows = cutRows("- $box " + "word ".repeat(700) + "\n\n")
+            assertEquals(box, listOf(false, true, true), rows.map { itemIn(it).continued })
+            assertTrue(box, rows.all { itemIn(it).task && itemIn(it).checked == checked })
+            assertEquals(box, "word ".repeat(700).trimEnd(), textOf(rows.flatMap { itemIn(it).blocks }))
+        }
+    }
+
+    @Test
+    fun anEightDeepChainIsCut() {
+        val innermost = words(3_500)
+        val source = (0 until 7).joinToString("") { "  ".repeat(it) + "- level $it\n" } + "  ".repeat(7) + "- $innermost\n\n"
+        val rows = cutRows(source)
+        // each row's items, from the outermost level down to the one whose text it shows
+        val chains = rows.map { row ->
+            generateSequence(listIn(row)) { it.items.single().blocks.single() as? MdBlock.ListBlock }.map { it.items.single() }.toList()
+        }
+        assertEquals((1..8).toList() + listOf(8, 8), chains.map { it.size })
+        // a level draws its marker on the first row that holds it; every later row continues it
+        for ((i, chain) in chains.withIndex()) assertEquals("row $i", chain.indices.map { it < i }, chain.map { it.continued })
+        assertEquals((0 until 7).map { "level $it" }, chains.take(7).map { textOf(it.last().blocks) })
+        assertEquals(innermost, textOf(chains.drop(7).flatMap { it.last().blocks }))
+        assertEquals(2_010, rows.maxOf(::rowCost))
+    }
+
+    /** A top-level item alone in its list costs 30 (list) + 30 (item) + 30 (paragraph) + its text; a row holds 3,000. */
+    @Test
+    fun theTopLevelCutBoundaryIsExact() {
+        for (n in listOf(2_910, 2_911)) {
+            val text = "- " + words(n) + "\n\n"
+            assertEquals("n = $n", 90 + n, parseMarkdown(text).sumOf(::cost))
+            val rows = cutRows(text)
+            if (n == 2_910) {
+                assertEquals(listOf(DisplayChunk.Blocks(parseMarkdown("- " + words(n)))), rows.map { it.chunk })
+            } else {
+                assertEquals(listOf(false, true), rows.map { itemIn(it).continued })
+                assertEquals(words(n), textOf(rows.flatMap { itemIn(it).blocks }))
+            }
+        }
+        // the same boundary after an item that fits: that item's group closes first, and no empty group follows
+        for (n in listOf(2_910, 2_911)) {
+            val text = "1. a\n2. " + words(n) + "\n\n"
+            val list = parseMarkdown(text).single() as MdBlock.ListBlock
+            assertEquals("n = $n", 90 + n, cost(list.copy(items = list.items.drop(1))))
+            val rows = cutRows(text)
+            val first = DisplayChunk.Blocks(listOf(list.copy(items = list.items.take(1))))
+            if (n == 2_910) {
+                assertEquals(listOf(first, DisplayChunk.Blocks(listOf(list.copy(start = 2, items = list.items.drop(1))))), rows.map { it.chunk })
+            } else {
+                assertEquals(3, rows.size)
+                assertEquals(first, rows[0].chunk)
+                assertEquals(listOf(2, 2), rows.drop(1).map { listIn(it).start })
+                assertEquals(listOf(false, true), rows.drop(1).map { itemIn(it).continued })
+                assertEquals(words(n), textOf(rows.drop(1).flatMap { itemIn(it).blocks }))
+            }
+        }
+    }
+
+    @Test
+    fun aOneItemListThatFitsIsUnchanged() {
+        for (marker in listOf("- ", "3. ")) {
+            val text = marker + words(2_000) + "\n\n"
+            assertEquals(2_090, parseMarkdown(text).sumOf(::cost)) // over one chunk's packing size, within a row
+            assertEquals(listOf(DisplayChunk.Blocks(parseMarkdown(marker + words(2_000)))), cutRows(text).map { it.chunk })
+        }
+    }
+
+    /** A quote takes 30 of the row, so a quoted item fits up to 2,880 characters. */
+    @Test
+    fun theQuotedCutBoundaryIsExact() {
+        for (n in listOf(2_880, 2_881)) {
+            val text = "> - " + words(n) + "\n\n"
+            assertEquals("n = $n", 120 + n, parseMarkdown(text).sumOf(::cost))
+            val rows = cutRows(text)
+            if (n == 2_880) {
+                assertEquals(listOf(DisplayChunk.Blocks(parseMarkdown("> - " + words(n)))), rows.map { it.chunk })
+                assertEquals(listOf(3_000), rows.map(::rowCost))
+            } else {
+                // two rows, each one quote around one one-item list
+                val lists = rows.map { ((it.chunk as DisplayChunk.Blocks).blocks.single() as MdBlock.Quote).blocks.single() as MdBlock.ListBlock }
+                assertEquals(listOf(false, true), lists.map { it.items.single().continued })
+                assertEquals(words(n), textOf(lists.flatMap { it.items.single().blocks }))
+            }
+        }
+    }
+
+    /**
+     * `- top` with a nested item is one outer item (a paragraph and a list): it is cut from 2,818 characters, first into
+     * `top` and the whole nested list. The nested item is cut only from 2,851, where its own room (3,000 less the outer
+     * list and item) runs out.
+     */
+    @Test
+    fun theNestedCutBoundaryIsItsOwnRoom() {
+        for ((n, costs) in listOf(2_817 to listOf(3_000), 2_818 to listOf(93, 2_968), 2_850 to listOf(93, 3_000), 2_851 to listOf(93, 1_650, 1_501))) {
+            val name = "n = $n"
+            val text = "- top\n  - " + words(n) + "\n\n"
+            val outer = parseMarkdown(text).single() as MdBlock.ListBlock
+            val nested = outer.items.single().blocks[1] as MdBlock.ListBlock
+            assertEquals(name, 183 + n, cost(outer)) // the outer item alone in its list
+            assertEquals(name, 90 + n, cost(nested)) // the nested item alone in its list; its room is 2,940
+            val rows = cutRows(text)
+            assertEquals(name, costs, rows.map(::rowCost))
+            if (n == 2_817) {
+                assertEquals(name, listOf(DisplayChunk.Blocks(parseMarkdown("- top\n  - " + words(n)))), rows.map { it.chunk })
+                continue
+            }
+            assertEquals(name, listOf(false) + List(rows.size - 1) { true }, rows.map { itemIn(it).continued })
+            assertEquals(name, listOf(para("top")), itemIn(rows[0]).blocks)
+            val inner = rows.drop(1).map { itemIn(it).blocks.single() as MdBlock.ListBlock }
+            if (n < 2_851) {
+                // the whole nested list: one item, not continued
+                assertEquals(name, listOf(MdBlock.ListBlock(false, 1, listOf(MdListItem(false, false, listOf(para(words(n))))))), inner)
+            } else {
+                assertEquals(name, listOf(false, true), inner.map { it.items.single().continued })
+                assertEquals(name, words(n), textOf(inner.flatMap { it.items.single().blocks }))
+            }
+        }
+    }
+
+    /** The rooms add up: a list in a quote in an item has 3,000 less 60 for the item and 30 for the quote. */
+    @Test
+    fun aQuoteInsideAnItemTakesBothRooms() {
+        for ((n, continued) in listOf(2_820 to listOf(false), 2_821 to listOf(false, true))) {
+            val text = "- > - " + words(n) + "\n\n"
+            assertEquals("n = $n", 180 + n, parseMarkdown(text).sumOf(::cost))
+            assertEquals("n = $n", continued, cutRows(text).map { itemIn(it).continued })
+        }
+    }
+
+    @Test
+    fun itemsAroundACutItemArePackedAsEver() {
+        val rows = cutRows("1. " + words(1_400) + "\n2. " + words(3_000) + "\n3. c\n4. d\n5. " + words(1_400) + "\n\n")
+        // the group before the cut item closes; the one after it starts from nothing
+        assertEquals(listOf(1, 2, 2, 3, 5), rows.map { listIn(it).start })
+        assertEquals(listOf(1, 1, 1, 2, 1), rows.map { listIn(it).items.size })
+        assertEquals(listOf(false, false, true, false, false), rows.map { listIn(it).items.first().continued })
+    }
+
+    /** Lists that rendered formatted before items were cut keep exactly their chunks (recorded on the base). */
+    @Test
+    fun listsThatFitAreUnchanged() {
+        // items costing 1,600, 2,260 and 2,900: one row each, with its own number
+        val text = "5. " + words(1_540) + "\n6. " + words(2_200) + "\n7. " + words(2_840)
+        val list = parseMarkdown(text).single() as MdBlock.ListBlock
+        assertEquals(listOf(1_600, 2_260, 2_900), list.items.map { cost(list.copy(items = listOf(it))) - 30 })
+        assertEquals(
+            list.items.mapIndexed { i, item -> DisplayChunk.Blocks(listOf(list.copy(start = list.start + i, items = listOf(item)))) },
+            cutRows("$text\n\n").map { it.chunk },
+        )
+        // equality covers `continued`: every expected item has it false
+        val head = "word ".repeat(290) + "emphasis across the cut " + "more ".repeat(5)
+        val tail = "more ".repeat(5) + "end" + " tail".repeat(60)
+        val table = MdBlock.Table(cells("a", "b"), listOf(Align.START, Align.END), listOf(cells("1", "2"), cells("3", "4")))
+        val intro = MdText("Intro with bold and a link.", listOf(MdSpan(11, 15, SpanKind.STRONG), MdSpan(20, 26, SpanKind.LINK, "https://example.com")))
+        assertEquals(
+            listOf(
+                DisplayChunk.Blocks(listOf(MdBlock.Heading(1, plain("Title")))),
+                DisplayChunk.Blocks(listOf(MdBlock.Paragraph(intro))),
+                DisplayChunk.Blocks(listOf(MdBlock.Paragraph(MdText(head, listOf(MdSpan(1_450, 1_499, SpanKind.EMPHASIS)))))),
+                DisplayChunk.Blocks(listOf(MdBlock.Paragraph(MdText(tail, listOf(MdSpan(0, 28, SpanKind.EMPHASIS)))))),
+                DisplayChunk.Blocks(parseMarkdown("1. first\n\n   more about first\n\n2. second\n   - nested\n     - deeper\n\n- other")),
+                DisplayChunk.TableSlice(table, 0, 2, listOf(1, 1), first = true, last = true),
+                DisplayChunk.Blocks(listOf(MdBlock.Quote(listOf(para("quoted\ntext"))))),
+                DisplayChunk.Blocks(listOf(para("x".repeat(1_500)))),
+                DisplayChunk.Blocks(listOf(para("x".repeat(500)))),
+                DisplayChunk.Blocks(listOf(MdBlock.Heading(2, plain("Code")))),
+                DisplayChunk.Code("val x = 1", 4_050, first = true, last = true, tokens("val x = 1", Lang.KOTLIN)),
+            ),
+            allRows(sample).map { it.chunk },
+        )
+        assertEquals(listOf(DisplayChunk.Blocks(parseMarkdown(LISTS_TASKS_SAMPLE))), allRows(LISTS_TASKS_SAMPLE).map { it.chunk })
+    }
+
+    /** A picture whose alt text alone is more than a row cannot be cut: the block stays literal, as before. */
+    @Test
+    fun anUncuttableItemStillFallsBackToLiteral() {
+        val text = "- ![" + "a".repeat(3_100) + "](https://x.y)\n\n"
+        assertEquals(60 + 3_130, parseMarkdown(text).sumOf(::cost))
+        val failures = Work.parseFailures
+        val rows = allRows(text)
+        assertTrue(allLiteral(rows))
+        assertBounded(rows)
+        assertEquals(failures, Work.parseFailures)
+    }
+
+    /** The golden's reply: every item whole and in order, a cut one with only its first piece not continued. */
+    @Test
+    fun theListCutSampleIsWholeAndInOrder() {
+        val (numbered, bullets) = parseMarkdown(LIST_CUT_SAMPLE).filterIsInstance<MdBlock.ListBlock>()
+        assertEquals(3_050, textOf(listOf(numbered.items[1].blocks[1])).length)
+        val rows = cutRows(LIST_CUT_SAMPLE)
+        assertEquals(DisplayChunk.Blocks(listOf(para("After the list."))), rows.last().chunk)
+        val lists = rows.dropLast(1).map(::listIn)
+        // by number: 9, the cut 10 and 11; then the cut task item, the cut plain item and "Open"
+        assertEquals(listOf(9) + List(5) { 10 } + 11 + List(5) { 1 } + List(5) { 2 } + 3, lists.map { it.start })
+        assertTrue(lists.all { it.ordered == (it.start >= 9) && !it.tight })
+        assertEquals(listOf(numbered.items[0], numbered.items[2], bullets.items[2]), listOf(9, 11, 3).map { n -> lists.single { it.start == n }.items.single() })
+        for ((start, item) in listOf(10 to numbered.items[1], 1 to bullets.items[0], 2 to bullets.items[1])) {
+            val name = "number $start"
+            val pieces = lists.filter { it.start == start }.map { it.items.single() }
+            assertEquals(name, listOf(false) + List(pieces.size - 1) { true }, pieces.map { it.continued })
+            assertTrue(name, pieces.all { it.task == item.task && it.checked == item.checked })
+            assertEquals(name, listOf(item.blocks.first()), pieces.first().blocks)
+            assertEquals(name, listOf(item.blocks.last()), pieces.last().blocks)
+            assertEquals(name, textOf(item.blocks), textOf(pieces.flatMap { it.blocks }))
+        }
+        val ending = (lists.last { it.start == 10 }.items.single().blocks.single() as MdBlock.Paragraph).text
+        val strong = ending.spans.single { it.kind == SpanKind.STRONG }
+        assertEquals("ends", ending.text.substring(strong.start, strong.end))
     }
 }
