@@ -30,7 +30,10 @@ import org.commonmark.node.Text
 import org.commonmark.node.ThematicBreak
 import java.net.URI
 import java.util.Base64
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.net.URISyntaxException
+import org.commonmark.parser.IncludeSourceSpans
 import org.commonmark.parser.Parser
 
 enum class SpanKind { STRONG, EMPHASIS, STRIKE, CODE, LINK }
@@ -67,7 +70,8 @@ const val MAX_NESTING = 8
 private val blockTypes = setOf(org.commonmark.node.Heading::class.java, BlockQuote::class.java, ListBlock::class.java, ThematicBreak::class.java, HtmlBlock::class.java)
 
 // One tilde is common in prose ("~5 min"), so only ~~text~~ strikes through.
-private fun parser(tables: Boolean): Parser = Parser.builder()
+// [spans]: every node keeps where in the source it came from, which only the search for bare addresses reads.
+private fun parser(tables: Boolean, spans: Boolean): Parser = Parser.builder()
     .extensions(
         listOfNotNull(
             if (tables) TablesExtension.builder().maxCells(TABLE_MAX_CELLS).build() else null,
@@ -76,25 +80,47 @@ private fun parser(tables: Boolean): Parser = Parser.builder()
         ),
     )
     .enabledBlockTypes(blockTypes)
+    .apply { if (spans) includeSourceSpans(IncludeSourceSpans.BLOCKS_AND_INLINES) }
     // Deeper structure becomes plain text in the parser; the tree is flattened further to MAX_NESTING below.
     .maxOpenBlockParsers(4 * MAX_NESTING)
     .maxInlineNesting(4 * MAX_NESTING)
     .build()
 
-private val withTables = parser(tables = true)
-private val withoutTables = parser(tables = false)
+private val withTables = parser(tables = true, spans = false)
+private val withoutTables = parser(tables = false, spans = false)
+
+/**
+ * What only the search for bare addresses needs. An object is built when it is first used, so a parse without links
+ * builds none of it.
+ */
+private object LinkSearch {
+    val withTables = parser(tables = true, spans = true)
+    val withoutTables = parser(tables = false, spans = true)
+
+    /** The start of an opening or closing tag; a comment, declaration or instruction does not match. */
+    val tag = Regex("<(/?)([A-Za-z][A-Za-z0-9-]*)")
+
+    /** The elements that have no closing tag. */
+    val voidTags = setOf("area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr")
+}
 
 /**
  * The markdown blocks of [text]. Tables are parsed only when [tables] is set: the row builder sets it only for a block
- * its scanner accepted as a table, within the table budgets. Raw HTML stays literal text and nothing is fetched.
+ * its scanner accepted as a table, within the table budgets. Raw HTML stays literal text and nothing is fetched. With
+ * [links], bare web addresses in the text of a paragraph, heading or table cell become LINK spans too ([bareLinkSpans]).
  */
-fun parseMarkdown(text: String, tables: Boolean = true): List<MdBlock> {
+fun parseMarkdown(text: String, tables: Boolean = true, links: Boolean = false): List<MdBlock> {
+    val parser = if (links) {
+        if (tables) LinkSearch.withTables else LinkSearch.withoutTables
+    } else {
+        if (tables) withTables else withoutTables
+    }
     val document = try {
-        (if (tables) withTables else withoutTables).parse(text)
+        parser.parse(text)
     } catch (_: IllegalArgumentException) { // over the cell limit: unreachable from the row builder, which checks first
         return listOf(MdBlock.Paragraph(MdText(text, emptyList())))
     }
-    return blocks(document, 0)
+    return blocks(document, 0, links)
 }
 
 /**
@@ -125,37 +151,37 @@ internal fun dataImageType(url: String): String = url.substring("data:".length, 
 internal fun dataImageBytes(url: String): ByteArray? = runCatching { Base64.getDecoder().decode(url.substring(url.indexOf(',') + 1)) }.getOrNull()
 
 /** The blocks under [parent], which sits [depth] containers deep. */
-private fun blocks(parent: Node, depth: Int): List<MdBlock> {
+private fun blocks(parent: Node, depth: Int, links: Boolean): List<MdBlock> {
     val out = ArrayList<MdBlock>()
     var node = parent.firstChild
     while (node != null) {
-        addBlock(node, depth, out)
+        addBlock(node, depth, links, out)
         node = node.next
     }
     return out
 }
 
-private fun addBlock(node: Node, depth: Int, out: MutableList<MdBlock>) {
+private fun addBlock(node: Node, depth: Int, links: Boolean, out: MutableList<MdBlock>) {
     when (node) {
-        is Paragraph -> out += paragraph(node)
-        is Heading -> out += MdBlock.Heading(node.level, inline(node))
+        is Paragraph -> out += paragraph(node, links)
+        is Heading -> out += MdBlock.Heading(node.level, inline(node, links))
         is ThematicBreak -> out += MdBlock.Rule
         is HtmlBlock -> out += MdBlock.Paragraph(MdText(node.literal.trimEnd('\n', '\r'), emptyList()))
-        is TableBlock -> out += table(node)
+        is TableBlock -> out += table(node, links)
         is BlockQuote ->
-            if (depth >= MAX_NESTING) out += blocks(node, depth) else out += MdBlock.Quote(blocks(node, depth + 1))
+            if (depth >= MAX_NESTING) out += blocks(node, depth, links) else out += MdBlock.Quote(blocks(node, depth + 1, links))
         is ListBlock -> {
             if (depth >= MAX_NESTING) {
                 var item = node.firstChild
                 while (item != null) {
-                    out += blocks(item, depth)
+                    out += blocks(item, depth, links)
                     item = item.next
                 }
             } else {
                 val items = ArrayList<MdListItem>()
                 var item = node.firstChild
                 while (item != null) {
-                    if (item is ListItem) items += listItem(item, depth + 1)
+                    if (item is ListItem) items += listItem(item, depth + 1, links)
                     item = item.next
                 }
                 val start = (node as? OrderedList)?.markerStartNumber ?: 1
@@ -166,20 +192,21 @@ private fun addBlock(node: Node, depth: Int, out: MutableList<MdBlock>) {
     }
 }
 
-private fun listItem(item: ListItem, depth: Int): MdListItem {
+private fun listItem(item: ListItem, depth: Int, links: Boolean): MdListItem {
     val marker = item.firstChild as? TaskListItemMarker
-    return MdListItem(task = marker != null, checked = marker?.isChecked == true, blocks = blocks(item, depth))
+    return MdListItem(task = marker != null, checked = marker?.isChecked == true, blocks = blocks(item, depth, links))
 }
 
-private fun paragraph(node: Paragraph): MdBlock {
+private fun paragraph(node: Paragraph, links: Boolean): MdBlock {
     val only = node.firstChild
     if (only is Image && only.next == null) {
-        return MdBlock.Image(inline(only).text, safeUrl(only.destination) ?: "", dataImage(only.destination) ?: "")
+        // A picture's alt text is never searched for addresses.
+        return MdBlock.Image(inline(only, links = false).text, safeUrl(only.destination) ?: "", dataImage(only.destination) ?: "")
     }
-    return MdBlock.Paragraph(inline(node))
+    return MdBlock.Paragraph(inline(node, links))
 }
 
-private fun table(node: TableBlock): MdBlock.Table {
+private fun table(node: TableBlock, links: Boolean): MdBlock.Table {
     val header = ArrayList<MdText>()
     val align = ArrayList<Align>()
     val rows = ArrayList<List<MdText>>()
@@ -192,7 +219,7 @@ private fun table(node: TableBlock): MdBlock.Table {
                 var cell = row.firstChild
                 while (cell != null) {
                     if (cell is TableCell) {
-                        cells += inline(cell)
+                        cells += inline(cell, links)
                         if (section is TableHead) {
                             align += when (cell.alignment) {
                                 TableCell.Alignment.CENTER -> Align.CENTER
@@ -214,37 +241,47 @@ private fun table(node: TableBlock): MdBlock.Table {
     return MdBlock.Table(header, align, padded)
 }
 
-/** The text and spans of [node]'s inline children. */
-private fun inline(node: Node): MdText {
+/** The text and spans of [node]'s inline children; with [links], its bare addresses are LINK spans too. */
+private fun inline(node: Node, links: Boolean): MdText {
     val sb = StringBuilder()
     val spans = ArrayList<MdSpan>()
-    appendInlines(node, sb, spans)
-    return MdText(sb.toString(), spans)
+    val auto = if (links) Autolink(htmlExcluded(node)) else null
+    appendInlines(node, sb, spans, auto)
+    if (auto == null) return MdText(sb.toString(), spans)
+    val found = bareLinkSpans(sb, auto.runs)
+    // Both lists are ordered by start, so the stable sort only merges them: a found link comes after every span that
+    // starts no later than it does, which is the styles around it.
+    return MdText(sb.toString(), if (found.isEmpty()) spans else (spans + found).sortedBy { it.start })
 }
 
-private fun appendInlines(parent: Node, sb: StringBuilder, spans: MutableList<MdSpan>, inLink: Boolean = false) {
+/** [auto]: where the text that may hold a bare address is noted; null where none is searched for. */
+private fun appendInlines(parent: Node, sb: StringBuilder, spans: MutableList<MdSpan>, auto: Autolink?, inLink: Boolean = false) {
     var node = parent.firstChild
     while (node != null) {
-        appendInline(node, sb, spans, inLink)
+        appendInline(node, sb, spans, auto, inLink)
         node = node.next
     }
 }
 
-private fun appendInline(node: Node, sb: StringBuilder, spans: MutableList<MdSpan>, inLink: Boolean) {
+private fun appendInline(node: Node, sb: StringBuilder, spans: MutableList<MdSpan>, auto: Autolink?, inLink: Boolean) {
     when (node) {
-        is Text -> sb.append(node.literal)
+        is Text -> {
+            sb.append(node.literal)
+            if (auto != null && !inLink && node !in auto.excluded) auto.add(node, sb.length - node.literal.length, sb.length)
+        }
         is HtmlInline -> sb.append(node.literal)
         is SoftLineBreak, is HardLineBreak -> sb.append('\n')
         is Code -> span(sb, spans, SpanKind.CODE, null) { sb.append(node.literal) }
-        is Emphasis -> span(sb, spans, SpanKind.EMPHASIS, null) { appendInlines(node, sb, spans, inLink) }
-        is StrongEmphasis -> span(sb, spans, SpanKind.STRONG, null) { appendInlines(node, sb, spans, inLink) }
-        is Strikethrough -> span(sb, spans, SpanKind.STRIKE, null) { appendInlines(node, sb, spans, inLink) }
+        is Emphasis -> span(sb, spans, SpanKind.EMPHASIS, null) { appendInlines(node, sb, spans, auto, inLink) }
+        is StrongEmphasis -> span(sb, spans, SpanKind.STRONG, null) { appendInlines(node, sb, spans, auto, inLink) }
+        is Strikethrough -> span(sb, spans, SpanKind.STRIKE, null) { appendInlines(node, sb, spans, auto, inLink) }
         // An inline image is its alt text; inside a link it takes the link's target, so links never overlap.
         is Link, is Image -> {
             val url = if (inLink) null else (if (node is Link) node.destination else (node as Image).destination)?.let(::safeUrl)
-            if (url == null) appendInlines(node, sb, spans, inLink) else span(sb, spans, SpanKind.LINK, url) { appendInlines(node, sb, spans, true) }
+            // The text of a refused link or picture is never searched: it must not become a link after all.
+            if (url == null) appendInlines(node, sb, spans, null, inLink) else span(sb, spans, SpanKind.LINK, url) { appendInlines(node, sb, spans, auto, true) }
         }
-        else -> appendInlines(node, sb, spans, inLink)
+        else -> appendInlines(node, sb, spans, auto, inLink)
     }
 }
 
@@ -254,4 +291,97 @@ private inline fun span(sb: StringBuilder, spans: MutableList<MdSpan>, kind: Spa
     val at = spans.size
     body()
     if (sb.length > start) spans.add(at, MdSpan(start, sb.length, kind, url))
+}
+
+/** Consecutive searched text nodes: [start, end) of the shown text and the summed length of their source spans. */
+private class Run(val start: Int, var end: Int, var source: Int, var certified: Boolean)
+
+/** The search for bare addresses in one inline container; [excluded]: its text nodes that raw HTML keeps out. */
+private class Autolink(val excluded: Set<Text>) {
+    val runs = ArrayList<Run>()
+
+    /** Notes [node], shown at [start, end): it lengthens the run of the text node right before it, else begins one. */
+    fun add(node: Text, start: Int, end: Int) {
+        val source = node.sourceSpans.sumOf { it.length }
+        // Spans too short to cover the shown text say nothing about the source: no address of such a run links.
+        val certified = source > 0 && source >= node.literal.length
+        val last = runs.lastOrNull()
+        if (node.previous is Text && last != null && last.end == start) {
+            last.end = end
+            last.source += source
+            last.certified = last.certified && certified
+        } else {
+            runs += Run(start, end, source, certified)
+        }
+    }
+}
+
+/**
+ * The text nodes of [container] that raw inline HTML keeps from the search for addresses: those after an opening tag up
+ * to its closer (to the end of the container without one), all after a closer that crosses another tag, and all before
+ * a closer that nothing opened. Void and self-closing tags, comments and declarations open nothing. One pass.
+ */
+private fun htmlExcluded(container: Node): Set<Text> {
+    val excluded: MutableSet<Text> = Collections.newSetFromMap(IdentityHashMap())
+    val seen = ArrayList<Text>()
+    var stray = 0 // seen[0, stray) come before a closer that nothing opened
+    var ambiguous = false // tags crossed: nothing after that is searched
+    val open = ArrayList<String>()
+    val openCount = HashMap<String, Int>() // per name, so that no closer walks the stack
+    fun visit(parent: Node) {
+        var node = parent.firstChild
+        while (node != null) {
+            if (node is Text) {
+                seen += node
+                if (ambiguous || open.isNotEmpty()) excluded += node
+            } else if (node is HtmlInline) {
+                val tag = LinkSearch.tag.matchAt(node.literal, 0)
+                if (tag != null) {
+                    val (slash, written) = tag.destructured
+                    val name = written.lowercase()
+                    if (slash.isEmpty()) {
+                        if (!node.literal.endsWith("/>") && name !in LinkSearch.voidTags) {
+                            open += name
+                            openCount[name] = (openCount[name] ?: 0) + 1
+                        }
+                    } else if (open.lastOrNull() == name) {
+                        open.removeAt(open.lastIndex)
+                        openCount[name] = openCount.getValue(name) - 1
+                    } else if ((openCount[name] ?: 0) > 0) {
+                        ambiguous = true
+                    } else {
+                        stray = seen.size
+                    }
+                }
+            } else {
+                visit(node)
+            }
+            node = node.next
+        }
+    }
+    visit(container)
+    excluded += seen.subList(0, stray)
+    return excluded
+}
+
+/**
+ * The LINK spans of the bare addresses in the shown [text] of one container, in order. The recognizer reads all of it,
+ * whatever nodes show it: the first start in a shown token claims the token up to its real end, and the delimiters before
+ * a start are counted from the start of the container. Of what it finds, an address links only if it starts and ends in
+ * one of [runs] and its source is surely within the cap.
+ */
+private fun bareLinkSpans(text: CharSequence, runs: List<Run>): List<MdSpan> {
+    if (runs.isEmpty()) return emptyList()
+    val out = ArrayList<MdSpan>()
+    var i = 0 // the first run that ends after the address starts; runs and addresses are both in order
+    for (c in bareLinks(text)) {
+        while (i < runs.size && runs[i].end <= c.start) i++
+        val r = runs.getOrNull(i) ?: break
+        if (c.start < r.start || c.end > r.end || !r.certified) continue
+        // Each shown character of the run outside the label came from a source unit or more, so this bounds the
+        // label's source from above. A cell's spans miss the backslash of `\|`, but no address holds a `|`.
+        val source = r.source - ((r.end - r.start) - (c.end - c.start))
+        if (source <= BARE_LINK_MAX_CHARS) out += MdSpan(c.start, c.end, SpanKind.LINK, c.url)
+    }
+    return out
 }
