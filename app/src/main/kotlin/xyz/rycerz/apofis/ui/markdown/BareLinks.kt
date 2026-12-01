@@ -80,7 +80,7 @@ private fun startsAddress(text: CharSequence, i: Int): Boolean = when (text[i]) 
 }
 
 private fun startsWith(text: CharSequence, i: Int, literal: String): Boolean {
-    if (i + literal.length > text.length) return false
+    if (literal.length > text.length - i) return false // a subtraction, so no index overflows
     for (k in literal.indices) {
         val c = text[i + k]
         if (c != literal[k] && !(c in 'A'..'Z' && c.lowercaseChar() == literal[k])) return false
@@ -126,20 +126,27 @@ private fun trimmedEnd(text: CharSequence, s: Int, t: Int, runOf: Char, run: Int
  * What a tap opens for the [label] of an address (A9), or null when it is refused. A scheme address is what [safeUrl]
  * makes of its label. A `www.` address gets `https://`; its URI must have no user information, a port in range and the
  * host the label shows, and that host needs after `www.` at least two labels of ASCII letters, digits or hyphens, the
- * last one letters only and at least two long.
+ * last one letters only and at least two long. Never throws.
  */
 private fun target(label: String): String? {
-    if (!label.startsWith("www.", ignoreCase = true)) return safeUrl(label)
-    val url = safeUrl("https://$label") ?: return null
-    val uri = URI(url)
-    // The host that is shown is the label up to its path, query, fragment or port.
-    val cut = label.indexOfFirst { it == '/' || it == '?' || it == '#' || it == ':' }
-    val shown = label.substring(0, if (cut < 0) label.length else cut)
-    val host = uri.host
-    if (uri.rawUserInfo != null || host != shown || uri.port !in -1..65535) return null
-    if (!host.startsWith("www.", ignoreCase = true)) return null
-    val labels = host.substring(4).split('.')
-    val last = labels.last()
-    if (labels.size < 2 || last.length < 2 || last.any { !(it in 'a'..'z' || it in 'A'..'Z') }) return null
-    return url.takeIf { labels.all { l -> l.isNotEmpty() && l.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' } } }
+    try {
+        if (!label.startsWith("www.", ignoreCase = true)) return safeUrl(label)
+        val url = safeUrl("https://$label") ?: return null
+        val uri = URI(url)
+        // The host that is shown is the label up to its path, query, fragment or port.
+        val cut = label.indexOfFirst { it == '/' || it == '?' || it == '#' || it == ':' }
+        val shown = label.substring(0, if (cut < 0) label.length else cut)
+        val host = uri.host
+        if (uri.rawUserInfo != null || host != shown || uri.port !in -1..65535) return null
+        if (!host.startsWith("www.", ignoreCase = true)) return null
+        val labels = host.substring(4).split('.')
+        val last = labels.last()
+        if (labels.size < 2 || last.length < 2 || last.any { !(it in 'a'..'z' || it in 'A'..'Z') }) return null
+        return url.takeIf {
+            labels.all { l -> l.isNotEmpty() && l.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' } }
+        }
+    } catch (_: RuntimeException) {
+        // An older java.net.URI throws NumberFormatException on some IPv6 literals: that one address stays plain.
+        return null
+    }
 }
