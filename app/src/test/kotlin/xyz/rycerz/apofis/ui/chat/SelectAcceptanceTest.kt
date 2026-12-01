@@ -19,6 +19,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -336,5 +337,40 @@ class SelectAcceptanceTest {
         rule.waitForIdle()
         assertEquals("settled: one dialog", 1, dialogs())
         assertEquals(1, inDialog("x"))
+    }
+
+    @Test
+    fun anOpenSelectRefusesAnotherRequestAndSpendsNothing() {
+        val first = "First reply words"
+        val second = "Second reply words"
+        rule.setContent {
+            Themed { ChatScreen(state(listOf(reply("r1", first), reply("r2", second))), object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY) }
+        }
+        rule.waitForIdle()
+        val buttons = rule.onAllNodesWithContentDescription("Select text")
+        assertEquals("a Select button under each reply", 2, buttons.fetchSemanticsNodes().size)
+        fun shown() = listOf(first, second).filter { inDialog(it) == 1 }
+
+        buttons[0].performClick()
+        rule.waitForIdle()
+        val open = shown().single()
+        val other = listOf(first, second).single { it != open }
+        buttons[1].performClick() // another message's Select, while this one is open
+        rule.waitForIdle()
+        assertEquals("a Select is open: the second request is refused, one dialog", 1, dialogs())
+        assertEquals("and the page still shows the first message", listOf(open), shown())
+
+        rule.onNodeWithContentDescription("Back").performClick()
+        rule.waitForIdle()
+        assertEquals(0, dialogs())
+        buttons[1].performClick() // at once: the refused request spent nothing for that message
+        rule.waitForIdle()
+        assertEquals("the other message opens at once", listOf(other), shown())
+
+        rule.onNodeWithContentDescription("Back").performClick()
+        rule.waitForIdle()
+        buttons[1].performClick() // the control: that message's guard is spent now, so this tap is dropped
+        rule.waitForIdle()
+        assertEquals("a tap right after an accepted one is dropped: the guard window spans this whole sequence", 0, dialogs())
     }
 }

@@ -1,6 +1,8 @@
 package xyz.rycerz.apofis.ui.theme
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -12,6 +14,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.click
@@ -53,7 +56,8 @@ class TextLongPressTest {
     private val named = "https://example.org"
     private val bare = "https://example.org/x"
 
-    private class Change(val id: PointerId, val pressed: Boolean, val consumed: Boolean)
+    /** One change as the Main pass of a receiver saw it: where it was, the samples its batch carried, whether anyone had consumed it. */
+    private class Change(val id: PointerId, val pressed: Boolean, val consumed: Boolean, val position: Offset, val history: List<Offset>)
 
     private var calls = 0
     private var answer = true
@@ -65,52 +69,75 @@ class TextLongPressTest {
     private var slop = 0f
     private val press: () -> Boolean = { calls++; answer }
 
-    private fun show(chunk: DisplayChunk = DisplayChunk.Blocks(parseMarkdown(source, links = true))) {
+    // Three sibling texts under the one receiver: A and B each select (two hit paths), C selects nothing.
+    private val pressed = ArrayList<String>()
+    private val paths = HashMap<String, ArrayList<Change>>() // what each sibling's own hit path saw
+    private val texts = mapOf("A" to "Alpha hold", "B" to "Bravo hold", "C" to "Charlie rests")
+    private val presses = mapOf<String, (() -> Boolean)?>("A" to { pressed += "A"; answer }, "B" to { pressed += "B"; answer }, "C" to null)
+
+    /** Records every change of this node in the Main pass into [sink]; [main] also lets the competing handler take moves. */
+    private fun Modifier.receiver(sink: MutableList<Change>, main: Boolean = false): Modifier = pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent()
+                for (change in event.changes) {
+                    sink += Change(change.id, change.pressed, change.isConsumed, change.position, change.historical.map { it.position })
+                    if (main && competing && change.pressed && change.previousPressed) change.consume()
+                }
+            }
+        }
+    }
+
+    private fun mount(content: @Composable () -> Unit) {
         rule.mainClock.autoAdvance = false // every wait is an explicit step of the test clock
         rule.setContent {
             ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
                 val view = LocalViewConfiguration.current
                 timeout = view.longPressTimeoutMillis
                 slop = view.touchSlop
-                Box(
-                    Modifier.pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                for (change in event.changes) {
-                                    changes += Change(change.id, change.pressed, change.isConsumed)
-                                    if (competing && change.pressed && change.previousPressed) change.consume()
-                                }
-                            }
-                        }
-                    },
-                ) {
-                    CompositionLocalProvider(LocalTextLongPress provides press.takeIf { provided }) {
-                        MarkdownChunk(chunk, onLink = { links += it })
+                Box(Modifier.receiver(changes, main = true)) { content() }
+            }
+        }
+        frames()
+    }
+
+    private fun show(chunk: DisplayChunk = DisplayChunk.Blocks(parseMarkdown(source, links = true))) = mount {
+        CompositionLocalProvider(LocalTextLongPress provides press.takeIf { provided }) {
+            MarkdownChunk(chunk, onLink = { links += it })
+        }
+    }
+
+    private fun showSiblings() = mount {
+        Column {
+            for ((name, text) in texts) {
+                Box(Modifier.receiver(paths.getOrPut(name) { ArrayList() })) {
+                    CompositionLocalProvider(LocalTextLongPress provides presses[name]) {
+                        MarkdownChunk(DisplayChunk.Blocks(parseMarkdown(text, links = true)), onLink = {})
                     }
                 }
             }
         }
-        frames()
     }
 
     private fun frames() = repeat(3) { rule.mainClock.advanceTimeByFrame() }
 
     private fun advance(ms: Long) = rule.mainClock.advanceTimeBy(ms, ignoreFrameDuration = true)
 
-    private fun textNode() = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNode()
+    private fun textNodes() = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNodes()
+
+    private fun textNode() = textNodes().single()
+
+    private fun layoutOf(node: SemanticsNode): TextLayoutResult =
+        ArrayList<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
 
     /**
-     * The centre of the glyph [at] characters into [label] in the shown text, in the root that gets the gesture: the
-     * text's own layout coordinates carry the glyph's box to the root, and the point must lie on the visible text.
+     * The centre of the glyph [at] characters into [label] in the shown text that holds it, in the root that gets the
+     * gesture: the text's own layout coordinates carry the glyph's box to the root, and the point must lie on the visible text.
      */
     private fun glyph(label: String, at: Int = label.length / 2): Offset {
-        val node = textNode()
-        val results = ArrayList<TextLayoutResult>()
-        node.config[SemanticsActions.GetTextLayoutResult].action!!(results)
-        val layout = results.single()
+        val node = checkNotNull(textNodes().firstOrNull { label in layoutOf(it).layoutInput.text.text }) { "$label is not in any shown text" }
+        val layout = layoutOf(node)
         val index = layout.layoutInput.text.text.indexOf(label)
-        assertTrue("$label is not in ${layout.layoutInput.text.text}", index >= 0)
         val text = node.layoutInfo.coordinates // where the text is laid out
         val point = text.localToRoot(layout.getBoundingBox(index + at).center)
         val visible = text.boundsInRoot()
@@ -136,7 +163,11 @@ class TextLongPressTest {
     private fun clear() {
         calls = 0
         changes.clear()
+        pressed.clear()
+        paths.values.forEach { it.clear() }
     }
+
+    private fun idsOf(changes: List<Change>) = changes.map { it.id }.toSet()
 
     /** The control of every press that ends with nothing: the same glyph held long enough does press. */
     private fun controlHold(p: Offset) {
@@ -162,6 +193,30 @@ class TextLongPressTest {
         val ups = changes.filter { it.id == down.id && !it.pressed }
         assertEquals("the up of the down's pointer reached the receiver", 1, ups.size)
         assertTrue("the up is consumed", ups.single().consumed)
+    }
+
+    @Test
+    fun anAcceptedHoldConsumesAnyFingerUntilAllAreUp() {
+        show()
+        answer = true
+        val p = glyph("now", 1)
+        val second = glyph("see", 1) // the same text, the same receiver
+        pointerDown(p)
+        advance(timeout + 50)
+        assertEquals("the press is called once, at the timeout", 1, calls)
+        touch { down(1, second) } // a second finger after the press
+        touch { moveBy(1, Offset(30f, 0f)) }
+        touch { up(0) } // the first finger lifts first
+        touch { moveBy(1, Offset(30f, 0f)); up(1) } // what is left of the gesture is the second finger's
+        assertEquals(1, calls)
+        assertEquals("both fingers' ups reached the receiver", 2, changes.count { !it.pressed })
+        assertTrue("every change after the first down, of either finger, is consumed: ${changes.map { it.consumed }}", changes.drop(1).all { it.consumed })
+        clear()
+        pointerDown(p)
+        assertTrue("a fresh gesture starts with a down that is not consumed", changes.single().let { it.pressed && !it.consumed })
+        advance(timeout + 50)
+        assertEquals("and presses again", 1, calls)
+        pointerUp()
     }
 
     @Test
@@ -226,6 +281,53 @@ class TextLongPressTest {
         assertEquals("a second finger cancels the press", 0, calls)
         assertEquals("both fingers reached the receiver", 2, changes.map { it.id }.distinct().size)
         assertTrue(changes.none { it.consumed })
+    }
+
+    @Test
+    fun aSecondFingerOnAnotherTextCancelsBothHolds() {
+        showSiblings()
+        val a = glyph("Alpha", 1)
+        val b = glyph("Bravo", 1)
+        hold(a)
+        hold(b)
+        assertEquals("the control: each text alone presses once", listOf("A", "B"), pressed)
+        clear()
+        touch { down(0, a) }
+        advance(100)
+        touch { down(1, b) }
+        advance(2 * timeout)
+        touch { up(1); up(0) }
+        assertEquals("a second finger on another text cancels both holds", emptyList<String>(), pressed)
+        // Two hit paths: the first text's own path never carried the second finger, and the second text's never the first.
+        assertEquals("both fingers reached the common receiver", 2, idsOf(changes).size)
+        val first = changes.first().id
+        val second = idsOf(changes).single { it != first }
+        assertEquals(setOf(first), idsOf(paths.getValue("A")))
+        assertEquals(setOf(second), idsOf(paths.getValue("B")))
+        clear()
+        hold(a)
+        assertEquals("after both lift, a fresh single finger presses once", listOf("A"), pressed)
+    }
+
+    @Test
+    fun aSecondFingerOnATextThatSelectsNothingCancelsTheHold() {
+        showSiblings()
+        val a = glyph("Alpha", 1)
+        val c = glyph("Charlie", 1)
+        hold(a)
+        assertEquals("the control: the text alone presses once", listOf("A"), pressed)
+        clear()
+        touch { down(0, a) }
+        advance(100)
+        touch { down(1, c) }
+        advance(2 * timeout)
+        touch { up(1); up(0) }
+        assertEquals("a second finger resting on another text cancels the hold", emptyList<String>(), pressed)
+        assertEquals("the second finger reached the common receiver", 2, idsOf(changes).size)
+        assertEquals("the first text's own path never carried the second finger", setOf(changes.first().id), idsOf(paths.getValue("A")))
+        clear()
+        hold(a)
+        assertEquals("after both lift, a fresh single finger presses once", listOf("A"), pressed)
     }
 
     @Test
