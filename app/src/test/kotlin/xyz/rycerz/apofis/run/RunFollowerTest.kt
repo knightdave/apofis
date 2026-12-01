@@ -585,12 +585,23 @@ class RunFollowerTest {
         assertEquals(ReplyOutcome.STOPPED, shownReply(repo).outcome)
         val reopened = shownReply(ChatRepository(api, db)) // a new repository over the same database
         assertEquals(ReplyOutcome.STOPPED, reopened.outcome)
+    }
 
+    @Test
+    fun aStoppedForgottenRunsReplyShowsNoBareLink() = runFollowerTest {
+        val done = CompletableDeferred<Unit>()
+        val f = follower(done)
+        forgottenRun("cancelled", stopRequested = true)
+        f.resumeAll()
+        done.await()
+
+        // No outcome is asserted here: if the recorded stop is lost, this test has to fail on the link itself.
         val rows = ChatRows(ZoneOffset.UTC).rows(ChatRepository(api, db).transcript(KEY).first()).filterIsInstance<TextRow>()
         assertTrue("parsed rows: $rows", rows.isNotEmpty() && rows.all { it.chunk is DisplayChunk.Blocks })
         val texts = rows.flatMap { (it.chunk as DisplayChunk.Blocks).blocks }.map { (it as MdBlock.Paragraph).text }
         assertEquals(listOf("see https://exam"), texts.map { it.text })
-        assertTrue("links: $texts", texts.flatMap { it.spans }.none { it.kind == SpanKind.LINK })
+        val links = texts.flatMap { it.spans }.filter { it.kind == SpanKind.LINK }
+        assertTrue("links in the stopped reply: $links", links.isEmpty())
     }
 
     @Test
@@ -601,6 +612,9 @@ class RunFollowerTest {
             ("failed" to false) to atTheReply("FAILED"),
             ("interrupted" to false) to atTheReply("INTERRUPTED"),
             ("completed" to false) to emptyList(),
+            ("failed" to true) to atTheReply("FAILED"),
+            ("interrupted" to true) to atTheReply("INTERRUPTED"),
+            ("completed" to true) to emptyList(),
             ("running" to true) to emptyList(),
         )
 

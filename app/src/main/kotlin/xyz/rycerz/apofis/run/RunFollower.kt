@@ -76,7 +76,9 @@ private sealed interface Next {
     data object Queued : Next
     data object Poll : Next // no stream any more: read status and transcript every 3 s
     data object Unknown : Next
-    data class Finish(val status: String?) : Next // null: the server no longer knows the run, so no outcome
+    // null: the server no longer knows the run; no finish notice, but a stored terminal status can still determine
+    // the reply outcome
+    data class Finish(val status: String?) : Next
 }
 
 /**
