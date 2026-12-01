@@ -470,6 +470,14 @@ fun ChatScreen(
                                     onLink = { url -> gate.pass { linkFailed = runCatching { objects.value.uri.openUri(url) }.isFailure } },
                                     onSelect = { key -> gate.pass { selectKey = key } },
                                     current = current.value?.let { now -> { now().items } },
+                                    // Taken only while the chat is uncovered and the dialog would show that key: the state read now, as the dialog reads it.
+                                    acceptSelect = { key ->
+                                        gate.passOr(false) {
+                                            val now = current.value?.invoke() ?: latest.value
+                                            @Suppress("UNCHECKED_CAST") val stored = (now.items as? Joined<ChatItem>)?.head ?: now.items
+                                            if (actionable(stored, key, running = now.live != null) == null) false else { selectKey = key; true }
+                                        }
+                                    },
                                     onRevealGrew = follow::onGrew, // the follower read through the objects holder above
                                 )
                             }
