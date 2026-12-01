@@ -1,6 +1,6 @@
 # Releasing Apofis
 
-Pre-releases need nothing: every push to `main` triggers a pre-release build that signs and publishes `0.1.0-pre.N` unless a newer one supersedes it (tag `pre-N`, versionCode `N` = the CI run number). This file is about normal releases, tags `vX.Y.Z`.
+Each push to `main` triggers a pre-release build. Unless superseded, it publishes a signed APK with the next patch name followed by `-pre.N`, tag `pre-N` and versionCode `N`, where `N` is the CI run number. Normal releases use signed tags named `vX.Y.Z`.
 
 ## The rules that never change
 
@@ -127,8 +127,7 @@ versionName and versionCode `<N>`.
 
 ### The version
 
-The version number is the owner's choice, with 0.2.0 proposed. `ci.yml` and `README.md` keep
-`0.1.0-pre.N` until the owner chooses.
+The owner chooses each normal release version; CI takes its name from the signed tag without the `v`. For a main build, CI finds the highest `vX.Y.Z` reachable from the build commit, compares the three numbers as decimals and increases the patch by one. For example, `v0.2.0` gives `0.2.1-pre.N`; this does not commit the next normal release to `0.2.1`. With no reachable `v*` tag, CI uses `0.1.0-pre.N`. A malformed `v*` tag is ignored if a valid one is reachable; if all reachable `v*` tags are malformed, the build stops.
 
 ## Rollback
 
