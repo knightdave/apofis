@@ -39,10 +39,12 @@ with=
 # shellcheck disable=SC2086 # $with is a list of settings
 run() { st=0; (cd "$r" && clean PATH="$path" $with "$script" "$@") > "$tmp/out" 2> "$tmp/err" || st=$?; }
 bad() { echo "FAIL $1 (status $st, want $2)"; sed 's/^/     out: /' "$tmp/out"; sed 's/^/     err: /' "$tmp/err"; fail=1; }
-# gives <check> <name> [argument...]: status 0 and exactly that one line on stdout.
+# gives <check> <name> [argument...]: status 0, exactly that one line on stdout and an empty stderr.
 gives() {
     c=$1 want=$2; shift 2; run "$@"
-    if [ "$st" -eq 0 ] && printf '%s\n' "$want" | cmp -s - "$tmp/out"; then ok "$c"; else bad "$c" "$want"; fi
+    if [ "$st" -eq 0 ] && [ ! -s "$tmp/err" ] && printf '%s\n' "$want" | cmp -s - "$tmp/out"; then ok "$c"; else
+        bad "$c" "$want and an empty stderr"
+    fi
 }
 # refuses <check> <reason> [argument...]: a failure status, nothing on stdout, the reason on stderr.
 refuses() {
@@ -64,9 +66,12 @@ unstub() { find "$tmp/stubs" -type f -delete; path=$PATH; }
 
 repo none
 # clean fixes both formats: a Git with another default must not change what is tested.
+# Asking for the ref format takes Git 2.45 or later: this self-test requires it, the script does not.
 c="a repository made here has the object format sha1 and the ref format files"
 format=$(git -C "$r" rev-parse --show-object-format --show-ref-format | tr '\n' ' ')
-if [ "$format" = "sha1 files " ]; then ok "$c"; else echo "FAIL $c (got: $format)"; fail=1; fi
+if [ "$format" = "sha1 files " ]; then ok "$c"; else
+    echo "FAIL $c (got: $format; this self-test needs Git 2.45 or later)"; fail=1
+fi
 gives "no tags: the bootstrap name" 0.1.0-pre.194 194
 tag pre-193
 gives "only pre-193: the bootstrap name" 0.1.0-pre.194 194
