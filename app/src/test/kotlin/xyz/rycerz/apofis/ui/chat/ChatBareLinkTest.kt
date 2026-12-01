@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -144,8 +145,10 @@ class ChatBareLinkTest {
 
     /**
      * The centre of the glyph [at] characters into [label], in the text under row [row] that holds [label]. It must lie
-     * on the visible part of that text and between the top bar and the bottom area, where the transcript gets the touch:
-     * so a tap there that opens nothing was a tap on that glyph.
+     * on the visible part of that text and between the top bar and the bottom area. That excludes clipped text, the top
+     * bar and the bottom area, not a floating control inside that band, such as the scroll-to-bottom button: a caller on
+     * a surface that such a control can overlap chooses or scrolls to an unobstructed glyph. The button keeps to the end
+     * edge and this class taps only left of it, so a tap here that opens nothing was a tap on that glyph.
      */
     private fun glyph(row: String, label: String, at: Int): Offset {
         val (node, layout) = texts(row).single { label in it.second.layoutInput.text.text }
@@ -209,6 +212,7 @@ class ChatBareLinkTest {
         handler.fail = true
         tap(row, url)
         assertEquals(1, notes())
+        rule.onNode(hasText(note)).assertIsDisplayed() // on the screen, not only composed
         assertEquals(emptyList<String>(), handler.opened)
 
         handler.fail = false
@@ -224,13 +228,16 @@ class ChatBareLinkTest {
         val links = clickables(hasTestTag("reply:r1/b0/c0"))
         val nodes = links.fetchSemanticsNodes()
         assertEquals(2, nodes.size)
-        fun actionKeys(node: SemanticsNode) = node.config.filter { it.value is AccessibilityAction<*> }.map { it.key.name }.toSet()
+        // Every action key, and the custom actions' key: its value is a list, not an action.
+        fun actionKeys(node: SemanticsNode) =
+            node.config.filter { it.value is AccessibilityAction<*> || it.key == SemanticsActions.CustomActions }.map { it.key.name }.toSet()
         val (explicit, bare) = nodes // the text's order, as the opened addresses below confirm
         assertTrue("${actionKeys(explicit)}", SemanticsActions.OnClick.name in actionKeys(explicit))
         assertEquals(actionKeys(explicit), actionKeys(bare))
         for (node in nodes) {
             assertFalse("a role: ${node.config}", SemanticsProperties.Role in node.config)
             assertFalse("a long click: ${node.config}", SemanticsActions.OnLongClick in node.config)
+            assertFalse("custom actions: ${node.config}", SemanticsActions.CustomActions in node.config)
         }
 
         links[0].performClick() // a touch in the middle of the node
