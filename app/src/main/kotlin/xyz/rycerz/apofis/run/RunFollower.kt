@@ -738,6 +738,7 @@ class RunFollower(
         /**
          * Inside the repository lock and a transaction. A pending send is removed only when the transcript the user
          * would see ([items]; null: unknown) shows it; otherwise it becomes failed `unconfirmed` and stays on screen.
+         * With a null [status] only the reply's outcome (never the notice) falls back to a terminal one the row holds.
          */
         private suspend fun write(status: String?, items: List<ChatItem>?, verified: Boolean): Boolean {
             beforeFinishWrite()
@@ -760,7 +761,7 @@ class RunFollower(
                 outboxRow = row
             }
             val stopped = owned.stopRequested
-            val outcome = when (status) {
+            val outcome = when (status ?: owned.status.takeIf { it in TERMINAL }) {
                 "failed" -> ReplyOutcome.FAILED
                 "interrupted" -> ReplyOutcome.INTERRUPTED
                 "cancelled" -> if (stopped) ReplyOutcome.STOPPED else ReplyOutcome.INTERRUPTED
