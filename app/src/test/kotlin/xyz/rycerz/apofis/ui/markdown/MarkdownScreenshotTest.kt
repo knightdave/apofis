@@ -64,7 +64,7 @@ class MarkdownScreenshotTest {
     fun md_inline() = md(
         "md_inline",
         "Some **strong**, *emphasis*, ~~struck~~ and `inline code` in one line, then a [link to a site](https://example.com) " +
-            "and code that wraps: `a fairly long inline code span that crosses the line end` done.\n\n" +
+            "and code that wraps: `a fairly long inline code span that crosses the line end` done and ***both together***.\n\n" +
             "Raw <b>HTML</b> stays literal, [unsafe](javascript:alert(1)) is plain.",
     )
 
