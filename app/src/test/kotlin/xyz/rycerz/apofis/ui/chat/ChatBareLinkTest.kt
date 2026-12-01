@@ -177,6 +177,10 @@ class ChatBareLinkTest {
         tap(row, "go") // the g
         tap(row, "now") // the n
         assertEquals(listOf("https://Example.com/Path"), handler.opened)
+        tap(row, " HTTPS") // the space right before the address
+        assertEquals("the space before", listOf("https://Example.com/Path"), handler.opened)
+        tap(row, " now") // the space right after it
+        assertEquals("the space after", listOf("https://Example.com/Path"), handler.opened)
     }
 
     @Test
@@ -230,12 +234,14 @@ class ChatBareLinkTest {
         }
 
         links[0].performClick() // a touch in the middle of the node
+        assertEquals("touch, first", urls.take(1), handler.opened)
         links[1].performClick()
-        assertEquals(urls, handler.opened)
+        assertEquals("touch, second", urls, handler.opened)
         handler.opened.clear()
         links[0].performSemanticsAction(SemanticsActions.OnClick) // the click a screen reader sends
+        assertEquals("OnClick, first", urls.take(1), handler.opened)
         links[1].performSemanticsAction(SemanticsActions.OnClick)
-        assertEquals(urls, handler.opened)
+        assertEquals("OnClick, second", urls, handler.opened)
     }
 
     @Test
@@ -320,9 +326,12 @@ class ChatBareLinkTest {
         val bareSpan = MdSpan(12, 36, SpanKind.LINK, bare)
         fun textRows(builder: ChatRows, items: List<ChatItem>) = builder.rows(items).filterIsInstance<TextRow>()
         fun settled() = listOf(sent.copy(), reply(text)) // new items on each call; the send carries no run id
-        fun tapBoth(row: String) {
+        // The log is checked after each tap: the first alone says which address "docs" opened.
+        fun tapBoth(phase: String, row: String, afterDocs: List<String>, afterBare: List<String>) {
             tap(row, "docs")
+            assertEquals("$phase, docs", afterDocs, handler.opened)
             tap(row, bare)
+            assertEquals("$phase, bare", afterBare, handler.opened)
         }
         val kept = ChatRows(ZoneOffset.UTC) // as one open screen keeps its builder, from live to finished
 
@@ -330,8 +339,7 @@ class ChatBareLinkTest {
         show(streaming(text))
         assertEquals("live", mixed(explicitSpan), textRows(kept, state.items).map { it.chunk })
         assertEquals(emptyList<String>(), handler.opened)
-        tapBoth("reply:live/b3/c0")
-        assertEquals("live", listOf(docs), handler.opened)
+        tapBoth("live", "reply:live/b3/c0", listOf(docs), listOf(docs))
 
         // Settling, the app's run end: the settled transcript is shown while the live item is still up. The chat is still
         // open, so the stored reply (the upper copy) has no bare link yet.
@@ -347,8 +355,7 @@ class ChatBareLinkTest {
         state = first
         rule.waitForIdle()
         assertEquals("the change to finished opens nothing", listOf(docs), handler.opened)
-        tapBoth("reply:r1/b3/c0") // the screen first, the rows after it
-        assertEquals("finished", listOf(docs, docs, bare), handler.opened)
+        tapBoth("finished", "reply:r1/b3/c0", listOf(docs, docs), listOf(docs, docs, bare)) // the screen first
         val done = textRows(kept, first.items)
         assertEquals("finished", mixed(explicitSpan, bareSpan), done.map { it.chunk })
 
@@ -362,7 +369,6 @@ class ChatBareLinkTest {
         assertSame("the holder took the new state, so the new screen got it", again, state)
         assertEquals("reopening opens nothing", listOf(docs, docs, bare), handler.opened)
         assertEquals("reopened", done, textRows(ChatRows(ZoneOffset.UTC), again.items))
-        tapBoth("reply:r1/b3/c0")
-        assertEquals("reopened", listOf(docs, docs, bare, docs, bare), handler.opened)
+        tapBoth("reopened", "reply:r1/b3/c0", listOf(docs, docs, bare, docs), listOf(docs, docs, bare, docs, bare))
     }
 }
