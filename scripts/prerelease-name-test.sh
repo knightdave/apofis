@@ -12,8 +12,9 @@ mkdir "$tmp/tmp" "$tmp/stubs"
 # clean [name=value...] <command...>: runs it with an environment made here, nothing inherited but
 # PATH. Every Git call goes through it, also the first: an inherited GIT_TRACE*, GIT_DIR or
 # GIT_CONFIG* could write, read or connect outside this directory. Only file:// may be fetched.
+# No path is written into a script made here: it reads HOME, or TOOL_PATH, when it runs.
 clean() {
-    env -i PATH="$PATH" HOME="$tmp" TMPDIR="$tmp/tmp" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    env -i PATH="$PATH" TOOL_PATH="$PATH" HOME="$tmp" TMPDIR="$tmp/tmp" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
         GIT_CEILING_DIRECTORIES="$tmp" GIT_ALLOW_PROTOCOL=file \
         GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.org GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.org "$@"
 }
@@ -53,7 +54,7 @@ stub() {
     cat > "$tmp/stubs/$1" <<END
 #!/bin/sh
 case "\$*" in $2) printf '%s' '${3-}'; echo 'stand-in $1 failed' >&2; exit 2 ;; esac
-exec '$(unset -f git; command -v "$1")' "\$@"
+PATH=\$TOOL_PATH; exec $1 "\$@"
 END
     chmod +x "$tmp/stubs/$1"
     path="$tmp/stubs:$PATH"
@@ -209,13 +210,18 @@ repo source
 tag -a -m release v0.1.0; commit; commit
 git -C "$r" checkout -q -b side; commit; side=$(git -C "$r" rev-parse HEAD); git -C "$r" checkout -q main
 git -C "$r" config uploadpack.allowFilter true
-printf '#!/bin/sh\n: > "%s"\nexec git upload-pack "$@"\n' "$tmp/fetched" > "$tmp/upload-pack"
+cat > "$tmp/upload-pack" <<'END'
+#!/bin/sh
+: > "$HOME/fetched"
+exec git upload-pack "$@"
+END
 chmod +x "$tmp/upload-pack"
 # partial <name> <clone option...>: makes $r a partial clone of source.
 partial() {
     r="$tmp/$1"; shift
     git clone -q --no-checkout "$@" "file://$tmp/source" "$r"
-    git -C "$r" config remote.origin.uploadpack "'$tmp/upload-pack'"
+    # shellcheck disable=SC2016 # the shell Git starts the command with expands it
+    git -C "$r" config remote.origin.uploadpack '"$HOME/upload-pack"'
 }
 # unfetched <check>: the remote's side has not been started.
 unfetched() {
@@ -242,10 +248,10 @@ if [ -e "$tmp/fetched" ]; then ok "control: Git alone fetches such a commit"; el
 # What the script hands to each of its Git calls, when its caller allows fetching and sets the
 # replacement setting to 0.
 r="$tmp/release"
-cat > "$tmp/stubs/git" <<END
+cat > "$tmp/stubs/git" <<'END'
 #!/bin/sh
-echo "lazy=\${GIT_NO_LAZY_FETCH-unset} protocols=\${GIT_ALLOW_PROTOCOL-unset} no_replace=\${GIT_NO_REPLACE_OBJECTS-unset}" >> '$tmp/calls'
-exec '$(unset -f git; command -v git)' "\$@"
+echo "lazy=${GIT_NO_LAZY_FETCH-unset} protocols=${GIT_ALLOW_PROTOCOL-unset} no_replace=${GIT_NO_REPLACE_OBJECTS-unset}" >> "$HOME/calls"
+PATH=$TOOL_PATH; exec git "$@"
 END
 chmod +x "$tmp/stubs/git"
 path="$tmp/stubs:$PATH" with="GIT_NO_LAZY_FETCH=0 GIT_NO_REPLACE_OBJECTS=0"
@@ -260,7 +266,7 @@ unstub; with=
 # the directory it makes for itself: it passes and writes nothing there.
 if [ "${1-}" != nested ]; then
     mkdir "$tmp/outside" "$tmp/hostile"
-    printf '[trace2]\n\tnormalTarget = %s\n' "$tmp/outside/from-config" > "$tmp/hostile/.gitconfig"
+    git config --file "$tmp/hostile/.gitconfig" trace2.normalTarget "$tmp/outside/from-config"
     st=0
     env HOME="$tmp/hostile" TMPDIR="$tmp/tmp" GIT_CONFIG_GLOBAL="$tmp/hostile/.gitconfig" GIT_DIR="$tmp/outside/repository" \
         GIT_TRACE="$tmp/outside/trace" GIT_TRACE_SETUP="$tmp/outside/setup" GIT_TRACE2="$tmp/outside/trace2" \
@@ -271,6 +277,16 @@ if [ "${1-}" != nested ]; then
     if [ "$st" -eq 0 ] && [ -z "$written" ]; then ok "$c"; else
         bad "$c" "status 0 and nothing written"; printf '%s\n' "$written" | sed 's/^/     written: /'
     fi
+
+    # Again with its directory, and the tools it stands in for, under a name that means something to
+    # a shell: every path is data.
+    odd="$tmp/a'b c\$d\`e\"f"
+    mkdir -p "$odd/bin"
+    for tool in git grep sed sort expr; do ln -s "$(unset -f git; command -v "$tool")" "$odd/bin/$tool"; done
+    st=0
+    env TMPDIR="$odd" PATH="$odd/bin:$PATH" "$here/$(basename "$0")" nested > "$tmp/out" 2> "$tmp/err" || st=$?
+    c="a run under a path with both quotes, a space, a dollar sign and a backquote passes"
+    if [ "$st" -eq 0 ]; then ok "$c"; else bad "$c" "status 0"; fi
 fi
 
 exit "$fail"
