@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.boundsInRoot
@@ -39,6 +40,7 @@ import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -88,17 +90,18 @@ class ChatBareLinkTest {
     private val handler = Recording()
     private val actions = object : ChatActions {} // stable, as the view model is in the app
     private val sent = UserMessage("u1", "go", steered = false, timestamp = FIXED_NOW)
-    private var state by mutableStateOf(idle(emptyList()))
+    // Referential: the default policy would drop a new state equal to the old one, and the screen would keep the old items.
+    private var state by mutableStateOf(idle(emptyList()), referentialEqualityPolicy())
     private var generation by mutableIntStateOf(0) // a new value remounts the screen, as reopening the chat does
 
     private fun reply(text: String) = AssistantReply("r1", emptyList(), text, FIXED_NOW)
 
     private fun idle(items: List<ChatItem>) = ChatUiState("k", "Chat", StatusLine.IDLE, items, ComposerMode.SEND_DISABLED, "")
 
-    /** A run that is streaming [text] after the send that started it. */
-    private fun streaming(text: String): ChatUiState {
+    /** A run that is streaming [text] over [transcript], by default only the send that started it. */
+    private fun streaming(text: String, transcript: List<ChatItem> = listOf(sent.copy(runId = "run"))): ChatUiState {
         val run = LiveReply("run", "running", text, emptyList(), null, Connection.LIVE)
-        val items = withLive(listOf(sent.copy(runId = "run")), run) { FIXED_NOW }
+        val items = withLive(transcript, run) { FIXED_NOW }
         return ChatUiState("k", "Chat", StatusLine.WORKING, items, ComposerMode.STOP, "", live = run)
     }
 
@@ -316,7 +319,7 @@ class ChatBareLinkTest {
         val explicitSpan = MdSpan(4, 8, SpanKind.LINK, docs)
         val bareSpan = MdSpan(12, 36, SpanKind.LINK, bare)
         fun textRows(builder: ChatRows, items: List<ChatItem>) = builder.rows(items).filterIsInstance<TextRow>()
-        fun finished() = idle(listOf(sent.copy(), reply(text))) // no live item, no unsettled send
+        fun settled() = listOf(sent.copy(), reply(text)) // new items on each call; the send carries no run id
         fun tapBoth(row: String) {
             tap(row, "docs")
             tap(row, bare)
@@ -330,23 +333,33 @@ class ChatBareLinkTest {
         tapBoth("reply:live/b3/c0")
         assertEquals("live", listOf(docs), handler.opened)
 
-        // Finished: the same, plus the bare link.
-        val first = finished()
+        // Settling, the app's run end: the settled transcript is shown while the live item is still up. The chat is still
+        // open, so the stored reply (the upper copy) has no bare link yet.
+        val transcript = settled() // one list instance, here and when the live item is cleared
+        state = streaming(text, transcript)
+        rule.waitForIdle()
+        tap("reply:r1/b3/c0", bare)
+        assertEquals("settling", listOf(docs), handler.opened)
+        assertEquals("settling", mixed(explicitSpan) + mixed(explicitSpan), textRows(kept, state.items).map { it.chunk })
+
+        // Finished: the live item is cleared from that same instance. The same, plus the bare link.
+        val first = idle(transcript)
         state = first
         rule.waitForIdle()
         assertEquals("the change to finished opens nothing", listOf(docs), handler.opened)
+        tapBoth("reply:r1/b3/c0") // the screen first, the rows after it
+        assertEquals("finished", listOf(docs, docs, bare), handler.opened)
         val done = textRows(kept, first.items)
         assertEquals("finished", mixed(explicitSpan, bareSpan), done.map { it.chunk })
-        tapBoth("reply:r1/b3/c0")
-        assertEquals("finished", listOf(docs, docs, bare), handler.opened)
 
         // Reopened: a new screen on new, equal items.
-        val again = finished()
+        val again = idle(settled())
         assertEquals(first.items, again.items)
         for (i in first.items.indices) assertNotSame(first.items[i], again.items[i])
         generation++
         state = again
         rule.waitForIdle()
+        assertSame("the holder took the new state, so the new screen got it", again, state)
         assertEquals("reopening opens nothing", listOf(docs, docs, bare), handler.opened)
         assertEquals("reopened", done, textRows(ChatRows(ZoneOffset.UTC), again.items))
         tapBoth("reply:r1/b3/c0")
