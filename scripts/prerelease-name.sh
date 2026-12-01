@@ -13,9 +13,11 @@ GIT_NO_LAZY_FETCH=1
 GIT_ALLOW_PROTOCOL=
 # History is read as the build commit records it, not through the checkout's replacement objects.
 GIT_NO_REPLACE_OBJECTS=1
+# Nor through its grafts file: no file can be below /dev/null, so Git reads none and says nothing.
+GIT_GRAFT_FILE=/dev/null/none
 # A broken ref is listed, and so refused below, whatever the caller has set.
 GIT_REF_PARANOIA=1
-export LC_ALL GIT_NO_LAZY_FETCH GIT_ALLOW_PROTOCOL GIT_NO_REPLACE_OBJECTS GIT_REF_PARANOIA
+export LC_ALL GIT_NO_LAZY_FETCH GIT_ALLOW_PROTOCOL GIT_NO_REPLACE_OBJECTS GIT_GRAFT_FILE GIT_REF_PARANOIA
 die() { echo "::error::No pre-release name: $*" >&2; exit 1; }
 # feed <text> <command...>: the text on the command's input, without a pipeline, which would
 # hide a failure.

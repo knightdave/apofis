@@ -63,6 +63,10 @@ END
 unstub() { find "$tmp/stubs" -type f -delete; path=$PATH; }
 
 repo none
+# clean fixes both formats: a Git with another default must not change what is tested.
+c="a repository made here has the object format sha1 and the ref format files"
+format=$(git -C "$r" rev-parse --show-object-format --show-ref-format | tr '\n' ' ')
+if [ "$format" = "sha1 files " ]; then ok "$c"; else echo "FAIL $c (got: $format)"; fail=1; fi
 gives "no tags: the bootstrap name" 0.1.0-pre.194 194
 tag pre-193
 gives "only pre-193: the bootstrap name" 0.1.0-pre.194 194
@@ -205,6 +209,12 @@ c="control: Git alone sees HEAD without its parent"
 if [ "$(git -C "$r" rev-list --count HEAD)" = 1 ]; then ok "$c"; else echo "FAIL $c"; fail=1; fi
 gives "a replacement that makes HEAD a root hides no release" 0.5.1-pre.194 194
 
+# Nor does a grafts file: a line with a commit alone gives it no parent.
+repo grafted
+tag v0.5.0; commit
+git -C "$r" rev-parse HEAD > "$r/.git/info/grafts"
+gives "a grafts file that makes HEAD a root hides no release" 0.5.1-pre.194 194
+
 # Partial clones (not shallow) of a repository made here. Their upload-pack leaves a mark, so every
 # fetch shows.
 repo source
@@ -246,20 +256,21 @@ partial control --filter=blob:none --single-branch
 git -C "$r" cat-file -e "$side" || :
 if [ -e "$tmp/fetched" ]; then ok "control: Git alone fetches such a commit"; else echo "FAIL control: Git alone fetches such a commit (no mark)"; fail=1; fi
 
-# What the script hands to each of its Git calls, when its caller allows fetching and sets the
-# replacement setting to 0.
+# What the script hands to each of its Git calls, when its caller allows fetching, sets the
+# replacement setting to 0 and names a grafts file.
 r="$tmp/release"
 cat > "$tmp/stubs/git" <<'END'
 #!/bin/sh
-echo "lazy=${GIT_NO_LAZY_FETCH-unset} protocols=${GIT_ALLOW_PROTOCOL-unset} no_replace=${GIT_NO_REPLACE_OBJECTS-unset}" >> "$HOME/calls"
+echo "lazy=${GIT_NO_LAZY_FETCH-unset} protocols=${GIT_ALLOW_PROTOCOL-unset} no_replace=${GIT_NO_REPLACE_OBJECTS-unset} grafts=${GIT_GRAFT_FILE-unset}" >> "$HOME/calls"
 PATH=$TOOL_PATH; exec git "$@"
 END
 chmod +x "$tmp/stubs/git"
-path="$tmp/stubs:$PATH" with="GIT_NO_LAZY_FETCH=0 GIT_NO_REPLACE_OBJECTS=0"
+path="$tmp/stubs:$PATH" with="GIT_NO_LAZY_FETCH=0 GIT_NO_REPLACE_OBJECTS=0 GIT_GRAFT_FILE=callers-grafts"
 run 194
-c="every Git call has lazy fetching off, no transport allowed and replacement objects off"
-if [ "$st" -eq 0 ] && [ -s "$tmp/calls" ] && ! grep -qvx 'lazy=1 protocols= no_replace=1' "$tmp/calls"; then ok "$c"; else
-    bad "$c" "status 0 and only 'lazy=1 protocols= no_replace=1'"; if [ -f "$tmp/calls" ]; then sort "$tmp/calls" | uniq -c; fi
+c="every Git call has lazy fetching off, no transport allowed, replacement objects off and no grafts file"
+want='lazy=1 protocols= no_replace=1 grafts=/dev/null/none'
+if [ "$st" -eq 0 ] && [ -s "$tmp/calls" ] && ! grep -qvx "$want" "$tmp/calls"; then ok "$c"; else
+    bad "$c" "status 0 and only '$want'"; if [ -f "$tmp/calls" ]; then sort "$tmp/calls" | uniq -c; fi
 fi
 unstub; with=
 
