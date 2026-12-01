@@ -63,13 +63,16 @@ class BareLinksTest {
             // The shown host also ends at a query or a fragment.
             Row("www.example.com?q=1", 0, 19, "https://www.example.com?q=1", label = "www.example.com?q=1"),
             Row("www.example.com#top", 0, 19, "https://www.example.com#top", label = "www.example.com#top"),
+            // A hyphen inside a label is part of the host.
+            Row("www.a-b.bc", 0, 10, "https://www.a-b.bc", label = "www.a-b.bc"),
         )
         // The four bad hosts of A9, then a last label of one letter, one with a digit and an empty one.
         none("www.", "www.example", "www.a..b", "www.a.b_c", "www.a.b", "www.example.co1", "www.example.com./x")
         // The label rule is a second guard: this JVM's URI gives these no host, so the host equality refuses them first.
-        // A9's labels allow the hyphen of `a-`, so for that one the URI is the only guard.
-        none("www.a_b.cd", "www.a-.bc")
-        for (host in listOf("www.a.b_c", "www.a..b", "www.a-.bc", "www.a_b.cd")) assertNull(host, URI("https://$host").host)
+        // That holds for a hyphen at either edge of a label too: these rows stay green without the rule's edge check.
+        none("www.a_b.cd", "www.a-.bc", "www.-a.bc")
+        val noHost = listOf("www.a.b_c", "www.a..b", "www.a-.bc", "www.-a.bc", "www.a_b.cd")
+        for (host in noHost) assertNull(host, URI("https://$host").host)
     }
 
     @Test

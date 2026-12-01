@@ -125,8 +125,8 @@ private fun trimmedEnd(text: CharSequence, s: Int, t: Int, runOf: Char, run: Int
 /**
  * What a tap opens for the [label] of an address (A9), or null when it is refused. A scheme address is what [safeUrl]
  * makes of its label. A `www.` address gets `https://`; its URI must have no user information, a port in range and the
- * host the label shows, and that host needs after `www.` at least two labels of ASCII letters, digits or hyphens, the
- * last one letters only and at least two long. Never throws.
+ * host the label shows, and that host needs after `www.` at least two labels of ASCII letters, digits or hyphens, each
+ * beginning and ending with a letter or digit, the last one letters only and at least two long. Never throws.
  */
 private fun target(label: String): String? {
     try {
@@ -143,7 +143,10 @@ private fun target(label: String): String? {
         val last = labels.last()
         if (labels.size < 2 || last.length < 2 || last.any { !(it in 'a'..'z' || it in 'A'..'Z') }) return null
         return url.takeIf {
-            labels.all { l -> l.isNotEmpty() && l.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' } }
+            labels.all { l ->
+                l.isNotEmpty() && !l.startsWith('-') && !l.endsWith('-') &&
+                    l.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' }
+            }
         }
     } catch (_: RuntimeException) {
         // An older java.net.URI throws NumberFormatException on some IPv6 literals: that one address stays plain.
