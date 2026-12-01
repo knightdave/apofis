@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
@@ -54,24 +55,26 @@ fun Modifier.claimSideways(owns: () -> Boolean = { true }): Modifier = pointerIn
 /**
  * A long press on this element, for [onLongPress] to take or refuse. One finger stays within the touch slop of its
  * down for the long-press timeout; until then nothing is called and nothing is consumed. The press is cancelled, and
- * the rest of that gesture never fires, when the finger lifts, moves past the slop, is cancelled, another finger is
- * down anywhere (also on another element: a gesture that starts with a second finger never starts), or another handler
- * consumes a change of it. At the timeout [onLongPress] says whether the screen took it. If not, nothing else happens
- * and nothing is consumed. If so, every further change of the gesture is consumed before any child sees it (the
- * Initial pass) until all fingers are up: a link under the finger does not open on that release and nothing scrolls.
- * The original down is neither consumed nor checked: a child (a link) may have taken it. No semantics.
+ * the rest of that gesture never fires, when the finger lifts, moves past the slop (any sample of a batched move
+ * counts, not only its last), is cancelled, another finger is down anywhere (also on another element: a gesture that
+ * starts with a second finger never starts), or another handler consumes a change of it. At the timeout [onLongPress]
+ * says whether the screen took it. If not, nothing else happens and nothing is consumed. If so, every further change
+ * of the gesture is consumed before any child sees it (the Initial pass) until all fingers are up: a link under the
+ * finger does not open on that release and nothing scrolls. The original down is neither consumed nor checked: a child
+ * (a link) may have taken it. No semantics.
  */
 internal fun Modifier.textLongPress(onLongPress: () -> Boolean): Modifier = pointerInput(onLongPress) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
         if (currentEvent.hasOtherFinger(down.id)) return@awaitEachGesture
         val slop = viewConfiguration.touchSlop
+        val away = { p: Offset -> (p - down.position).getDistance() > slop }
         val cancelled = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
             do {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
                 val change = event.changes.firstOrNull { it.id == down.id }
                 val over = change == null || !change.pressed || event.hasOtherFinger(down.id) ||
-                    (change.position - down.position).getDistance() > slop
+                    away(change.position) || change.historical.any { away(it.position) } // a batch may have left the slop and come back
                 val taken = !over && awaitPointerEvent(PointerEventPass.Final).changes.any { it.id == down.id && it.isConsumed }
             } while (!over && !taken)
             true

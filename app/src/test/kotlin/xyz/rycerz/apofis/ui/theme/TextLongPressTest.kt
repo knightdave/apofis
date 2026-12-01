@@ -15,6 +15,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.click
@@ -23,6 +24,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
+import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -169,6 +171,9 @@ class TextLongPressTest {
 
     private fun idsOf(changes: List<Change>) = changes.map { it.id }.toSet()
 
+    /** The same point in whole pixels, so that a move by a whole number of pixels is exactly that far. */
+    private fun whole(p: Offset) = Offset(p.x.roundToInt().toFloat(), p.y.roundToInt().toFloat())
+
     /** The control of every press that ends with nothing: the same glyph held long enough does press. */
     private fun controlHold(p: Offset) {
         hold(p)
@@ -225,7 +230,7 @@ class TextLongPressTest {
         answer = false
         pointerDown(glyph("now", 1))
         advance(100)
-        touch { moveBy(Offset(1f, 0f)) } // jitter inside the slop, before the timeout
+        touch { moveBy(Offset(slop - 1f, 0f)) } // jitter just inside the slop, before the timeout
         assertTrue("the jitter before the timeout is not consumed", changes.none { it.consumed })
         advance(timeout)
         assertEquals("the press is called once and refused", 1, calls)
@@ -264,6 +269,59 @@ class TextLongPressTest {
         assertEquals("a drag past the slop, then a long hold, presses nothing", 0, calls)
         assertEquals("the press arrived: down, drag, up", 3, changes.size)
         assertTrue(changes.none { it.consumed })
+    }
+
+    @Test
+    fun theSlopBoundaryIsExact() {
+        show()
+        answer = true
+        val p = whole(glyph("now", 1)) // whole pixels: a move by the slop is exactly the slop
+        pointerDown(p)
+        advance(100)
+        touch { moveBy(Offset(slop, 0f)) }
+        advance(timeout)
+        assertEquals("a move of exactly the slop is allowed: the hold presses once", 1, calls)
+        pointerUp()
+        clear()
+        pointerDown(p)
+        advance(100)
+        touch { moveBy(Offset(slop + 1f, 0f)) }
+        advance(2 * timeout)
+        pointerUp()
+        assertEquals("a move of the slop plus one pixel cancels the hold", 0, calls)
+        assertEquals("the press arrived: down, move, up", 3, changes.size)
+    }
+
+    @OptIn(ExperimentalTestApi::class) // moveWithHistory
+    @Test
+    fun aBatchedMoveThatLeftTheSlopAndCameBackCancelsTheHold() {
+        show()
+        answer = true
+        val p = whole(glyph("now", 1))
+        // One move event that ends at [end] and carries one earlier sample at [via] (moveWithHistory of the pinned test API).
+        fun batch(via: Offset, end: Offset) = touch {
+            updatePointerTo(0, end)
+            moveWithHistory(listOf(-5L), listOf(via))
+        }
+        // The control: every sample of the batch within the slop (one exactly at it) still presses.
+        pointerDown(p)
+        advance(100)
+        batch(via = p + Offset(slop, 0f), end = p + Offset(1f, 0f))
+        assertEquals("the control's batch carried its sample to the receiver", 1, changes[1].history.size)
+        advance(timeout)
+        assertEquals("a batch whose samples all stay within the slop presses once", 1, calls)
+        pointerUp()
+        clear()
+        // A sample past the slop, and the last position back inside it.
+        pointerDown(p)
+        advance(100)
+        batch(via = p + Offset(2 * slop, 0f), end = p + Offset(1f, 0f))
+        val origin = changes.first().position
+        assertTrue("the outlying sample reached the receiver: ${changes[1].history}", changes[1].history.any { (it - origin).getDistance() > slop })
+        assertTrue("and the batch ended inside the slop", (changes[1].position - origin).getDistance() <= slop)
+        advance(2 * timeout)
+        pointerUp()
+        assertEquals("a finger that left the slop within one batch presses nothing", 0, calls)
     }
 
     @Test
