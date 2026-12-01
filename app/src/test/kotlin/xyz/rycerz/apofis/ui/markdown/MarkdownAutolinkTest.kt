@@ -282,6 +282,45 @@ class MarkdownAutolinkTest {
         )
     }
 
+    /** A self-closing tag opens nothing whatever its name, and tag names match in any case. */
+    @Test
+    fun tagNamesMatchInAnyCaseAndASelfClosingTagOpensNothing() {
+        val a = "https://a.example"
+        check(
+            literal("x <span/> $a", link(10, 27, a)),
+            literal("<B>x</b> $a", link(9, 26, a)),
+            literal("<BR> $a", link(5, 22, a)),
+        )
+    }
+
+    /** What may follow an address inside the closing style: every closer and delimiter, not only punctuation (A13). */
+    @Test
+    fun aStyledAddressMayBeFollowedByAnyCloserOrDelimiter() {
+        val a = "https://a.b"
+        check(
+            row("[**$a**]", para("[$a]", strong(1, 12), link(1, 12, a))),
+            row("{**$a**}", para("{$a}", strong(1, 12), link(1, 12, a))),
+            // The tilde in the shown text closes the one before the address.
+            row("*~$a*~", para("~$a~", emphasis(0, 12), link(1, 12, a))),
+        )
+    }
+
+    /** Past the nesting cap blocks are flattened into the deepest container, their links with them. */
+    @Test
+    fun linksSurviveTheFlatteningAtTheNestingCap() {
+        val a = "https://a.example"
+        var quoted: MdBlock = para(a, link(0, 17, a))
+        var listed: MdBlock = quoted
+        repeat(MAX_NESTING) {
+            quoted = MdBlock.Quote(listOf(quoted))
+            listed = MdBlock.ListBlock(true, 1, listOf(MdListItem(false, false, listOf(listed))))
+        }
+        check(
+            row("> ".repeat(MAX_NESTING + 1) + a, quoted),
+            row("1. ".repeat(MAX_NESTING + 1) + a, listed),
+        )
+    }
+
     /** The row builder parses a text block without tables: links are found there too, by their own parser. */
     @Test
     fun linksWorkWithTablesOff() {
