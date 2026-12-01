@@ -533,33 +533,42 @@ private fun blockRows(key: String, b: LogicalBlock, text: CharSequence, chunks: 
     chunks.mapIndexed { c, chunk -> textRow(key, b, c, chunk, c == chunks.size - 1) }
 
 /**
- * The chunks of [b], a finished reply's last TEXT block that the live rule left literal, when the parser makes it
- * exactly one `data:` image; else null (it stays literal). The parser's bounds are checked on the source range first,
- * so an oversized block is neither copied nor parsed.
+ * The chunks of [b], a stored reply's last TEXT block that only the live cutoff ([OPEN_PARSE_LIMIT]) kept literal,
+ * parsed within the parser's bounds; null when the block stays as the live rows show it: over [PARSE_MAX_CHARS]
+ * characters or [PARSE_MAX_BRACKETS] brackets, both checked on the source range before anything is copied. A parse
+ * that throws, or a chunk over the per-row guard, comes back from [displayChunks] as literal chunks.
  */
-internal fun finalImage(text: CharSequence, b: LogicalBlock): List<DisplayChunk>? {
+internal fun finalChunks(text: CharSequence, b: LogicalBlock): List<DisplayChunk>? {
     if (b.end - b.start > PARSE_MAX_CHARS) return null
     var brackets = 0
     for (k in b.start until b.end) if (text[k] == '[' && ++brackets > PARSE_MAX_BRACKETS) return null
-    val chunks = displayChunks(text, b.copy(mode = BlockMode.PARSED))
+    return displayChunks(text, b.copy(mode = BlockMode.PARSED))
+}
+
+/** [finalChunks] when the parser makes the block exactly one `data:` image; else null (it stays literal). */
+internal fun finalImage(text: CharSequence, b: LogicalBlock): List<DisplayChunk>? = finalChunks(text, b)?.takeIf { chunks ->
     val image = (chunks.singleOrNull() as? DisplayChunk.Blocks)?.blocks?.singleOrNull() as? MdBlock.Image
-    return chunks.takeIf { image != null && image.data.isNotEmpty() }
+    image != null && image.data.isNotEmpty()
 }
 
 /** [text] with CRLF and bare CR as LF: done once where text comes in, so every later stage sees one line ending. */
 internal fun lf(text: String): String = if (text.indexOf('\r') < 0) text else text.replace("\r\n", "\n").replace('\r', '\n')
 
 /**
- * Every text row of a reply, parsed from scratch. [closeFences]: the reply is no longer live, so nothing can be appended:
- * an unclosed fence is shown closed (highlighted, with its bottom edge), and a last text block the live cutoff
- * ([OPEN_PARSE_LIMIT]) left literal shows as its image when the parser makes it exactly one `data:` image ([finalImage]).
- * Any other open text keeps the live rows. A live reply's open blocks stay as they are.
+ * Every text row of a stored reply, parsed from scratch. [closeFences]: the reply is no longer live, so nothing can be
+ * appended: an unclosed fence is shown closed (highlighted, with its bottom edge), and a last text block the live
+ * cutoff ([OPEN_PARSE_LIMIT]) left literal shows as its image when the parser makes it exactly one `data:` image
+ * ([finalImage]); any other such block keeps the live rows. [finish] (passed only with [closeFences], by [ChatRows]
+ * once the chat is idle): such a block is parsed within the parser's bounds ([finalChunks]), so the reply ends with
+ * its formatting. A live reply's open blocks stay as they are.
  */
-internal fun replyRows(key: String, text: String, closeFences: Boolean = false): List<TextRow> = lf(text).let { t ->
+internal fun replyRows(key: String, text: String, closeFences: Boolean = false, finish: Boolean = false): List<TextRow> = lf(text).let { t ->
     parseBlocks(t).flatMap { b ->
+        val open = b.kind == BlockKind.TEXT && !b.stable && b.mode == BlockMode.LITERAL // literal only by the live cutoff
         when {
             closeFences && b.kind == BlockKind.CODE -> blockRows(key, b.copy(fenceClosed = true), t)
-            closeFences && b.kind == BlockKind.TEXT && !b.stable && b.mode == BlockMode.LITERAL -> blockRows(key, b, t, finalImage(t, b) ?: displayChunks(t, b))
+            finish && open -> blockRows(key, b, t, chunks = finalChunks(t, b) ?: displayChunks(t, b))
+            closeFences && open -> blockRows(key, b, t, chunks = finalImage(t, b) ?: displayChunks(t, b))
             else -> blockRows(key, b, t)
         }
     }
@@ -874,48 +883,90 @@ internal data object GoneRow : Row {
 }
 
 /**
- * Turns chat items into rows. Stored items are mapped once and reused while the same instances come back; the live
- * reply (see [LiveMerger]) goes through [ReplyText]. Per streamed token the work is that reply's open tail and a copy
- * of the references to its rows, never the history.
+ * Turns chat items into rows. Stored items are mapped once and reused while the same instance comes back, or a new
+ * instance with the same key and equal content; the live reply (see [LiveMerger]) goes through [ReplyText]. Per
+ * streamed token the work is that reply's open tail and a copy of the references to its rows, never the history.
+ *
+ * The settlement seam. The chat is open while a stored send is unsettled or a live reply is shown, else idle. A stored
+ * reply mapped while open keeps the rows a live reply has at its end ([replyRows] without `finish`) and its entry is
+ * deferred; when the chat is next idle, the head is walked once more and each surviving deferred entry is mapped once
+ * more, gaining its final formatting. A reply mapped while idle keeps its rows through a later run. The head is walked
+ * only for a new list instance and for that one settlement walk: with an unchanged head a streamed token reads no
+ * stored item. Nothing is held besides the head's and the tail's entries.
  */
 internal class ChatRows(private val zone: ZoneId) {
+    /** The rows of one item; [deferred]: built while the chat was open, for a stored reply whose idle rows may differ. */
+    private class Entry(val rows: List<Row>, val deferred: Boolean)
+
     private var head: List<ChatItem>? = null
     private var headRows: List<Row> = emptyList()
     private var headDay: LocalDate? = null
-    private var cache = IdentityHashMap<ChatItem, List<Row>>()
-    private var tailCache = IdentityHashMap<ChatItem, List<Row>>()
+    private var headOpen = false // [unsettled] of the head, found once per head instance
+    private var headDeferred = false // some head entry is deferred
+    private var cache = IdentityHashMap<ChatItem, Entry>()
+    private var tailCache = IdentityHashMap<ChatItem, Entry>()
     private val live = ReplyText()
 
     /** Items mapped to rows so far; for tests. */
     var mapped = 0
         private set
 
+    /** Entries held, the head's and the tail's; for tests. */
+    val held: Int get() = cache.size + tailCache.size
+
+    /** Entries held that were built while the chat was open; for tests. */
+    val deferredHeld: Int get() = cache.values.count { it.deferred } + tailCache.values.count { it.deferred }
+
     /** [liveText]: the live reply's text as shown (see [rememberSmoothedText]), a prefix of its text; null: all of it. */
     fun rows(items: List<ChatItem>, liveText: String? = null): List<Row> {
         val joined = items as? Joined<*>
         @Suppress("UNCHECKED_CAST")
         val stored = joined?.head as List<ChatItem>? ?: items
-        if (stored !== head) {
-            head = stored
-            val next = IdentityHashMap<ChatItem, List<Row>>()
+        @Suppress("UNCHECKED_CAST")
+        val tail = joined?.tail as List<ChatItem>? ?: emptyList()
+        // The head's share is a fact of the list instance; the tail's is read per call (the live item only).
+        if (stored !== head) headOpen = unsettled(stored)
+        val open = headOpen || unsettled(tail)
+        // A new head instance is walked; the same instance once more when the chat is idle and an entry is deferred.
+        if (stored !== head || (!open && headDeferred)) {
+            val previous = cache
+            val previousTail = tailCache
+            // The previous entries by key, the head's and the tail's: built on the walk's first identity miss, dropped
+            // with the walk.
+            var byKey: Pair<Map<String, ChatItem>, Map<String, ChatItem>>? = null
+            fun found(item: ChatItem): Entry? {
+                previous[item]?.let { return it }
+                previousTail[item]?.let { return it }
+                val keys = byKey ?: (previous.keys.associateBy { it.key } to previousTail.keys.associateBy { it.key }).also { byKey = it }
+                // An unchanged item that came back as a new instance (a refold): the same key and equal content.
+                keys.first[item.key]?.let { if (it == item) return previous[it] }
+                keys.second[item.key]?.let { if (it == item) return previousTail[it] }
+                return null
+            }
+            val next = IdentityHashMap<ChatItem, Entry>()
             val out = ArrayList<Row>()
             var day: LocalDate? = null
+            var deferred = false
             for (item in stored) {
                 day = separate(item, day, out)
-                val rows = cache[item] ?: tailCache[item] ?: rowsOf(item)
-                next[item] = rows
-                out += rows
+                val entry = reused(found(item), item, open)
+                deferred = deferred || entry.deferred
+                next[item] = entry
+                out += entry.rows
             }
             cache = next
             headRows = out
             headDay = day
+            headDeferred = deferred
+            head = stored
         }
-        @Suppress("UNCHECKED_CAST")
-        val tail = joined?.tail as List<ChatItem>? ?: emptyList()
-        if (tail.isEmpty()) return headRows
+        if (tail.isEmpty()) {
+            if (tailCache.isNotEmpty()) tailCache = IdentityHashMap() // a non-live tail item is gone, and so is its entry
+            return headRows
+        }
         val parts = ArrayList<List<Row>>() // the live reply's rows are joined in as a view, never copied
         var out = ArrayList<Row>()
-        val nextTail = IdentityHashMap<ChatItem, List<Row>>()
+        val nextTail = IdentityHashMap<ChatItem, Entry>()
         var day = headDay
         for (item in tail) {
             day = separate(item, day, out)
@@ -925,15 +976,19 @@ internal class ChatRows(private val zone: ZoneId) {
                 parts += live.update(item.key, liveText ?: item.text)
                 out = arrayListOf<Row>(FooterRow(item))
             } else {
-                val rows = tailCache[item] ?: cache[item] ?: rowsOf(item)
-                nextTail[item] = rows
-                out += rows
+                val entry = reused(tailCache[item] ?: cache[item], item, open) // by identity only
+                nextTail[item] = entry
+                out += entry.rows
             }
         }
         parts += out
         tailCache = nextTail
         return Joined(headRows, parts.reduce { a, b -> Joined(a, b) })
     }
+
+    /** [found] unless it was built while the chat was open and the chat is now idle: then [item] is mapped again. */
+    private fun reused(found: Entry?, item: ChatItem, open: Boolean): Entry =
+        if (found != null && (open || !found.deferred)) found else entryOf(item, open)
 
     private fun separate(item: ChatItem, previous: LocalDate?, out: MutableList<Row>): LocalDate? {
         val ts = when (item) {
@@ -946,19 +1001,25 @@ internal class ChatRows(private val zone: ZoneId) {
         return day
     }
 
-    private fun rowsOf(item: ChatItem): List<Row> {
+    /**
+     * [item] mapped to its rows. A stored reply gets its final formatting ([replyRows] with `finish`) only while the
+     * chat is idle; mapped while it is open, its entry is deferred.
+     */
+    private fun entryOf(item: ChatItem, open: Boolean): Entry {
         mapped++
-        return when (item) {
+        val stored = (item as? AssistantReply)?.takeIf { !it.live }
+        val rows = when (item) {
             is UserMessage -> listOf(UserRow(item))
             is Notice -> listOf(NoticeRow(item))
             is AssistantReply -> buildList {
                 if (item.steps.isNotEmpty()) add(StepsRow(item))
                 val scan = if (item.live) null else scanAttachments(item.text) // `live` from the item: a live one can borrow a stored key
-                if (scan?.tagOnly != true) addAll(replyRows(item.key, item.text, closeFences = !item.live))
+                if (scan?.tagOnly != true) addAll(replyRows(item.key, item.text, closeFences = !item.live, finish = stored != null && !open))
                 scan?.attachments?.forEachIndexed { i, a -> add(AttachmentRow(item, i, a)) }
                 add(FooterRow(item)) // every reply: live indicators, notices, Copy and Select
             }
         }
+        return Entry(rows, deferred = stored != null && open)
     }
 }
 

@@ -71,6 +71,7 @@ import org.junit.Assert.assertNull
 import xyz.rycerz.apofis.run.Connection
 import xyz.rycerz.apofis.run.LiveReply
 import xyz.rycerz.apofis.ui.chat.Work
+import xyz.rycerz.apofis.ui.chat.finalChunks
 import xyz.rycerz.apofis.ui.chat.finalImage
 import xyz.rycerz.apofis.ui.chat.withLive
 import xyz.rycerz.apofis.ui.image.rememberDecoded
@@ -523,8 +524,20 @@ class MarkdownImageTest {
         assertEquals("one leading space", 1, finishedTiles(" ![late]($url)"))
         assertEquals("an escaped closing bracket in the alt", 1, finishedTiles("![a\\]b]($url)"))
         assertEquals("a title", 1, finishedTiles("![late]($url \"A title\")"))
-        // An image and more text in the block: the literal rows of today, not a parsed paragraph.
-        assertTrue(finished("![late]($url)\nand more text").any { (it.chunk as? DisplayChunk.Literal)?.text?.contains("and more text") == true })
+        // An image and more text in the block, over the live cutoff: parsed at finish (P05). The image is its alt text and
+        // the base64 is gone; the block before it is unchanged.
+        val mixed = finished("![late]($url)\nand more text")
+        assertEquals(listOf("r1/b0/c0", "r1/b1/c0"), mixed.map { it.key })
+        assertEquals(DisplayChunk.Blocks(listOf(MdBlock.Paragraph(MdText("Here:", emptyList())))), mixed[0].chunk)
+        assertEquals(DisplayChunk.Blocks(listOf(MdBlock.Paragraph(MdText("late\nand more text", emptyList())))), mixed[1].chunk)
+        assertTrue(mixed.none { row -> shownText(row.chunk).contains("data:image") })
+    }
+
+    /** What a chunk shows as words (literal text, or the paragraphs of its blocks). */
+    private fun shownText(chunk: DisplayChunk): String = when (chunk) {
+        is DisplayChunk.Literal -> chunk.text
+        is DisplayChunk.Blocks -> chunk.blocks.flatMap { (it as? MdBlock.Paragraph)?.let { p -> listOf(p.text.text) } ?: emptyList() }.joinToString("")
+        else -> ""
     }
 
     /** Over the parser's bounds a finished last block is judged on its range alone: nothing is copied or parsed. */
@@ -539,6 +552,32 @@ class MarkdownImageTest {
         for (text in listOf(source(25_000, 'x'), source(10_000, '['))) {
             val block = LogicalBlock(0, 0, text.length, BlockKind.TEXT, "", stable = false, fenceClosed = false, BlockMode.LITERAL, text.length)
             assertNull(finalImage(text, block))
+            assertNull(finalChunks(text, block))
         }
+    }
+
+    /**
+     * A finished reply's last block over the live cutoff is parsed (P05): an image the parser cannot show (here an SVG
+     * `data:` URL) is the placeholder of its alt text, with no link, no decode and no viewer. A data image draws only
+     * while its block is within 20,000 characters.
+     */
+    @Test
+    fun anUnsupportedFinalImageIsThePlaceholderAtFinish() {
+        val t = "![chart](data:image/svg+xml;base64," + "A".repeat(9_000) + ")"
+        assertEquals(9_036, t.length)
+        val placeholder = listOf(DisplayChunk.Blocks(listOf(MdBlock.Image("chart", "", ""))))
+        val finished = rows(t).map { it.chunk }
+        assertEquals(placeholder, finished)
+        assertEquals(finished, rows("$t\n\n").map { it.chunk })
+        val decodes = Work.imageDecodes
+        show(t)
+        rule.waitForIdle()
+        assertTrue(exists(hasText("chart")))
+        assertFalse("the placeholder is not clickable", exists(hasText("chart") and hasClickAction()))
+        rule.onNode(hasText("chart")).performClick()
+        rule.waitForIdle()
+        assertTrue("$links", links.isEmpty())
+        assertTrue("$opened", opened.isEmpty())
+        assertEquals(decodes, Work.imageDecodes)
     }
 }
