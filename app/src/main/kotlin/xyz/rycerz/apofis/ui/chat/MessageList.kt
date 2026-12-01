@@ -106,6 +106,11 @@ internal data class ScanState(
     var tableRows: Int = 0, // body rows
     var tableCols: Int = 0,
     var tableCells: Long = 0, // body cells, each row counted at least as wide as the header, as the parser splits it
+    // The same counts as the table parser splits a row: it skips only spaces and tabs before the first cell, while
+    // the counts above skip all whitespace (a no-break space too), so these are never smaller (see [endTable]).
+    var headLeadCells: Int = 0, // of the previous line, beside [headCells]
+    var leadCols: Int = 0,
+    var leadCells: Long = 0,
 )
 
 /**
@@ -165,7 +170,10 @@ internal fun scanLine(s: ScanState, text: CharSequence, out: MutableList<Logical
             fence -> endTable(s, out, true, i)
             hasPipe(text, i, end) && !onlyPipe(text, first, end) -> {
                 s.tableRows++
-                s.tableCells += maxOf(rowCells(text, first, end), s.tableCols)
+                val raw = rowCells(text, first, end)
+                s.tableCells += maxOf(raw, s.tableCols)
+                val lead = skipSpaceTab(text, i, end)
+                s.leadCells += maxOf(if (lead == first) raw else rowCells(text, lead, end), s.leadCols)
                 s.tableEnd = nl
                 return
             }
@@ -210,6 +218,10 @@ internal fun scanLine(s: ScanState, text: CharSequence, out: MutableList<Logical
     val cells = if (s.list || s.noTable || item || heading || html != null) 0 else rowCells(text, first, end)
     s.headStart = if (cells > 0) i else -1
     s.headCells = cells
+    if (cells > 0) {
+        val lead = skipSpaceTab(text, i, end)
+        s.headLeadCells = if (lead == first) cells else rowCells(text, lead, end)
+    }
 }
 
 /** `#` to `######` then a space, a tab or the line end. */
@@ -345,15 +357,23 @@ private fun startTable(s: ScanState, out: MutableList<LogicalBlock>, nl: Int) {
     s.tableRows = 0
     s.tableCols = cols
     s.tableCells = 0L
+    s.leadCols = s.headLeadCells
+    s.leadCells = 0L
 }
 
-/** Ends the open table; over any budget (rows and cells as the parser splits and pads them) it is LITERAL. */
+/**
+ * Ends the open table; over any budget (rows and cells as the parser splits and pads them) it is LITERAL.
+ * [LogicalBlock.refused] takes the same budgets but the live cutoff, on the counts as the parser splits a row; those are
+ * never smaller than the scanner's, so a table that one of these budgets makes LITERAL is always refused.
+ */
 private fun endTable(s: ScanState, out: MutableList<LogicalBlock>, stable: Boolean, next: Int) {
     val chars = s.tableEnd - s.tableStart
     val cells = s.tableCols + s.tableCells // Long: rows times a wide header can pass Int
     val literal = (!stable && chars > OPEN_PARSE_LIMIT) || chars > TABLE_MAX_CHARS || s.tableRows > TABLE_MAX_ROWS ||
         cells > TABLE_MAX_CELLS || s.tableCols > TABLE_MAX_COLUMNS
-    out += LogicalBlock(0, s.tableStart, s.tableEnd, BlockKind.TABLE, "", stable, false, if (literal) BlockMode.LITERAL else BlockMode.PARSED, next)
+    val refused = chars > TABLE_MAX_CHARS || s.tableRows > TABLE_MAX_ROWS || s.leadCols + s.leadCells > TABLE_MAX_CELLS ||
+        s.leadCols > TABLE_MAX_COLUMNS
+    out += LogicalBlock(0, s.tableStart, s.tableEnd, BlockKind.TABLE, "", stable, false, if (literal) BlockMode.LITERAL else BlockMode.PARSED, next, refused)
     s.tableStart = -1
 }
 
@@ -421,6 +441,13 @@ private fun rowCells(text: CharSequence, first: Int, end: Int): Int {
         k++
     }
     return if (content) cells + 1 else cells
+}
+
+/** The first index from [from] that is no space or tab: all the table parser skips before it splits a row. */
+private fun skipSpaceTab(text: CharSequence, from: Int, end: Int): Int {
+    var k = from
+    while (k < end && (text[k] == ' ' || text[k] == '\t')) k++
+    return k
 }
 
 /** A list item line (see [isListItem]) that may interrupt a paragraph: a bullet or `1.` with content after it. */
@@ -533,8 +560,8 @@ private fun blockRows(key: String, b: LogicalBlock, text: CharSequence, chunks: 
     chunks.mapIndexed { c, chunk -> textRow(key, b, c, chunk, c == chunks.size - 1) }
 
 /**
- * The chunks of [b], a stored reply's last TEXT block that only the live cutoff ([OPEN_PARSE_LIMIT]) kept literal,
- * parsed within the parser's bounds; null when the block stays as the live rows show it: over [PARSE_MAX_CHARS]
+ * Parses an unstable literal TEXT block or a non-refused unstable literal TABLE block within the parser bounds; the
+ * table need not be the last block. Null when the block stays as the live rows show it: over [PARSE_MAX_CHARS]
  * characters or [PARSE_MAX_BRACKETS] brackets, both checked on the source range before anything is copied. A parse
  * that throws, or a chunk over the per-row guard, comes back from [displayChunks] as literal chunks.
  */
@@ -559,16 +586,20 @@ internal fun lf(text: String): String = if (text.indexOf('\r') < 0) text else te
  * appended: an unclosed fence is shown closed (highlighted, with its bottom edge), and a last text block the live
  * cutoff ([OPEN_PARSE_LIMIT]) left literal shows as its image when the parser makes it exactly one `data:` image
  * ([finalImage]); any other such block keeps the live rows. [finish] (passed only with [closeFences], by [ChatRows]
- * once the chat is idle): such a block is parsed within the parser's bounds ([finalChunks]), so the reply ends with
- * its formatting. A live reply's open blocks stay as they are.
+ * once the chat is idle): such a text block is parsed within the parser's bounds ([finalChunks]), and so is a table
+ * the live cutoff left literal that no table budget refused ([LogicalBlock.refused]), so the reply ends with its
+ * formatting. Such a table is the last block, or one that an unfinished line without a pipe ended. A live reply's open
+ * blocks stay as they are.
  */
 internal fun replyRows(key: String, text: String, closeFences: Boolean = false, finish: Boolean = false): List<TextRow> = lf(text).let { t ->
     parseBlocks(t).flatMap { b ->
-        val liveCutoff = b.kind == BlockKind.TEXT && !b.stable && b.mode == BlockMode.LITERAL // literal only by the live cutoff
+        // Open and literal: a text block only by the live cutoff, a table by the cutoff or because a budget refused it.
+        val openLiteral = !b.stable && b.mode == BlockMode.LITERAL
         when {
             closeFences && b.kind == BlockKind.CODE -> blockRows(key, b.copy(fenceClosed = true), t)
-            finish && liveCutoff -> blockRows(key, b, t, chunks = finalChunks(t, b) ?: displayChunks(t, b))
-            closeFences && liveCutoff -> blockRows(key, b, t, chunks = finalImage(t, b) ?: displayChunks(t, b))
+            finish && openLiteral && (b.kind == BlockKind.TEXT || (b.kind == BlockKind.TABLE && !b.refused)) ->
+                blockRows(key, b, t, chunks = finalChunks(t, b) ?: displayChunks(t, b))
+            closeFences && openLiteral && b.kind == BlockKind.TEXT -> blockRows(key, b, t, chunks = finalImage(t, b) ?: displayChunks(t, b))
             else -> blockRows(key, b, t)
         }
     }

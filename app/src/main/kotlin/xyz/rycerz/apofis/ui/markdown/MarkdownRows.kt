@@ -14,7 +14,9 @@ enum class BlockMode { PARSED, LITERAL }
 /**
  * One logical block of a reply: a paragraph group, a table or a fenced code block. [start] and [end] bound its content
  * in the reply text; [stable]: nothing appended to the text can change it; [fenceClosed] (CODE only): a closing fence
- * line was seen, even if that line is not finished yet; [next]: where parsing resumes after a stable block.
+ * line was seen, even if that line is not finished yet; [next]: where parsing resumes after a stable block;
+ * [refused] (TABLE only): over a table budget (characters, rows, cells or columns, the cells and columns as the table
+ * parser splits a row; the live cutoff is not one), so finishing the reply leaves a literal table literal.
  */
 data class LogicalBlock(
     val index: Int,
@@ -26,6 +28,7 @@ data class LogicalBlock(
     val fenceClosed: Boolean,
     val mode: BlockMode,
     val next: Int,
+    val refused: Boolean = false,
 )
 
 /** An open TEXT or TABLE block longer than this is LITERAL until it is stable. */
