@@ -12,15 +12,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import java.io.ByteArrayOutputStream
@@ -118,6 +128,99 @@ internal fun onebitPng(w: Int, h: Int, filler: Int = 0, seed: Int = 0, white: Bo
 }
 
 internal fun dataUrl(bytes: ByteArray, mime: String = "image/png") = "data:$mime;base64," + Base64.getEncoder().encodeToString(bytes)
+
+/** A clipboard that only records what is written to it and counts the reads. */
+internal class RecordingClipboard : Clipboard {
+    val writes = ArrayList<String?>()
+    var reads = 0
+    override suspend fun getClipEntry(): ClipEntry? {
+        reads++
+        return null
+    }
+    override suspend fun setClipEntry(clipEntry: ClipEntry?) {
+        writes += clipEntry?.clipData?.getItemAt(0)?.text?.toString()
+    }
+    @Suppress("OVERRIDE_DEPRECATION")
+    override val nativeClipboard get() = throw UnsupportedOperationException()
+}
+
+/** Taps the first character of [glyphs] where the node's own text layout puts it: a tap on the row's centre may miss it. */
+internal fun SemanticsNodeInteraction.tapGlyph(glyphs: String) {
+    val layouts = ArrayList<TextLayoutResult>()
+    performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+    val layout = layouts.single()
+    val box = layout.getBoundingBox(layout.layoutInput.text.text.indexOf(glyphs))
+    performTouchInput { click(box.center) }
+}
+
+private const val SAFE_LINK = "https://example.org/a"
+private const val COPY_SOURCE = "synthetic source"
+
+/**
+ * One mount for taps on reply rows, where the link handler, the viewer and the clipboard only record. [calibrate] shows
+ * through this same mount that the link and clipboard recorders do record, so that their silence before it means something.
+ */
+internal class TapMount(private val rule: ComposeContentTestRule) {
+    private val links = ArrayList<String>()
+    private val opened = ArrayList<ViewerImage>()
+    private val clipboard = RecordingClipboard()
+    var shown by mutableStateOf(emptyList<TextRow>())
+
+    /** Mounts [rows] under [above]. Once per test; later rows go to [shown]. */
+    fun mount(rows: List<TextRow>, above: @Composable () -> Unit = {}) {
+        shown = rows
+        val cache = ThumbCache()
+        rule.setContent {
+            Themed {
+                CompositionLocalProvider(LocalThumbCache provides cache, LocalImageOpen provides { image -> opened += image }, LocalClipboard provides clipboard) {
+                    Column(Modifier.width(360.dp)) {
+                        above()
+                        for (row in shown) TextBlock(row, onLink = { links += it }, source = { COPY_SOURCE })
+                    }
+                }
+            }
+        }
+    }
+
+    private fun assertNoLinkOrClipboard(state: String) {
+        assertEquals("$state: links", emptyList<String>(), links)
+        assertEquals("$state: clipboard writes", emptyList<String?>(), clipboard.writes)
+        assertEquals("$state: clipboard reads", 0, clipboard.reads)
+    }
+
+    /** No link, viewer or clipboard call so far, read or write. */
+    fun assertNoCall(state: String) {
+        assertNoLinkOrClipboard(state)
+        assertEquals("$state: viewer calls", 0, opened.size)
+    }
+
+    /** Taps the decoded tile of [alt]: across the tap the viewer goes from no call to one `data:` image, and nothing else is called. */
+    fun tapTile(alt: String) {
+        val tile = hasContentDescription(alt) and hasClickAction()
+        rule.waitUntil(10_000) { rule.onAllNodes(tile).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitForIdle()
+        assertEquals("before the tap: viewer calls", 0, opened.size)
+        rule.onNode(tile).performClick()
+        rule.waitUntil(10_000) { opened.isNotEmpty() }
+        rule.waitForIdle()
+        assertEquals("after the tap: viewer calls", 1, opened.size)
+        assertTrue("$opened", opened.single() is ViewerImage.Data)
+        assertNoLinkOrClipboard("after the tap")
+    }
+
+    /** Replaces the rows by a Markdown link and a code block, and taps the link and the block's Copy. */
+    fun calibrate() {
+        shown = ChatRows(ZoneOffset.UTC)
+            .rows(listOf(AssistantReply("calibration", emptyList(), "[docs]($SAFE_LINK)\n\n```\nx\n```", FIXED_NOW)))
+            .filterIsInstance<TextRow>()
+        rule.waitForIdle()
+        rule.onNodeWithText("docs").tapGlyph("docs")
+        rule.onNodeWithContentDescription("Copy code").performClick()
+        rule.waitForIdle()
+        assertEquals("calibration: links", listOf(SAFE_LINK), links)
+        assertEquals("calibration: clipboard writes", listOf<String?>(COPY_SOURCE), clipboard.writes)
+    }
+}
 
 @Composable
 internal fun Themed(mode: ThemeMode = ThemeMode.LIGHT, content: @Composable () -> Unit) =
@@ -585,5 +688,47 @@ class MarkdownImageTest {
         assertTrue("$links", links.isEmpty())
         assertTrue("$opened", opened.isEmpty())
         assertEquals(decodes, Work.imageDecodes)
+    }
+
+    /**
+     * A short `data:` image whose address is still open (no `)`) is text, live and finished alike: no tile, no decode and
+     * nothing that a tap opens; closed, it is one tile. The limit: a data image draws only while its block is within the
+     * parser's 20,000 characters (about 15 KB of image). References only: upstream issues #143666, #140588, #73537.
+     */
+    @Test
+    fun aShortOpenDataUrlStaysText() {
+        val open = "Here:\n\n![dot](" + dot
+        val closed = "$open)"
+        fun live(text: String) = ChatRows(ZoneOffset.UTC)
+            .rows(withLive(emptyList(), LiveReply("run_1", "running", text, emptyList(), null, Connection.LIVE)) { FIXED_NOW })
+            .filterIsInstance<TextRow>()
+        fun blocksOf(rows: List<TextRow>) = rows.flatMap { (it.chunk as? DisplayChunk.Blocks)?.blocks.orEmpty() }
+        for ((state, shownRows) in listOf("live" to live(open), "finished" to rows(open))) {
+            assertEquals("$state open: tiles", 0, blocksOf(shownRows).sumOf(::dataTiles))
+            // The whole model, text and spans: no link anywhere in the open address.
+            assertEquals(
+                "$state open: the model",
+                listOf(MdBlock.Paragraph(MdText("Here:", emptyList())), MdBlock.Paragraph(MdText("![dot]($dot", emptyList()))),
+                blocksOf(shownRows),
+            )
+        }
+        assertEquals("live closed: tiles", 1, blocksOf(live(closed)).sumOf(::dataTiles))
+        assertEquals("finished closed: tiles", 1, blocksOf(rows(closed)).sumOf(::dataTiles))
+
+        val mount = TapMount(rule)
+        val decodes = Work.imageDecodes
+        mount.mount(emptyList())
+        for ((state, shownRows) in listOf("live" to live(open), "finished" to rows(open))) {
+            mount.shown = shownRows
+            rule.waitForIdle()
+            rule.onNode(hasText("data:image/png;base64,", substring = true)).tapGlyph("data:")
+            rule.waitForIdle()
+            mount.assertNoCall(state)
+            assertEquals("$state: decodes", decodes, Work.imageDecodes)
+        }
+        mount.shown = rows(closed)
+        mount.tapTile("dot")
+        assertTrue("the closed image was decoded", Work.imageDecodes > decodes)
+        mount.calibrate()
     }
 }
