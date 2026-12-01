@@ -21,6 +21,9 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import java.io.ByteArrayOutputStream
@@ -118,6 +121,17 @@ internal fun onebitPng(w: Int, h: Int, filler: Int = 0, seed: Int = 0, white: Bo
 }
 
 internal fun dataUrl(bytes: ByteArray, mime: String = "image/png") = "data:$mime;base64," + Base64.getEncoder().encodeToString(bytes)
+
+/** A clipboard that only records what is written to it. */
+internal class RecordingClipboard : Clipboard {
+    val writes = ArrayList<String?>()
+    override suspend fun getClipEntry(): ClipEntry? = null
+    override suspend fun setClipEntry(clipEntry: ClipEntry?) {
+        writes += clipEntry?.clipData?.getItemAt(0)?.text?.toString()
+    }
+    @Suppress("OVERRIDE_DEPRECATION")
+    override val nativeClipboard get() = throw UnsupportedOperationException()
+}
 
 @Composable
 internal fun Themed(mode: ThemeMode = ThemeMode.LIGHT, content: @Composable () -> Unit) =
@@ -585,5 +599,58 @@ class MarkdownImageTest {
         assertTrue("$links", links.isEmpty())
         assertTrue("$opened", opened.isEmpty())
         assertEquals(decodes, Work.imageDecodes)
+    }
+
+    /**
+     * A short `data:` image whose address is still open (no `)`) is text, live and finished alike: no tile, no decode and
+     * nothing that a tap opens; closed, it is one tile. The limit: a data image draws only while its block is within the
+     * parser's 20,000 characters (about 15 KB of image). References only: upstream issues #143666, #140588, #73537.
+     */
+    @Test
+    fun aShortOpenDataUrlStaysText() {
+        val open = "Here:\n\n![dot](" + dot
+        val closed = "$open)"
+        fun live(text: String) = ChatRows(ZoneOffset.UTC)
+            .rows(withLive(emptyList(), LiveReply("run_1", "running", text, emptyList(), null, Connection.LIVE)) { FIXED_NOW })
+            .filterIsInstance<TextRow>()
+        fun blocksOf(rows: List<TextRow>) = rows.flatMap { (it.chunk as? DisplayChunk.Blocks)?.blocks.orEmpty() }
+        for ((state, shownRows) in listOf("live" to live(open), "finished" to rows(open))) {
+            assertEquals("$state open: tiles", 0, blocksOf(shownRows).sumOf(::dataTiles))
+            val text = blocksOf(shownRows).filterIsInstance<MdBlock.Paragraph>().map { it.text.text }.filter { "data:image/png;base64," in it }
+            assertEquals("$state open: the paragraph", listOf("![dot]($dot"), text)
+        }
+        assertEquals("live closed: tiles", 1, blocksOf(live(closed)).sumOf(::dataTiles))
+        assertEquals("finished closed: tiles", 1, blocksOf(rows(closed)).sumOf(::dataTiles))
+
+        val cache = ThumbCache()
+        val clipboard = RecordingClipboard()
+        var shown by mutableStateOf(live(open))
+        val decodes = Work.imageDecodes
+        rule.setContent {
+            Themed {
+                CompositionLocalProvider(LocalThumbCache provides cache, LocalImageOpen provides { image -> opened += image }, LocalClipboard provides clipboard) {
+                    Column(Modifier.width(360.dp)) { for (row in shown) TextBlock(row, onLink = { links += it }) }
+                }
+            }
+        }
+        for ((state, shownRows) in listOf("live" to live(open), "finished" to rows(open))) {
+            shown = shownRows
+            rule.waitForIdle()
+            rule.onNode(hasText("data:image/png;base64,", substring = true)).performClick()
+            rule.waitForIdle()
+            assertTrue("$state: $links", links.isEmpty())
+            assertTrue("$state: $opened", opened.isEmpty())
+            assertTrue("$state: ${clipboard.writes}", clipboard.writes.isEmpty())
+            assertEquals("$state: decodes", decodes, Work.imageDecodes)
+        }
+        shown = rows(closed)
+        val tile = hasContentDescription("dot") and hasClickAction()
+        waitFor(tile)
+        rule.onNode(tile).performClick()
+        rule.waitUntil(10_000) { opened.isNotEmpty() }
+        rule.waitForIdle()
+        assertTrue("$opened", opened.single() is ViewerImage.Data)
+        assertTrue("the closed image was decoded", Work.imageDecodes > decodes)
+        assertTrue("$links", links.isEmpty())
     }
 }
