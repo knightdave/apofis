@@ -15,6 +15,7 @@ import xyz.rycerz.apofis.ui.chat.TextRow
 import xyz.rycerz.apofis.ui.chat.blockIndexOf
 import xyz.rycerz.apofis.ui.chat.blockSource
 import xyz.rycerz.apofis.ui.chat.copySource
+import xyz.rycerz.apofis.ui.chat.lf
 import xyz.rycerz.apofis.ui.chat.replyKeyOf
 import xyz.rycerz.apofis.ui.chat.Work
 import xyz.rycerz.apofis.ui.chat.parseBlocks
@@ -442,13 +443,17 @@ class MarkdownRowsTest {
         "<b>\n```\nnot\n```\n" + "y".repeat(25_000), "text\n" + "-".repeat(25_000) + "x\n3. a\n\n# after",
     )
 
+    /** The one input of [adversarial] whose stored rows differ from its live rows; see [adversarialInputsNeverThrow]. */
+    private val finishedLastBlock = 19
+
     @Test
     fun adversarialInputsNeverThrow() {
         val failures = Work.parseFailures
-        for (text in adversarial) {
+        for ((i, text) in adversarial.withIndex()) {
             val stored = allRows(text)
             val step = maxOf(1, text.length / 300)
-            assertEquals(text.take(40), stored, streamed(text, step))
+            val live = streamed(text, step)
+            if (i != finishedLastBlock) assertEquals(text.take(40), stored, live)
         }
         assertEquals("the literal fallback for a throwing parse was never needed", failures, Work.parseFailures)
         // The mixed line endings case: a table, then a quote whose table is plain text (tables in quotes are text).
@@ -456,6 +461,17 @@ class MarkdownRowsTest {
         assertEquals(BlockKind.TABLE, mixed[0].kind)
         val quotes = mixed.drop(1).flatMap { (it.chunk as DisplayChunk.Blocks).blocks }
         assertTrue(quotes.size > 1 && quotes.all { q -> q is MdBlock.Quote && q.blocks.all { it is MdBlock.Paragraph } })
+        // "![".repeat(500) + "x" + "](https://u.v)".repeat(500): its only block has no line break after it and is over the
+        // live cutoff, so it is literal while the reply streams and parsed once the reply is finished (Milestone 6, P05).
+        val text = adversarial[finishedLastBlock]
+        assertEquals(8_001, lf(text).length)
+        assertEquals(500, text.count { it == '[' })
+        assertEquals(allRows(text + "\n\n"), allRows(text))
+        val block = parseBlocks(text).single()
+        assertEquals(BlockMode.LITERAL, block.mode)
+        val liveChunks = streamed(text, maxOf(1, text.length / 300)).map { it.chunk }
+        assertTrue(liveChunks.isNotEmpty() && liveChunks.all { it is DisplayChunk.Literal })
+        assertEquals(displayChunks(text, block), liveChunks)
     }
 
     @Test
@@ -853,5 +869,144 @@ class MarkdownRowsTest {
         val large = transitionWork(500_000)
         assertEquals(small, large)
         assertTrue("$small", small.all { it.first <= 2 })
+    }
+
+    // ---- Milestone 6, P05: the final TEXT block at settlement ----
+
+    private val strong = listOf(MdSpan(0, 4, SpanKind.STRONG))
+
+    /** The spans of the first paragraph of [rows]' first row. */
+    private fun firstSpans(rows: List<TextRow>) = ((rows.first().chunk as DisplayChunk.Blocks).blocks.first() as MdBlock.Paragraph).text.spans
+
+    /** The spans of the first paragraph of the first item of [row]'s list. */
+    private fun firstItemSpans(row: TextRow) =
+        ((row.chunk as DisplayChunk.Blocks).blocks.single() as MdBlock.ListBlock).items.first().let { (it.blocks.single() as MdBlock.Paragraph).text.spans }
+
+    private fun allBlocks(rows: List<TextRow>) = rows.isNotEmpty() && rows.all { it.chunk is DisplayChunk.Blocks }
+
+    private fun allLiteral(rows: List<TextRow>) = rows.isNotEmpty() && rows.all { it.chunk is DisplayChunk.Literal }
+
+    /**
+     * A finished reply's last text block that only the live cutoff kept literal is parsed, within the parser's bounds:
+     * 8,000 characters are parsed live and finished; 8,001 and 20,000 are literal live and parsed finished; 20,001 is
+     * literal both ways. 1,000 `[` are parsed finished, 1,001 stay literal and are never parsed.
+     */
+    @Test
+    fun aFinishedReplysLastBlockIsParsedWithinTheParserBounds() {
+        val words = "**bold** " + "word ".repeat(4_000)
+        for (n in listOf(8_000, 8_001, 20_000, 20_001)) {
+            val text = words.take(n)
+            val block = parseBlocks(text).single()
+            assertEquals("n = $n", n, block.end - block.start)
+            assertEquals("n = $n", BlockKind.TEXT to false, block.kind to block.stable)
+            val parses = Work.markdownParses
+            val live = replyRows("r1", text)
+            val finished = allRows(text)
+            assertBounded(finished)
+            when {
+                n <= 8_000 -> {
+                    assertTrue(allBlocks(live))
+                    assertTrue(allBlocks(finished))
+                }
+                n <= 20_000 -> {
+                    assertTrue(allLiteral(live))
+                    assertTrue(allBlocks(finished))
+                    assertEquals("n = $n: one finish parse", 1, Work.markdownParses - parses)
+                }
+                else -> {
+                    assertTrue(allLiteral(live))
+                    assertTrue(allLiteral(finished))
+                    assertEquals("n = $n: nothing parsed", parses, Work.markdownParses)
+                }
+            }
+            assertTrue(Work.largestParse <= 20_000)
+            if (n == 8_001) assertEquals(strong, firstSpans(finished))
+        }
+        for (k in listOf(1_000, 1_001)) {
+            val text = ("**bold** " + "[ ".repeat(k) + "word ".repeat(2_000)).take(9_000)
+            val block = parseBlocks(text).single()
+            assertEquals(9_000, block.end - block.start)
+            assertEquals(BlockKind.TEXT to false, block.kind to block.stable)
+            assertEquals(k, text.count { it == '[' })
+            val parses = Work.markdownParses
+            assertTrue(allLiteral(replyRows("r1", text)))
+            val finished = allRows(text)
+            assertBounded(finished)
+            if (k == 1_000) {
+                assertTrue(allBlocks(finished))
+                assertEquals("k = $k: one finish parse", 1, Work.markdownParses - parses)
+            } else {
+                assertTrue(allLiteral(finished))
+                assertEquals("k = $k: nothing parsed", parses, Work.markdownParses)
+            }
+            assertTrue(Work.largestParse <= 20_000)
+        }
+        // A tight list of bounded items over the live cutoff: literal while it streams; once finished, one list per row.
+        val list = (1..300).joinToString("\n") { "- **item** " + "x".repeat(19) }
+        assertEquals(9_299, list.length)
+        val block = parseBlocks(list).single()
+        assertEquals(BlockKind.TEXT to false, block.kind to block.stable)
+        val parses = Work.markdownParses
+        assertTrue(allLiteral(replyRows("r1", list)))
+        val finished = allRows(list)
+        assertTrue("${finished.size} rows", finished.size >= 2 && allBlocks(finished))
+        assertEquals(1, Work.markdownParses - parses)
+        for (row in finished) assertEquals(row.key, strong, firstItemSpans(row))
+        assertBounded(finished)
+    }
+
+    /** A block whose parse cannot be cut into bounded rows stays literal at finish too: one parse, then the raw rows. */
+    @Test
+    fun anUncuttableFinalBlockStaysLiteralAtFinish() {
+        val text = "- ![" + "a".repeat(3_100) + "](https://x.y)\n\n  " + "word ".repeat(1_200)
+        assertEquals(9_122, text.length)
+        val failures = Work.parseFailures
+        val parses = Work.markdownParses
+        assertTrue(allLiteral(allRows(text)))
+        assertEquals(1, Work.markdownParses - parses)
+        assertEquals(failures, Work.parseFailures)
+    }
+
+    /**
+     * The 3,000 per-row guard at finish, on both sides: an image the parser cannot show costs 30 plus its alt text, so
+     * 2,970 characters of alt are formatted and 2,971 stay literal. Each is parsed once.
+     */
+    @Test
+    fun aFinishedBlockIsFormattedAtACostOf3000AndLiteralAt3001() {
+        for ((alt, cost) in listOf("a".repeat(2_970) to 3_000, "a".repeat(2_971) to 3_001)) {
+            val text = "![$alt](data:image/svg+xml;base64," + "A".repeat(9_000) + ")"
+            val block = parseBlocks(text).single()
+            assertEquals(alt.length + 9_031, block.end - block.start)
+            assertEquals(BlockKind.TEXT to false, block.kind to block.stable)
+            assertEquals(1, text.count { it == '[' })
+            assertEquals(cost, parseMarkdown(text, tables = false).sumOf(::cost))
+            val live = replyRows("r1", text).map { it.chunk }
+            val parses = Work.markdownParses
+            val finished = allRows(text)
+            assertEquals("cost $cost: one finish parse", 1, Work.markdownParses - parses)
+            if (cost == 3_000) {
+                assertEquals(listOf(DisplayChunk.Blocks(listOf(MdBlock.Image(alt, "", "")))), finished.map { it.chunk })
+            } else {
+                assertTrue("cost $cost", allLiteral(finished))
+                assertEquals(live, finished.map { it.chunk })
+            }
+        }
+    }
+
+    /** Live rows do not change, a stored reply is finished once, and reopening gives the same rows. */
+    @Test
+    fun liveFreshAndReopenedAgreeAtFinish() {
+        val p9 = "**bold** " + "word ".repeat(1_799)
+        val chat = ChatRows(ZoneId.of("UTC"))
+        val live = chat.rows(listOf(AssistantReply("r1", emptyList(), p9, 0.0, live = true))).filterIsInstance<TextRow>()
+        assertTrue(allLiteral(live))
+        val parses = Work.markdownParses
+        val stored = chat.rows(listOf(AssistantReply("r1", emptyList(), p9, 0.0))).filterIsInstance<TextRow>()
+        assertTrue(allBlocks(stored))
+        assertEquals(strong, firstSpans(stored))
+        assertEquals(1, Work.markdownParses - parses)
+        assertEquals(stored, chat.rows(listOf(AssistantReply("r1", emptyList(), p9, 0.0))).filterIsInstance<TextRow>())
+        assertEquals(1, Work.markdownParses - parses)
+        assertEquals(stored, ChatRows(ZoneId.of("UTC")).rows(listOf(AssistantReply("r1", emptyList(), p9, 0.0))).filterIsInstance<TextRow>())
     }
 }
