@@ -277,18 +277,19 @@ private fun ListView(list: MdBlock.ListBlock, body: TextStyle, color: Color, str
     val gap = if (list.tight) ItemGap else with(density) { (body.fontSize * 0.9f).toDp() }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
         list.items.forEachIndexed { i, item ->
-            // A task item reads as checked or not, but is not a control: no click action, no press state.
-            val task = if (item.task) {
+            // A task item reads as checked or not, but is not a control: no click action, no press state. A cut item
+            // says so once, on its first piece.
+            val task = if (item.task && !item.continued) {
                 Modifier.semantics(mergeDescendants = true) { toggleableState = if (item.checked) ToggleableState.On else ToggleableState.Off }
             } else {
                 Modifier
             }
             Row(Modifier.fillMaxWidth().then(task)) {
                 Box(Modifier.width(marker), contentAlignment = Alignment.TopEnd) {
-                    if (item.task) {
-                        TaskBox(item.checked, Modifier.padding(top = (line - 16.dp) / 2))
-                    } else {
-                        Text(if (list.ordered) "${list.start + i}." else "•", style = body, color = color)
+                    when {
+                        item.continued -> Unit // the empty box keeps this piece's text in line with the first piece's
+                        item.task -> TaskBox(item.checked, Modifier.padding(top = (line - 16.dp) / 2))
+                        else -> Text(if (list.ordered) "${list.start + i}." else "•", style = body, color = color)
                     }
                 }
                 Box(Modifier.width(6.dp))
