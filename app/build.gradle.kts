@@ -23,7 +23,7 @@ android {
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = System.getenv("APOFIS_VERSION_CODE")?.toInt() ?: 1
-        versionName = System.getenv("APOFIS_VERSION_NAME") ?: "0.1.0-dev"
+        versionName = System.getenv("APOFIS_VERSION_NAME") ?: "dev"
         buildConfigField("String", "SERVER_COMMIT", "\"\"")
     }
 
