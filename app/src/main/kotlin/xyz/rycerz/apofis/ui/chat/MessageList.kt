@@ -556,20 +556,21 @@ private fun textRow(key: String, b: LogicalBlock, c: Int, chunk: DisplayChunk, l
     return TextRow("$key/b${b.index}/c$c", chunk, b.kind, b.lang, first = c == 0, joinBelow = !last, fenceClosed = b.fenceClosed && last)
 }
 
-private fun blockRows(key: String, b: LogicalBlock, text: CharSequence, chunks: List<DisplayChunk> = displayChunks(text, b)): List<TextRow> =
+private fun blockRows(key: String, b: LogicalBlock, text: CharSequence, links: Boolean = false, chunks: List<DisplayChunk> = displayChunks(text, b, links)): List<TextRow> =
     chunks.mapIndexed { c, chunk -> textRow(key, b, c, chunk, c == chunks.size - 1) }
 
 /**
  * Parses an unstable literal TEXT block or a non-refused unstable literal TABLE block within the parser bounds; the
- * table need not be the last block. Null when the block stays as the live rows show it: over [PARSE_MAX_CHARS]
- * characters or [PARSE_MAX_BRACKETS] brackets, both checked on the source range before anything is copied. A parse
- * that throws, or a chunk over the per-row guard, comes back from [displayChunks] as literal chunks.
+ * table need not be the last block. With [links], that parse also makes the block's bare web addresses links. Null when
+ * the block stays as the live rows show it: over [PARSE_MAX_CHARS] characters or [PARSE_MAX_BRACKETS] brackets, both
+ * checked on the source range before anything is copied. A parse that throws, or a chunk over the per-row guard, comes
+ * back from [displayChunks] as literal chunks.
  */
-internal fun finalChunks(text: CharSequence, b: LogicalBlock): List<DisplayChunk>? {
+internal fun finalChunks(text: CharSequence, b: LogicalBlock, links: Boolean = false): List<DisplayChunk>? {
     if (b.end - b.start > PARSE_MAX_CHARS) return null
     var brackets = 0
     for (k in b.start until b.end) if (text[k] == '[' && ++brackets > PARSE_MAX_BRACKETS) return null
-    return displayChunks(text, b.copy(mode = BlockMode.PARSED))
+    return displayChunks(text, b.copy(mode = BlockMode.PARSED), links)
 }
 
 /** [finalChunks] when the parser makes the block exactly one `data:` image; else null (it stays literal). */
@@ -589,18 +590,19 @@ internal fun lf(text: String): String = if (text.indexOf('\r') < 0) text else te
  * once the chat is idle): such a text block is parsed within the parser's bounds ([finalChunks]), and so is a table
  * the live cutoff left literal that no table budget refused ([LogicalBlock.refused]), so the reply ends with its
  * formatting. Such a table is the last block, or one that an unfinished line without a pipe ended. A live reply's open
- * blocks stay as they are.
+ * blocks stay as they are. [links] (passed only with [finish], by [ChatRows] for a reply that is not shortened and has
+ * no outcome): bare web addresses in the blocks parsed here become links.
  */
-internal fun replyRows(key: String, text: String, closeFences: Boolean = false, finish: Boolean = false): List<TextRow> = lf(text).let { t ->
+internal fun replyRows(key: String, text: String, closeFences: Boolean = false, finish: Boolean = false, links: Boolean = false): List<TextRow> = lf(text).let { t ->
     parseBlocks(t).flatMap { b ->
         // Open and literal: a text block only by the live cutoff, a table by the cutoff or because a budget refused it.
         val openLiteral = !b.stable && b.mode == BlockMode.LITERAL
         when {
             closeFences && b.kind == BlockKind.CODE -> blockRows(key, b.copy(fenceClosed = true), t)
             finish && openLiteral && (b.kind == BlockKind.TEXT || (b.kind == BlockKind.TABLE && !b.refused)) ->
-                blockRows(key, b, t, chunks = finalChunks(t, b) ?: displayChunks(t, b))
+                blockRows(key, b, t, chunks = finalChunks(t, b, links) ?: displayChunks(t, b))
             closeFences && openLiteral && b.kind == BlockKind.TEXT -> blockRows(key, b, t, chunks = finalImage(t, b) ?: displayChunks(t, b))
-            else -> blockRows(key, b, t)
+            else -> blockRows(key, b, t, links)
         }
     }
 }
@@ -1036,7 +1038,8 @@ internal class ChatRows(private val zone: ZoneId) {
 
     /**
      * [item] mapped to its rows. A stored reply gets its final formatting ([replyRows] with `finish`) only while the
-     * chat is idle; mapped while it is open, its entry is deferred.
+     * chat is idle; mapped while it is open, its entry is deferred. With that formatting its bare web addresses become
+     * links, unless it is shortened or has an outcome.
      */
     private fun entryOf(item: ChatItem, open: Boolean): Entry {
         mapped++
@@ -1046,7 +1049,9 @@ internal class ChatRows(private val zone: ZoneId) {
             is AssistantReply -> buildList {
                 if (item.steps.isNotEmpty()) add(StepsRow(item))
                 val scan = if (item.live) null else scanAttachments(item.text) // `live` from the item: a live one can borrow a stored key
-                if (scan?.tagOnly != true) addAll(replyRows(item.key, item.text, closeFences = !item.live, finish = !item.live && !open))
+                val finish = !item.live && !open
+                val links = finish && !item.shortened && item.outcome == null // in a cut or unfinished text an address may be only part of the real one
+                if (scan?.tagOnly != true) addAll(replyRows(item.key, item.text, closeFences = !item.live, finish = finish, links = links))
                 scan?.attachments?.forEachIndexed { i, a -> add(AttachmentRow(item, i, a)) }
                 add(FooterRow(item)) // every reply: live indicators, notices, Copy and Select
             }
