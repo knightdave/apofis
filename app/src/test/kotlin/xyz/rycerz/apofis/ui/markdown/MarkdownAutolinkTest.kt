@@ -231,23 +231,25 @@ class MarkdownAutolinkTest {
     // ---- Added to the specification's tests ----
 
     /**
-     * In a table cell `\|` shows as `|`, and the source spans of the cell's text are one unit short for each. No address
-     * holding a `|` links (the target gate refuses it), so no label is ever short of a unit and the cap holds (A35).
+     * In a table cell `\|` shows as `|`, and the source spans of the cell's text are one unit short for each. A shortfall
+     * beside a label cancels out of its bound, and no address holding a `|` links (the target gate refuses it): the cap
+     * holds in a cell too (A35).
      */
     @Test
     fun anEscapedPipeInACellCannotPassTheCap() {
-        fun address(p: Int) = "https://a.example/" + "p".repeat(p)
+        fun address(p: Int) = "https://a.example/?x=1&amp;y=" + "p".repeat(p)
+        fun shown(source: String) = source.replace("&amp;", "&").replace("\\|", "|")
         fun cell(source: String) = "| h |\n|---|\n| $source |"
-        fun cellShows(value: String, vararg spans: MdSpan) = table(listOf(text("h")), listOf(text(value, *spans)))
-        val atCap = address(2_030)
-        val over = address(2_031)
-        // 2,049 source units in the label and 2,048 shown: a link here would be over the cap.
+        fun cellShows(source: String, vararg spans: MdSpan) = table(listOf(text("h")), listOf(text(shown(source), *spans)))
+        val atCap = address(2_019)
+        val over = address(2_020)
+        // 2,049 source units and 2,048 shown, the extra one a backslash: a link here would be over the cap.
         val piped = "https://a.example/a\\|" + "p".repeat(2_028)
         assertEquals(listOf(2_048, 2_049, 2_049), listOf(atCap.length, over.length, piped.length))
         check(
-            row(cell("a\\|b $atCap"), cellShows("a|b $atCap", link(4, 2_052, atCap))),
-            row(cell("a\\|b $over"), cellShows("a|b $over")),
-            row(cell("see $piped"), cellShows("see " + piped.replace("\\|", "|"))),
+            row(cell("a\\|b $atCap"), cellShows("a\\|b $atCap", link(4, 2_048, shown(atCap)))),
+            row(cell("a\\|b $over"), cellShows("a\\|b $over")),
+            row(cell("see $piped"), cellShows("see $piped")),
         )
     }
 
