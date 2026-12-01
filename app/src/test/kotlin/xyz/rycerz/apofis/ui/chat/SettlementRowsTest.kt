@@ -19,8 +19,8 @@ import xyz.rycerz.apofis.ui.markdown.SpanKind
 /**
  * The settlement seam of [ChatRows] (Milestone 6, P05). The chat is open while a send is unsettled or a live reply is
  * shown: a stored reply mapped then keeps the rows it has today and gains its final formatting once, when the chat is
- * idle. A reply mapped while idle keeps its rows through a later run. An unchanged head is not read again, and nothing
- * is held besides the head's and the tail's entries.
+ * idle. An unchanged reply mapped while idle keeps its rows through a later run. An unchanged head is not read again,
+ * and no entry is held besides the head's and the tail's.
  *
  * `p9` is one paragraph of 9,004 characters: over the live cutoff (8,000), so literal while the reply streams, and
  * within the parser's bounds, so parsed once the reply is finished.

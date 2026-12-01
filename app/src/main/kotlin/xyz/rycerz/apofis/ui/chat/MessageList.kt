@@ -555,7 +555,7 @@ internal fun finalImage(text: CharSequence, b: LogicalBlock): List<DisplayChunk>
 internal fun lf(text: String): String = if (text.indexOf('\r') < 0) text else text.replace("\r\n", "\n").replace('\r', '\n')
 
 /**
- * Every text row of a stored reply, parsed from scratch. [closeFences]: the reply is no longer live, so nothing can be
+ * Every text row of a reply, parsed from scratch. [closeFences]: the reply is no longer live, so nothing can be
  * appended: an unclosed fence is shown closed (highlighted, with its bottom edge), and a last text block the live
  * cutoff ([OPEN_PARSE_LIMIT]) left literal shows as its image when the parser makes it exactly one `data:` image
  * ([finalImage]); any other such block keeps the live rows. [finish] (passed only with [closeFences], by [ChatRows]
@@ -564,11 +564,11 @@ internal fun lf(text: String): String = if (text.indexOf('\r') < 0) text else te
  */
 internal fun replyRows(key: String, text: String, closeFences: Boolean = false, finish: Boolean = false): List<TextRow> = lf(text).let { t ->
     parseBlocks(t).flatMap { b ->
-        val open = b.kind == BlockKind.TEXT && !b.stable && b.mode == BlockMode.LITERAL // literal only by the live cutoff
+        val liveCutoff = b.kind == BlockKind.TEXT && !b.stable && b.mode == BlockMode.LITERAL // literal only by the live cutoff
         when {
             closeFences && b.kind == BlockKind.CODE -> blockRows(key, b.copy(fenceClosed = true), t)
-            finish && open -> blockRows(key, b, t, chunks = finalChunks(t, b) ?: displayChunks(t, b))
-            closeFences && open -> blockRows(key, b, t, chunks = finalImage(t, b) ?: displayChunks(t, b))
+            finish && liveCutoff -> blockRows(key, b, t, chunks = finalChunks(t, b) ?: displayChunks(t, b))
+            closeFences && liveCutoff -> blockRows(key, b, t, chunks = finalImage(t, b) ?: displayChunks(t, b))
             else -> blockRows(key, b, t)
         }
     }
@@ -883,16 +883,18 @@ internal data object GoneRow : Row {
 }
 
 /**
- * Turns chat items into rows. Stored items are mapped once and reused while the same instance comes back, or a new
- * instance with the same key and equal content; the live reply (see [LiveMerger]) goes through [ReplyText]. Per
- * streamed token the work is that reply's open tail and a copy of the references to its rows, never the history.
+ * Turns chat items into rows. A stored item is mapped once and its rows are reused while the same instance comes back
+ * or, on a walk of the stored head, a new instance with the same key and equal content (the tail matches by instance
+ * only); the live reply (see [LiveMerger]) goes through [ReplyText]. Per streamed token the work is that reply's open
+ * tail and a copy of the references to its rows, never the history.
  *
  * The settlement seam. The chat is open while a stored send is unsettled or a live reply is shown, else idle. A stored
- * reply mapped while open keeps the rows a live reply has at its end ([replyRows] without `finish`) and its entry is
- * deferred; when the chat is next idle, the head is walked once more and each surviving deferred entry is mapped once
- * more, gaining its final formatting. A reply mapped while idle keeps its rows through a later run. The head is walked
- * only for a new list instance and for that one settlement walk: with an unchanged head a streamed token reads no
- * stored item. Nothing is held besides the head's and the tail's entries.
+ * reply mapped while open gets today's rows ([replyRows] without `finish`: fences closed, and a last block that is
+ * only one `data:` image shown as that image) and its entry is deferred; when the chat is next idle it is mapped once
+ * more and gains its final formatting (the head is walked once more for that, even when it is the same instance). An
+ * unchanged reply mapped while idle keeps its rows through a later run. The head is walked only for a new list instance
+ * and for that settlement walk: with an unchanged head a streamed token reads no stored item. No item is held besides
+ * those of the head's and the tail's entries.
  */
 internal class ChatRows(private val zone: ZoneId) {
     /** The rows of one item; [deferred]: built while the chat was open, for a stored reply whose idle rows may differ. */
@@ -1007,19 +1009,18 @@ internal class ChatRows(private val zone: ZoneId) {
      */
     private fun entryOf(item: ChatItem, open: Boolean): Entry {
         mapped++
-        val stored = (item as? AssistantReply)?.takeIf { !it.live }
         val rows = when (item) {
             is UserMessage -> listOf(UserRow(item))
             is Notice -> listOf(NoticeRow(item))
             is AssistantReply -> buildList {
                 if (item.steps.isNotEmpty()) add(StepsRow(item))
                 val scan = if (item.live) null else scanAttachments(item.text) // `live` from the item: a live one can borrow a stored key
-                if (scan?.tagOnly != true) addAll(replyRows(item.key, item.text, closeFences = !item.live, finish = stored != null && !open))
+                if (scan?.tagOnly != true) addAll(replyRows(item.key, item.text, closeFences = !item.live, finish = !item.live && !open))
                 scan?.attachments?.forEachIndexed { i, a -> add(AttachmentRow(item, i, a)) }
                 add(FooterRow(item)) // every reply: live indicators, notices, Copy and Select
             }
         }
-        return Entry(rows, deferred = stored != null && open)
+        return Entry(rows, deferred = open && item is AssistantReply && !item.live)
     }
 }
 

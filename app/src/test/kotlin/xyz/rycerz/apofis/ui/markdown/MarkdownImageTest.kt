@@ -530,14 +530,7 @@ class MarkdownImageTest {
         assertEquals(listOf("r1/b0/c0", "r1/b1/c0"), mixed.map { it.key })
         assertEquals(DisplayChunk.Blocks(listOf(MdBlock.Paragraph(MdText("Here:", emptyList())))), mixed[0].chunk)
         assertEquals(DisplayChunk.Blocks(listOf(MdBlock.Paragraph(MdText("late\nand more text", emptyList())))), mixed[1].chunk)
-        assertTrue(mixed.none { row -> shownText(row.chunk).contains("data:image") })
-    }
-
-    /** What a chunk shows as words (literal text, or the paragraphs of its blocks). */
-    private fun shownText(chunk: DisplayChunk): String = when (chunk) {
-        is DisplayChunk.Literal -> chunk.text
-        is DisplayChunk.Blocks -> chunk.blocks.flatMap { (it as? MdBlock.Paragraph)?.let { p -> listOf(p.text.text) } ?: emptyList() }.joinToString("")
-        else -> ""
+        assertTrue(mixed.none { "data:image" in it.chunk.toString() })
     }
 
     /** Over the parser's bounds a finished last block is judged on its range alone: nothing is copied or parsed. */
