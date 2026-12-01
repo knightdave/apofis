@@ -39,7 +39,8 @@ enum class SpanKind { STRONG, EMPHASIS, STRIKE, CODE, LINK }
 data class MdSpan(val start: Int, val end: Int, val kind: SpanKind, val url: String? = null)
 data class MdText(val text: String, val spans: List<MdSpan>)
 enum class Align { START, CENTER, END }
-data class MdListItem(val task: Boolean, val checked: Boolean, val blocks: List<MdBlock>)
+/** [continued]: a later piece of a cut item, drawn with the item's indent and checked style but no marker or task state. */
+data class MdListItem(val task: Boolean, val checked: Boolean, val blocks: List<MdBlock>, val continued: Boolean = false)
 
 sealed interface MdBlock {
     data class Paragraph(val text: MdText) : MdBlock
