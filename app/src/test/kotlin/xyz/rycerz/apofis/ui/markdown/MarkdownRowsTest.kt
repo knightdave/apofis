@@ -1314,8 +1314,8 @@ class MarkdownRowsTest {
     private fun words(n: Int) = ("abcd ".repeat(n / 5 + 1).take(n - 1) + "z").also { assertEquals(n, it.length) }
 
     /** The rows of [text] as a finished chat shows them: none literal, each within a row's bounds. */
-    private fun cutRows(text: String) = allRows(text).also {
-        assertTrue("${it.size} rows, not all parsed", allBlocks(it))
+    private fun cutRows(text: String, name: String = "") = allRows(text).also {
+        assertTrue("$name ${it.size} rows, not all parsed", allBlocks(it))
         assertBounded(it)
     }
 
@@ -1387,30 +1387,32 @@ class MarkdownRowsTest {
     fun theTopLevelCutBoundaryIsExact() {
         for (n in listOf(2_910, 2_911)) {
             val text = "- " + words(n) + "\n\n"
-            assertEquals("n = $n", 90 + n, parseMarkdown(text).sumOf(::cost))
-            val rows = cutRows(text)
+            val name = "n = $n"
+            assertEquals(name, 90 + n, parseMarkdown(text).sumOf(::cost))
+            val rows = cutRows(text, name)
             if (n == 2_910) {
-                assertEquals(listOf(DisplayChunk.Blocks(parseMarkdown("- " + words(n)))), rows.map { it.chunk })
+                assertEquals(name, listOf(DisplayChunk.Blocks(parseMarkdown("- " + words(n)))), rows.map { it.chunk })
             } else {
-                assertEquals(listOf(false, true), rows.map { itemIn(it).continued })
-                assertEquals(words(n), textOf(rows.flatMap { itemIn(it).blocks }))
+                assertEquals(name, listOf(false, true), rows.map { itemIn(it).continued })
+                assertEquals(name, words(n), textOf(rows.flatMap { itemIn(it).blocks }))
             }
         }
         // the same boundary after an item that fits: that item's group closes first, and no empty group follows
         for (n in listOf(2_910, 2_911)) {
             val text = "1. a\n2. " + words(n) + "\n\n"
             val list = parseMarkdown(text).single() as MdBlock.ListBlock
-            assertEquals("n = $n", 90 + n, cost(list.copy(items = list.items.drop(1))))
-            val rows = cutRows(text)
+            val name = "after an item, n = $n"
+            assertEquals(name, 90 + n, cost(list.copy(items = list.items.drop(1))))
+            val rows = cutRows(text, name)
             val first = DisplayChunk.Blocks(listOf(list.copy(items = list.items.take(1))))
             if (n == 2_910) {
-                assertEquals(listOf(first, DisplayChunk.Blocks(listOf(list.copy(start = 2, items = list.items.drop(1))))), rows.map { it.chunk })
+                assertEquals(name, listOf(first, DisplayChunk.Blocks(listOf(list.copy(start = 2, items = list.items.drop(1))))), rows.map { it.chunk })
             } else {
-                assertEquals(3, rows.size)
-                assertEquals(first, rows[0].chunk)
-                assertEquals(listOf(2, 2), rows.drop(1).map { listIn(it).start })
-                assertEquals(listOf(false, true), rows.drop(1).map { itemIn(it).continued })
-                assertEquals(words(n), textOf(rows.drop(1).flatMap { itemIn(it).blocks }))
+                assertEquals(name, 3, rows.size)
+                assertEquals(name, first, rows[0].chunk)
+                assertEquals(name, listOf(2, 2), rows.drop(1).map { listIn(it).start })
+                assertEquals(name, listOf(false, true), rows.drop(1).map { itemIn(it).continued })
+                assertEquals(name, words(n), textOf(rows.drop(1).flatMap { itemIn(it).blocks }))
             }
         }
     }
@@ -1429,16 +1431,17 @@ class MarkdownRowsTest {
     fun theQuotedCutBoundaryIsExact() {
         for (n in listOf(2_880, 2_881)) {
             val text = "> - " + words(n) + "\n\n"
-            assertEquals("n = $n", 120 + n, parseMarkdown(text).sumOf(::cost))
-            val rows = cutRows(text)
+            val name = "n = $n"
+            assertEquals(name, 120 + n, parseMarkdown(text).sumOf(::cost))
+            val rows = cutRows(text, name)
             if (n == 2_880) {
-                assertEquals(listOf(DisplayChunk.Blocks(parseMarkdown("> - " + words(n)))), rows.map { it.chunk })
-                assertEquals(listOf(3_000), rows.map(::rowCost))
+                assertEquals(name, listOf(DisplayChunk.Blocks(parseMarkdown("> - " + words(n)))), rows.map { it.chunk })
+                assertEquals(name, listOf(3_000), rows.map(::rowCost))
             } else {
                 // two rows, each one quote around one one-item list
                 val lists = rows.map { ((it.chunk as DisplayChunk.Blocks).blocks.single() as MdBlock.Quote).blocks.single() as MdBlock.ListBlock }
-                assertEquals(listOf(false, true), lists.map { it.items.single().continued })
-                assertEquals(words(n), textOf(lists.flatMap { it.items.single().blocks }))
+                assertEquals(name, listOf(false, true), lists.map { it.items.single().continued })
+                assertEquals(name, words(n), textOf(lists.flatMap { it.items.single().blocks }))
             }
         }
     }
@@ -1457,7 +1460,7 @@ class MarkdownRowsTest {
             val nested = outer.items.single().blocks[1] as MdBlock.ListBlock
             assertEquals(name, 183 + n, cost(outer)) // the outer item alone in its list
             assertEquals(name, 90 + n, cost(nested)) // the nested item alone in its list; its room is 2,940
-            val rows = cutRows(text)
+            val rows = cutRows(text, name)
             assertEquals(name, costs, rows.map(::rowCost))
             if (n == 2_817) {
                 assertEquals(name, listOf(DisplayChunk.Blocks(parseMarkdown("- top\n  - " + words(n)))), rows.map { it.chunk })
@@ -1482,7 +1485,7 @@ class MarkdownRowsTest {
         for ((n, continued) in listOf(2_820 to listOf(false), 2_821 to listOf(false, true))) {
             val text = "- > - " + words(n) + "\n\n"
             assertEquals("n = $n", 180 + n, parseMarkdown(text).sumOf(::cost))
-            assertEquals("n = $n", continued, cutRows(text).map { itemIn(it).continued })
+            assertEquals("n = $n", continued, cutRows(text, "n = $n").map { itemIn(it).continued })
         }
     }
 
