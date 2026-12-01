@@ -2,6 +2,7 @@ package xyz.rycerz.apofis.ui.theme
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -9,10 +10,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -21,9 +24,11 @@ import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,7 +50,9 @@ import xyz.rycerz.apofis.ui.markdown.parseMarkdown
  * again between presses; a receiver above it records every change as the Main pass sees it, so what the detector
  * consumed shows. Every wait is a step of the test clock, never a wall-clock wait, and every press is a pointer
  * injected at the measured centre of a glyph (the text's own layout coordinates to the root that gets the gesture).
- * Where a press ends with nothing, the same press held long enough is run first, so a missed press cannot pass.
+ * Where a press ends with nothing, the same press held long enough is run first, so a missed press cannot pass. The
+ * one case a text cannot show, a handler below the detector consuming in its own Final pass, puts the same modifier on a
+ * box with a descendant box.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE) // the presses go to measured glyphs
@@ -106,6 +113,31 @@ class TextLongPressTest {
     private fun show(chunk: DisplayChunk = DisplayChunk.Blocks(parseMarkdown(source, links = true))) = mount {
         CompositionLocalProvider(LocalTextLongPress provides press.takeIf { provided }) {
             MarkdownChunk(chunk, onLink = { links += it })
+        }
+    }
+
+    // The detector on a box with a descendant under it: the descendant takes the next move in its own Final pass.
+    // Final runs from the ancestor to the descendant, so the detector has read that change before it is taken.
+    private var takeNextMove = false
+    private var takenByDescendant = 0
+
+    private fun showNested() = mount {
+        Box(Modifier.size(200.dp).textLongPress(press)) {
+            Box(
+                Modifier.size(100.dp).testTag("descendant").pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Final)
+                            val moved = event.changes.firstOrNull { it.pressed && it.previousPressed && it.position != it.previousPosition }
+                            if (moved != null && takeNextMove) {
+                                moved.consume()
+                                takeNextMove = false
+                                takenByDescendant++
+                            }
+                        }
+                    }
+                },
+            )
         }
     }
 
@@ -416,6 +448,44 @@ class TextLongPressTest {
         pointerUp()
         assertEquals("a change consumed by another handler cancels the press", 0, calls)
         assertEquals("the press arrived: down, move, up", 3, changes.size)
+    }
+
+    private fun descendantCentre() = rule.onNodeWithTag("descendant").fetchSemanticsNode().boundsInRoot.center
+
+    @Test
+    fun aMoveADescendantConsumedAfterTheTextReadItCancelsTheHoldWhileTheFingerStaysStill() {
+        showNested()
+        answer = true
+        val p = descendantCentre()
+        controlHold(p)
+        takeNextMove = true
+        pointerDown(p)
+        advance(100)
+        touch { moveBy(Offset(1f, 0f)) } // inside the slop: the descendant takes it after the detector has read it unconsumed
+        assertEquals("the descendant consumed the move in its own Final pass", 1, takenByDescendant)
+        advance(2 * timeout)
+        pointerUp()
+        assertEquals("a move a descendant consumed cancels the hold", 0, calls)
+        assertEquals("the press arrived: down, move, up", 3, changes.size)
+    }
+
+    @Test
+    fun aMoveADescendantConsumedCancelsTheHoldAlsoAfterALaterUnconsumedMove() {
+        showNested()
+        answer = true
+        val p = descendantCentre()
+        controlHold(p)
+        takeNextMove = true
+        pointerDown(p)
+        advance(100)
+        touch { moveBy(Offset(1f, 0f)) } // taken by the descendant, as above
+        advance(100)
+        touch { moveBy(Offset(1f, 0f)) } // a second small move that nobody takes
+        assertEquals("only the first move was consumed", 1, takenByDescendant)
+        advance(2 * timeout)
+        pointerUp()
+        assertEquals("the hold stays cancelled after a later move nobody consumed", 0, calls)
+        assertEquals("the press arrived: down, two moves, up", 4, changes.size)
     }
 
     @Test

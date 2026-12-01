@@ -9,6 +9,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -57,11 +58,12 @@ fun Modifier.claimSideways(owns: () -> Boolean = { true }): Modifier = pointerIn
  * down for the long-press timeout; until then nothing is called and nothing is consumed. The press is cancelled, and
  * the rest of that gesture never fires, when the finger lifts, moves past the slop (any sample of a batched move
  * counts, not only its last), is cancelled, another finger is down anywhere (also on another element: a gesture that
- * starts with a second finger never starts), or another handler consumes a change of it. At the timeout [onLongPress]
- * says whether the screen took it. If not, nothing else happens and nothing is consumed. If so, every further change
- * of the gesture is consumed before any child sees it (the Initial pass) until all fingers are up: a link under the
- * finger does not open on that release and nothing scrolls. The original down is neither consumed nor checked: a child
- * (a link) may have taken it. No semantics.
+ * starts with a second finger never starts), or another handler consumes a change of it (also later, as a handler
+ * below this element may in its own Final pass, after this element has read it). At the timeout [onLongPress] says
+ * whether the screen took it. If not, nothing else happens and nothing is consumed. If so, every further change of the
+ * gesture is consumed before any child sees it (the Initial pass) until all fingers are up: a link under the finger
+ * does not open on that release and nothing scrolls. The original down is neither consumed nor checked: a child (a
+ * link) may have taken it. No semantics.
  */
 internal fun Modifier.textLongPress(onLongPress: () -> Boolean): Modifier = pointerInput(onLongPress) {
     awaitEachGesture {
@@ -69,17 +71,19 @@ internal fun Modifier.textLongPress(onLongPress: () -> Boolean): Modifier = poin
         if (currentEvent.hasOtherFinger(down.id)) return@awaitEachGesture
         val slop = viewConfiguration.touchSlop
         val away = { p: Offset -> (p - down.position).getDistance() > slop }
+        var last: PointerInputChange? = null // the last change after the down: a handler below this one may still consume it
         val cancelled = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
             do {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
                 val change = event.changes.firstOrNull { it.id == down.id }
-                val over = change == null || !change.pressed || event.hasOtherFinger(down.id) ||
+                val over = last?.isConsumed == true || change == null || !change.pressed || event.hasOtherFinger(down.id) ||
                     away(change.position) || change.historical.any { away(it.position) } // a batch may have left the slop and come back
+                last = change
                 val taken = !over && awaitPointerEvent(PointerEventPass.Final).changes.any { it.id == down.id && it.isConsumed }
             } while (!over && !taken)
             true
         }
-        if (cancelled != null || !onLongPress()) return@awaitEachGesture
+        if (cancelled != null || last?.isConsumed == true || !onLongPress()) return@awaitEachGesture
         do {
             val event = awaitPointerEvent(PointerEventPass.Initial)
             event.changes.forEach { it.consume() }
