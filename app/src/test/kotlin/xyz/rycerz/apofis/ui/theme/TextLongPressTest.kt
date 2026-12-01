@@ -171,6 +171,7 @@ class TextLongPressTest {
         pointerDown(glyph("now", 1))
         advance(100)
         touch { moveBy(Offset(1f, 0f)) } // jitter inside the slop, before the timeout
+        assertTrue("the jitter before the timeout is not consumed", changes.none { it.consumed })
         advance(timeout)
         assertEquals("the press is called once and refused", 1, calls)
         touch { moveBy(Offset(50f, 0f)); up() }
@@ -329,6 +330,7 @@ class TextLongPressTest {
             val paragraph = textNode().config
             assertFalse("a click action with provider=$provider", SemanticsActions.OnClick in paragraph)
             assertFalse("a long click with provider=$provider", SemanticsActions.OnLongClick in paragraph)
+            assertFalse("custom actions with provider=$provider", SemanticsActions.CustomActions in paragraph)
             val anywhere = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick), useUnmergedTree = true)
             assertEquals("no node of the text has a long click, provider=$provider", 0, anywhere.fetchSemanticsNodes().size)
             val clicks = rule.onAllNodes(hasClickAction(), useUnmergedTree = true).fetchSemanticsNodes()
