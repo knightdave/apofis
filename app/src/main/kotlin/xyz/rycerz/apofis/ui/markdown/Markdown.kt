@@ -102,9 +102,6 @@ private object LinkSearch {
 
     /** The elements that have no closing tag. */
     val voidTags = setOf("area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr")
-
-    /** One of the three starts of an address ([bareLinks]), in any ASCII case. */
-    val addressStart = Regex("(?i)https?://|www\\.")
 }
 
 /**
@@ -367,38 +364,24 @@ private fun htmlExcluded(container: Node): Set<Text> {
     return excluded
 }
 
-/** What an address may be followed by and still end there: sentence punctuation, a closer or a delimiter. */
-private fun trails(c: Char): Boolean = isSentenceTrail(c) || c in ")]}*_~"
-
 /**
- * The LINK spans of the bare addresses in [runs] of the shown [text], in order. A start counts only behind a boundary of
- * the shown text, and the end is judged there too: from the run's end through whatever may trail an address, in any node,
- * to what really follows. An address must end inside its run, and its source must surely be within the cap.
+ * The LINK spans of the bare addresses in the shown [text] of one container, in order. The recognizer reads all of it,
+ * whatever nodes show it: the first start in a shown token claims the token up to its real end, and the delimiters before
+ * a start are counted from the start of the container. Of what it finds, an address links only if it starts and ends in
+ * one of [runs] and its source is surely within the cap.
  */
 private fun bareLinkSpans(text: CharSequence, runs: List<Run>): List<MdSpan> {
+    if (runs.isEmpty()) return emptyList()
     val out = ArrayList<MdSpan>()
-    for (r in runs) {
-        val a = r.start
-        val b = r.end
-        var y = b
-        if (b < text.length && !isBareLinkTerminator(text[b])) {
-            var last = b // where the run's last token begins
-            while (last > a && !isBareLinkTerminator(text[last - 1])) last--
-            // Only a start in that token can run on past the run. These look-aheads never overlap.
-            if (LinkSearch.addressStart.containsMatchIn(text.subSequence(last, b))) {
-                while (y < text.length && !isBareLinkTerminator(text[y]) && trails(text[y])) y++
-            }
-        }
-        // shortcut: a start in an earlier node does not keep the rest of its shown token plain, as one within the run
-        // does; judge that here if it is ruled that it must.
-        val openStart = a == 0 || isBareLinkBoundary(text[a - 1])
-        val openEnd = y == text.length || isBareLinkTerminator(text[y])
-        for (c in bareLinks(text.subSequence(a, y), openStart, openEnd)) {
-            // Each shown character of the run outside the label came from a source unit or more, so this bounds the
-            // label's source from above. A cell's spans miss the backslash of `\|`, but no address holds a `|`.
-            val source = r.source - ((b - a) - (c.end - c.start))
-            if (c.end <= b - a && r.certified && source <= BARE_LINK_MAX_CHARS) out += MdSpan(a + c.start, a + c.end, SpanKind.LINK, c.url)
-        }
+    var i = 0 // the first run that ends after the address starts; runs and addresses are both in order
+    for (c in bareLinks(text)) {
+        while (i < runs.size && runs[i].end <= c.start) i++
+        val r = runs.getOrNull(i) ?: break
+        if (c.start < r.start || c.end > r.end || !r.certified) continue
+        // Each shown character of the run outside the label came from a source unit or more, so this bounds the
+        // label's source from above. A cell's spans miss the backslash of `\|`, but no address holds a `|`.
+        val source = r.source - ((r.end - r.start) - (c.end - c.start))
+        if (source <= BARE_LINK_MAX_CHARS) out += MdSpan(c.start, c.end, SpanKind.LINK, c.url)
     }
     return out
 }

@@ -356,4 +356,116 @@ class MarkdownAutolinkTest {
         assertEquals(listOf(para(source, link(14, 31, "https://a.example"))), parseMarkdown(source, tables = false, links = true))
         assertEquals(listOf(para(source)), parseMarkdown(source, tables = false))
     }
+
+    // ---- One shown token and one delimiter count in a container, whatever nodes show the text ----
+
+    /**
+     * The first `http://`, `https://` or `www.` of a shown token claims it up to the next terminator: only an address that
+     * starts there may link, and nothing later in the token gets a second try.
+     */
+    @Test
+    fun theFirstStartInAShownTokenClaimsItAcrossNodes() {
+        val a = "https://a.example/"
+        val inner = "(www.b.example"
+        val www = "https://www.b.example"
+        check(
+            // Unstyled, the whole outer address, as in the recognizer alone.
+            literal("$a$inner", link(0, 32, "$a$inner")),
+            // The outer address reaches over two runs: it links nothing, and neither does the one inside it.
+            row("$a**$inner**", para("$a$inner", strong(18, 32))),
+            row("$a*(https://b.example*", para("$a(https://b.example", emphasis(18, 36))),
+            // The first start stands in text that is never searched: code, a link, a refused link, a picture.
+            row("`$a`$inner", para("$a$inner", code(0, 18))),
+            row("[$a](https://c.d)$inner", para("$a$inner", link(0, 18, "https://c.d"))),
+            row("[$a](relative)$inner", para("$a$inner")),
+            row("![$a](https://x.y/i.png)$inner", para("$a$inner", link(0, 18, "https://x.y/i.png"))),
+            // A refused start claims too.
+            literal("x$a$inner"),
+            row("x$a**$inner**", para("x$a$inner", strong(19, 33))),
+            // A start split over two nodes claims its token, from code or from a style.
+            row("`ht`tps://a.example/$inner", para("$a$inner", code(0, 2))),
+            row("**ht**tps://a.example/$inner", para("$a$inner", strong(0, 2))),
+            // Unsearched text in the middle of the token does not end the claim.
+            row("$a`x`$inner", para("${a}x$inner", code(18, 19))),
+            // A real terminator ends it, whatever node shows it, and the next token is judged afresh.
+            row("$a**x** www.b.example", para("${a}x www.b.example", strong(18, 19), link(20, 33, www))),
+            row("x$a**x** www.b.example", para("x${a}x www.b.example", strong(19, 20), link(21, 34, www))),
+            row("$a`x y`$inner", para("${a}x y$inner", code(18, 21), link(22, 35, www))),
+            row("`$a`\n$inner", para("$a\n$inner", code(0, 18), link(20, 33, www))),
+            row("$a**x**\"www.b.example", para("${a}x\"www.b.example", strong(18, 19), link(20, 33, www))),
+            // A terminator need not be a boundary: behind `>` nothing starts.
+            row("$a**x**>www.b.example", para("${a}x>www.b.example", strong(18, 19))),
+            // The next paragraph or table cell is free of the claim.
+            row("`$a`\n\n$inner", para(a, code(0, 18)), para(inner, link(1, 14, www))),
+            row("| `$a` | $inner |\n|---|---|", table(listOf(text(a, code(0, 18)), text(inner, link(1, 14, www))))),
+            // Only the three starts claim: another scheme, an unfinished start and an ordinary word do not.
+            row("ftp://a.example/**$inner**", para("ftp://a.example/$inner", strong(16, 30), link(17, 30, www))),
+            row("https:/**$inner**", para("https:/$inner", strong(7, 21), link(8, 21, www))),
+            literal("see(www.c.de)", link(4, 12, "https://www.c.de")),
+            row("**see**(www.c.de)", para("see(www.c.de)", strong(0, 3), link(4, 12, "https://www.c.de"))),
+        )
+    }
+
+    /**
+     * `*`, `_` and `~` are counted over the shown text of the container: after an odd number of one, an address ending in it
+     * stays plain (A30), and a run of it right before an address takes as many off its end (A5).
+     */
+    @Test
+    fun delimitersAreCountedOverTheShownTextOfTheContainer() {
+        val x = "https://a.example/x"
+        val tilde = "$x~"
+        check(
+            // One earlier tilde: plain, with styled words between as without.
+            literal("~approx b $tilde"),
+            row("~approx **b** $tilde", para("~approx b $tilde", strong(8, 9))),
+            // A line break ends a token, not the count.
+            literal("~approx\n$tilde"),
+            // Text that is never searched is counted: code, a link, raw HTML, a refused address.
+            row("`~` $tilde", para("~ $tilde", code(0, 1))),
+            row("[~](https://c.d) $tilde", para("~ $tilde", link(0, 1, "https://c.d"))),
+            literal("<i title=\"~\"></i> $tilde"),
+            row("xhttps://q.example/~ **b** $tilde", para("xhttps://q.example/~ b $tilde", strong(21, 22))),
+            // The star and the underscore alike, and the delimiter of an earlier address counts.
+            row("\\*approx **b** $x*", para("*approx b $x*", strong(8, 9))),
+            row("snake_case **b** ${x}_", para("snake_case b ${x}_", strong(11, 12))),
+            row("https://a.example/_ **b** ${x}_", para("https://a.example/_ b ${x}_", link(0, 19, "https://a.example/_"), strong(20, 21))),
+            // After an even number it is part of the path, wherever the two are shown.
+            row("~a **~b** $tilde", para("~a ~b $tilde", strong(3, 5), link(6, 26, tilde))),
+            row("~a **b** ~c $tilde", para("~a b ~c $tilde", strong(3, 4), link(8, 28, tilde))),
+            // The markers of a style are not shown, so they are not counted.
+            row("~~a~~ *b* __c__ $tilde", para("a b c $tilde", strike(0, 1), emphasis(2, 3), strong(4, 5), link(6, 26, tilde))),
+            row("_a_ ${x}_", para("a ${x}_", emphasis(0, 1), link(2, 22, "${x}_"))),
+            // A run right before the address, shown by other nodes: its copies leave the end of the address.
+            literal("~$tilde", link(1, 20, x)),
+            row("`~`**$tilde**", para("~$tilde", code(0, 1), strong(1, 21), link(1, 20, x))),
+            row("`~`**~$x~~**", para("~~$x~~", code(0, 1), strong(1, 23), link(2, 21, x))),
+            row("`**`$x**", para("**$x**", code(0, 2), link(2, 21, x))),
+            // The next paragraph or table cell counts from nothing.
+            row("~approx\n\n**b** $tilde", para("~approx"), para("b $tilde", strong(0, 1), link(2, 22, tilde))),
+            row("| ~ | **b** $tilde |\n|---|---|", table(listOf(text("~"), text("b $tilde", strong(0, 1), link(2, 22, tilde))))),
+        )
+    }
+
+    /** The same two rules over thousands of short runs in one container. */
+    @Test
+    fun thousandsOfShortStyledRunsShareOneTokenAndOneCount() {
+        fun shown(source: String) = (p(source).single() as MdBlock.Paragraph).text
+        fun links(of: MdText) = of.spans.filter { it.kind == SpanKind.LINK }
+
+        // 4,999 styled runs of one tilde and one of a letter: the number before the first address is odd, the number before
+        // the second, with the first one's own tilde, even.
+        val counted = shown("*~* ".repeat(4_999) + "*a* **https://a.example/x~** **https://a.example/y~**")
+        val second = link(10_021, 10_041, "https://a.example/y~")
+        assertEquals(listOf(second), links(counted))
+        val countedStyles = List(5_000) { emphasis(2 * it, 2 * it + 1) } + strong(10_000, 10_020) + strong(10_021, 10_041)
+        assertEquals(MdText("~ ".repeat(4_999) + "a https://a.example/x~ https://a.example/y~", countedStyles + second), counted)
+
+        // One shown token over 10,001 runs. Its first start claims it and links nothing, so the start deep inside is never
+        // tried; the token after the space links.
+        val claimed = shown("https://a.example/" + "*a*.".repeat(5_000) + "**(www.b.example** www.c.de")
+        val after = link(10_033, 10_041, "https://www.c.de")
+        assertEquals(listOf(after), links(claimed))
+        val claimedStyles = List(5_000) { emphasis(18 + 2 * it, 19 + 2 * it) } + strong(10_018, 10_032)
+        assertEquals(MdText("https://a.example/" + "a.".repeat(5_000) + "(www.b.example www.c.de", claimedStyles + after), claimed)
+    }
 }
