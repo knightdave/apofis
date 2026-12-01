@@ -231,6 +231,39 @@ class BareLinkRowsTest {
         assertEquals(listOf(link(0, 19, "https://a.example/x")), links(shown))
     }
 
+    /** Short parsed blocks of each kind: no finishing parse, they get their links where every other parsed block does. */
+    @Test
+    fun everyBlockKindLinksInAFinishedReply() {
+        val text = listOf(
+            "# see https://a.example/heading",
+            "see https://a.example/paragraph",
+            "- see https://a.example/item",
+            "> see https://a.example/quote",
+            "| a |\n|---|\n| https://a.example/cell |",
+        ).joinToString("\n\n", postfix = "\n\n") // the closing blank line makes the table stable
+        val table = parseBlocks(text).last()
+        assertEquals(Triple(BlockKind.TABLE, true, BlockMode.PARSED), Triple(table.kind, table.stable, table.mode))
+        // Per row: the one block a parsed row holds, or the chunk itself (a table slice; a literal row would show here).
+        fun kinds(rows: List<TextRow>) =
+            rows.map { ((it.chunk as? DisplayChunk.Blocks)?.blocks?.single() ?: it.chunk).javaClass.simpleName }
+        val parsed = listOf("Heading", "Paragraph", "ListBlock", "Quote", "TableSlice")
+        val finished = fresh(listOf(u0, reply("r1", text)))
+        assertEquals(parsed, kinds(finished))
+        assertEquals(
+            listOf(
+                link(4, 29, "https://a.example/heading"),
+                link(4, 31, "https://a.example/paragraph"),
+                link(4, 26, "https://a.example/item"),
+                link(4, 27, "https://a.example/quote"),
+                link(0, 22, "https://a.example/cell"),
+            ),
+            links(finished),
+        )
+        val stopped = fresh(listOf(u0, reply("r1", text).copy(outcome = ReplyOutcome.STOPPED)))
+        assertEquals(parsed, kinds(stopped))
+        assertEquals(emptyList<MdSpan>(), links(stopped))
+    }
+
     @Test
     fun fencedCodeNeverLinks() {
         val parses = Work.markdownParses
