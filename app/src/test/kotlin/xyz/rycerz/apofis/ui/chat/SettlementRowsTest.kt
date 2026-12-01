@@ -2,6 +2,7 @@ package xyz.rycerz.apofis.ui.chat
 
 import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -11,6 +12,8 @@ import xyz.rycerz.apofis.chat.SendState
 import xyz.rycerz.apofis.chat.UserMessage
 import xyz.rycerz.apofis.run.Connection
 import xyz.rycerz.apofis.run.LiveReply
+import xyz.rycerz.apofis.ui.markdown.BlockKind
+import xyz.rycerz.apofis.ui.markdown.BlockMode
 import xyz.rycerz.apofis.ui.markdown.DisplayChunk
 import xyz.rycerz.apofis.ui.markdown.MdBlock
 import xyz.rycerz.apofis.ui.markdown.MdSpan
@@ -325,5 +328,57 @@ class SettlementRowsTest {
         assertEquals(2, c.mappedSince()) // the settled bubble and the reply, nothing else
         assertEquals(1, c.parsesSince())
         assertEquals(0, rows.deferredHeld)
+    }
+
+    /**
+     * The same wait for a reply's last table over the live cutoff (Milestone 6, P06): the open chat's data-image probe
+     * is for text only, so nothing at all is parsed until the chat is idle.
+     */
+    @Test
+    fun aPolledFinalTableWaitsForSettlement() {
+        // 100 short rows and one long one under two columns: 1,028 characters besides the 7,500 of the long cell.
+        val t9 = (listOf("| a | b |", "|---|---|") + List(100) { "| 1 | 2 |" } + ("| " + "y".repeat(7_500) + " | z |")).joinToString("\n")
+        assertEquals(8_528, t9.length)
+        val growing = t9.take(8_300)
+        assertEquals(8_300, growing.length)
+        for (text in listOf(growing, t9)) {
+            val block = parseBlocks(text).single()
+            assertEquals(Triple(BlockKind.TABLE, false, BlockMode.LITERAL), Triple(block.kind, block.stable, block.mode))
+            assertFalse("${text.length}: refused", block.refused)
+        }
+        fun allSlices(rows: List<TextRow>) = rows.isNotEmpty() && rows.all { it.chunk is DisplayChunk.TableSlice }
+        val c = Counters()
+        // (1) The run's stored reply, growing: literal, nothing parsed.
+        val head1 = listOf<ChatItem>(u, reply("r1", growing))
+        assertTrue(allLiteral(textRows(merger.merge(head1, polling))))
+        assertEquals(0, c.parsesSince())
+        assertEquals(1, rows.deferredHeld)
+        c.mark()
+        // (2) A later poll: new instances and the whole table, mapped anew and literal again.
+        val head2 = listOf<ChatItem>(u.copy(), reply("r1", t9))
+        assertTrue(allLiteral(textRows(merger.merge(head2, polling))))
+        assertEquals(0, c.parsesSince())
+        assertEquals(1, c.mappedSince())
+        assertTrue("${rows.held}", rows.held <= 2)
+        c.mark()
+        // (3) The live item is gone while the send is not settled: the same list, nothing happens.
+        textRows(merger.merge(head2, null))
+        assertEquals(0, c.mappedSince())
+        assertEquals(0, c.parsesSince())
+        // (4) Settled: the same reply instance, finished.
+        val head3 = listOf<ChatItem>(u.copy(runId = null), head2[1])
+        val settled = textRows(merger.merge(head3, null))
+        assertTrue(allSlices(settled))
+        assertEquals(1, c.parsesSince())
+        assertEquals(2, c.mappedSince())
+        assertEquals(0, rows.deferredHeld)
+        c.mark()
+        // (5) Reopened: the same rows.
+        assertEquals(settled, ChatRows(ZoneOffset.UTC).rows(head3).filterIsInstance<TextRow>())
+        c.mark()
+        // (6) The settled list again: nothing.
+        textRows(merger.merge(head3, null))
+        assertEquals(0, c.mappedSince())
+        assertEquals(0, c.parsesSince())
     }
 }
