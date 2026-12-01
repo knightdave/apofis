@@ -80,7 +80,7 @@ private fun parser(tables: Boolean, spans: Boolean): Parser = Parser.builder()
         ),
     )
     .enabledBlockTypes(blockTypes)
-    .includeSourceSpans(if (spans) IncludeSourceSpans.BLOCKS_AND_INLINES else IncludeSourceSpans.NONE)
+    .apply { if (spans) includeSourceSpans(IncludeSourceSpans.BLOCKS_AND_INLINES) }
     // Deeper structure becomes plain text in the parser; the tree is flattened further to MAX_NESTING below.
     .maxOpenBlockParsers(4 * MAX_NESTING)
     .maxInlineNesting(4 * MAX_NESTING)
@@ -88,8 +88,24 @@ private fun parser(tables: Boolean, spans: Boolean): Parser = Parser.builder()
 
 private val withTables = parser(tables = true, spans = false)
 private val withoutTables = parser(tables = false, spans = false)
-private val linkingWithTables = parser(tables = true, spans = true)
-private val linkingWithoutTables = parser(tables = false, spans = true)
+
+/**
+ * What only the search for bare addresses needs. An object is built when it is first used, so a parse without links
+ * builds none of it.
+ */
+private object LinkSearch {
+    val withTables = parser(tables = true, spans = true)
+    val withoutTables = parser(tables = false, spans = true)
+
+    /** The start of an opening or closing tag; a comment, declaration or instruction does not match. */
+    val tag = Regex("<(/?)([A-Za-z][A-Za-z0-9-]*)")
+
+    /** The elements that have no closing tag. */
+    val voidTags = setOf("area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr")
+
+    /** One of the three starts of an address ([bareLinks]), in any ASCII case. */
+    val addressStart = Regex("(?i)https?://|www\\.")
+}
 
 /**
  * The markdown blocks of [text]. Tables are parsed only when [tables] is set: the row builder sets it only for a block
@@ -98,7 +114,7 @@ private val linkingWithoutTables = parser(tables = false, spans = true)
  */
 fun parseMarkdown(text: String, tables: Boolean = true, links: Boolean = false): List<MdBlock> {
     val parser = if (links) {
-        if (tables) linkingWithTables else linkingWithoutTables
+        if (tables) LinkSearch.withTables else LinkSearch.withoutTables
     } else {
         if (tables) withTables else withoutTables
     }
@@ -234,7 +250,8 @@ private fun inline(node: Node, links: Boolean): MdText {
     val spans = ArrayList<MdSpan>()
     val auto = if (links) Autolink(htmlExcluded(node)) else null
     appendInlines(node, sb, spans, auto)
-    val found = if (auto == null) emptyList() else bareLinkSpans(sb, auto.runs)
+    if (auto == null) return MdText(sb.toString(), spans)
+    val found = bareLinkSpans(sb, auto.runs)
     // Both lists are ordered by start, so the stable sort only merges them: a found link comes after every span that
     // starts no later than it does, which is the styles around it.
     return MdText(sb.toString(), if (found.isEmpty()) spans else (spans + found).sortedBy { it.start })
@@ -252,9 +269,8 @@ private fun appendInlines(parent: Node, sb: StringBuilder, spans: MutableList<Md
 private fun appendInline(node: Node, sb: StringBuilder, spans: MutableList<MdSpan>, auto: Autolink?, inLink: Boolean) {
     when (node) {
         is Text -> {
-            val start = sb.length
             sb.append(node.literal)
-            if (auto != null && !inLink && node !in auto.excluded) auto.add(node, start, sb.length)
+            if (auto != null && !inLink && node !in auto.excluded) auto.add(node, sb.length - node.literal.length, sb.length)
         }
         is HtmlInline -> sb.append(node.literal)
         is SoftLineBreak, is HardLineBreak -> sb.append('\n')
@@ -303,12 +319,6 @@ private class Autolink(val excluded: Set<Text>) {
     }
 }
 
-/** The start of an opening or closing tag; a comment, declaration or instruction does not match. */
-private val TAG = Regex("<(/?)([A-Za-z][A-Za-z0-9-]*)")
-
-/** The elements that have no closing tag. */
-private val VOID_TAGS = setOf("area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr")
-
 /**
  * The text nodes of [container] that raw inline HTML keeps from the search for addresses: those after an opening tag up
  * to its closer (to the end of the container without one), all after a closer that crosses another tag, and all before
@@ -328,12 +338,12 @@ private fun htmlExcluded(container: Node): Set<Text> {
                 seen += node
                 if (ambiguous || open.isNotEmpty()) excluded += node
             } else if (node is HtmlInline) {
-                val tag = TAG.matchAt(node.literal, 0)
+                val tag = LinkSearch.tag.matchAt(node.literal, 0)
                 if (tag != null) {
                     val (slash, written) = tag.destructured
                     val name = written.lowercase()
                     if (slash.isEmpty()) {
-                        if (!node.literal.endsWith("/>") && name !in VOID_TAGS) {
+                        if (!node.literal.endsWith("/>") && name !in LinkSearch.voidTags) {
                             open += name
                             openCount[name] = (openCount[name] ?: 0) + 1
                         }
@@ -357,9 +367,6 @@ private fun htmlExcluded(container: Node): Set<Text> {
     return excluded
 }
 
-/** One of the three starts of an address ([bareLinks]), in any ASCII case. */
-private val ADDRESS_START = Regex("(?i)https?://|www\\.")
-
 /** What an address may be followed by and still end there: sentence punctuation, a closer or a delimiter. */
 private fun trails(c: Char): Boolean = isSentenceTrail(c) || c in ")]}*_~"
 
@@ -378,7 +385,7 @@ private fun bareLinkSpans(text: CharSequence, runs: List<Run>): List<MdSpan> {
             var last = b // where the run's last token begins
             while (last > a && !isBareLinkTerminator(text[last - 1])) last--
             // Only a start in that token can run on past the run. These look-aheads never overlap.
-            if (ADDRESS_START.containsMatchIn(text.subSequence(last, b))) {
+            if (LinkSearch.addressStart.containsMatchIn(text.subSequence(last, b))) {
                 while (y < text.length && !isBareLinkTerminator(text[y]) && trails(text[y])) y++
             }
         }
