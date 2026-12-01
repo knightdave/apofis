@@ -99,7 +99,7 @@ fun displayChunks(source: CharSequence, block: LogicalBlock): List<DisplayChunk>
         if (BuildConfig.DEBUG) Work.parseFailures++
         null
     }
-    // A block that cannot be cut small enough (one huge list item, say) shows as literal text instead.
+    // A block that cannot be cut small enough (a picture with a huge alt text, say) shows as literal text instead.
     if (chunks == null || chunks.any { it is DisplayChunk.Blocks && it.blocks.sumOf(::cost) > 2 * CHUNK }) {
         return displayChunks(source, block.copy(mode = BlockMode.LITERAL))
     }
@@ -178,9 +178,10 @@ internal fun codeRanges(text: CharSequence, start: Int, end: Int, emit: (start: 
 
 /**
  * Packs whole blocks into chunks costing about [CHUNK] (characters plus [NODE_COST] per block and list item); a long
- * paragraph, list or quote is sliced, and every table.
+ * paragraph, list or quote is sliced, and every table. [room] is what one chunk may cost: a display row's two [CHUNK]s,
+ * less what the list items and quotes around [blocks] cost.
  */
-internal fun sliceBlocks(blocks: List<MdBlock>): List<DisplayChunk> {
+internal fun sliceBlocks(blocks: List<MdBlock>, room: Int = 2 * CHUNK): List<DisplayChunk> {
     val out = ArrayList<DisplayChunk>()
     val pending = ArrayList<MdBlock>()
     var pendingCost = 0
@@ -205,14 +206,14 @@ internal fun sliceBlocks(blocks: List<MdBlock>): List<DisplayChunk> {
                 flush()
                 sliceText(b.text).mapTo(out) { DisplayChunk.Blocks(listOf(MdBlock.Heading(b.level, it))) }
             }
-            b is MdBlock.ListBlock && cost > CHUNK && b.items.size > 1 -> {
+            b is MdBlock.ListBlock && cost > CHUNK -> {
                 flush()
-                sliceList(b).mapTo(out) { DisplayChunk.Blocks(listOf(it)) }
+                out += sliceList(b, room)
             }
             b is MdBlock.Quote && cost > CHUNK -> {
                 flush()
                 // Only blocks go in a quote; anything else (no table reaches here) is shown as it is.
-                sliceBlocks(b.blocks).mapTo(out) { if (it is DisplayChunk.Blocks) DisplayChunk.Blocks(listOf(MdBlock.Quote(it.blocks))) else it }
+                sliceBlocks(b.blocks, room - NODE_COST).mapTo(out) { if (it is DisplayChunk.Blocks) DisplayChunk.Blocks(listOf(MdBlock.Quote(it.blocks))) else it }
             }
             else -> {
                 if (pendingCost + cost > CHUNK) flush()
@@ -272,21 +273,37 @@ private fun clip(text: MdText, a: Int, b: Int) = MdText(
     text.spans.mapNotNull { if (it.start < b && it.end > a) it.copy(start = maxOf(it.start, a) - a, end = minOf(it.end, b) - a) else null },
 )
 
-/** [list] cut between items; each later slice starts at its first item's number. */
-private fun sliceList(list: MdBlock.ListBlock): List<MdBlock.ListBlock> {
-    val out = ArrayList<MdBlock.ListBlock>()
-    var first = 0
-    var size = 0
+/**
+ * [list] cut between items; each later slice starts at its first item's number. An item that alone in its list would
+ * cost more than [room] is cut inside its blocks ([sliceBlocks]) into one-item slices with its number, each after the
+ * first [MdListItem.continued].
+ */
+private fun sliceList(list: MdBlock.ListBlock, room: Int): List<DisplayChunk> {
+    val out = ArrayList<DisplayChunk>()
+    var firstIndex = 0 // the first item of the open group
+    var pendingCost = 0
+    fun slice(index: Int, items: List<MdListItem>) = DisplayChunk.Blocks(listOf(list.copy(start = list.start + index, items = items)))
+    fun group(end: Int) = slice(firstIndex, list.items.subList(firstIndex, end).toList())
     list.items.forEachIndexed { i, item ->
         val s = cost(item)
-        if (i > first && size + s > CHUNK) {
-            out += list.copy(start = list.start + first, items = list.items.subList(first, i).toList())
-            first = i
-            size = 0
+        if (NODE_COST + s > room) {
+            if (i > firstIndex) out += group(i)
+            sliceBlocks(item.blocks, room - 2 * NODE_COST).mapIndexedTo(out) { k, piece ->
+                // Only blocks go in an item; anything else (no table reaches here) is shown as it is.
+                if (piece !is DisplayChunk.Blocks) piece else slice(i, listOf(item.copy(blocks = piece.blocks, continued = k > 0)))
+            }
+            firstIndex = i + 1
+            pendingCost = 0
+        } else {
+            if (i > firstIndex && pendingCost + s > CHUNK) {
+                out += group(i)
+                firstIndex = i
+                pendingCost = 0
+            }
+            pendingCost += s
         }
-        size += s
     }
-    out += list.copy(start = list.start + first, items = list.items.subList(first, list.items.size).toList())
+    if (firstIndex < list.items.size) out += group(list.items.size)
     return out
 }
 

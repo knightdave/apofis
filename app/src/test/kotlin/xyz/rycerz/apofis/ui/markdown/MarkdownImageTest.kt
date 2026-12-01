@@ -489,13 +489,15 @@ class MarkdownImageTest {
     }
 
     @Test
-    fun oneListItemWithManyImagesIsLiteral() {
-        val parses = Work.imageDecodes
-        val rows = rows("- ![a]($dot)\n\n" + (1..6).joinToString("\n\n") { "  ![b$it]($dot)" })
-        assertTrue(rows.isNotEmpty() && rows.all { it.chunk is DisplayChunk.Literal })
-        show("- ![a]($dot)\n\n" + (1..6).joinToString("\n\n") { "  ![b$it]($dot)" })
-        rule.waitForIdle()
-        assertEquals("no decode at all", parses, Work.imageDecodes)
+    fun oneListItemWithManyImagesHasOneTilePerRow() {
+        val text = "- ![a]($dot)\n\n" + (1..6).joinToString("\n\n") { "  ![b$it]($dot)" }
+        assertEquals(List(7) { 1 }, tiles(text))
+        val lists = rows(text).map { (it.chunk as DisplayChunk.Blocks).blocks.single() as MdBlock.ListBlock }
+        assertEquals(List(7) { 1 }, lists.map { it.start })
+        assertEquals(listOf(false) + List(6) { true }, lists.map { it.items.single().continued })
+        val decodes = Work.imageDecodes
+        show(text)
+        rule.waitUntil(10_000) { Work.imageDecodes > decodes }
     }
 
     /** A finished reply has no open block: its last image paragraph over the live cutoff becomes a tile with nothing appended. */
