@@ -31,8 +31,8 @@ class MarkdownAutolinkTest {
     /** A source shown exactly as written, in one paragraph with [spans]. */
     private fun literal(source: String, vararg spans: MdSpan) = row(source, para(source, *spans))
 
-    /** A long run of one character as `p{2030}`, so a wrong row can be read. */
-    private fun short(x: Any) = x.toString().replace(Regex("(.)\\1{19,}")) { "${it.groupValues[1]}{${it.value.length}}" }
+    /** On one line, a long run of one character as `p{2030}`, so a wrong row can be read. */
+    private fun short(x: Any) = x.toString().replace("\n", "\\n").replace(Regex("(.)\\1{19,}")) { "${it.groupValues[1]}{${it.value.length}}" }
 
     /** Every row parses, with links, to exactly its blocks. */
     private fun check(vararg rows: Row) {
