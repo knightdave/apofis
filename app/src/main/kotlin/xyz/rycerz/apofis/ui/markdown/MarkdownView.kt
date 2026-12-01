@@ -157,10 +157,10 @@ private fun Block(b: MdBlock, body: TextStyle, color: Color, strike: Boolean, on
         is MdBlock.Heading -> {
             val size = body.fontSize
             val style = when (b.level) {
-                1 -> body.copy(fontSize = size * 1.45f, fontWeight = FontWeight.Medium, lineHeight = 1.3.em)
-                2 -> body.copy(fontSize = size * 1.27f, fontWeight = FontWeight.Medium, lineHeight = 1.35.em)
-                3 -> body.copy(fontSize = size * 1.13f, fontWeight = FontWeight.Medium, lineHeight = 1.4.em)
-                4 -> body
+                1 -> body.copy(fontSize = size * 1.45f, fontWeight = FontWeight.SemiBold, lineHeight = 1.3.em)
+                2 -> body.copy(fontSize = size * 1.27f, fontWeight = FontWeight.SemiBold, lineHeight = 1.35.em)
+                3 -> body.copy(fontSize = size * 1.13f, fontWeight = FontWeight.SemiBold, lineHeight = 1.4.em)
+                4 -> body.copy(fontWeight = FontWeight.SemiBold)
                 5 -> body.copy(fontSize = size * 0.94f)
                 else -> body.copy(fontSize = size * 0.88f)
             }
@@ -239,13 +239,13 @@ private fun MdTextView(text: MdText, style: TextStyle, color: Color, strike: Boo
 }
 
 /** Link text, and the backgrounds that show a held press and keyboard focus (the link handler draws no indication). */
-private data class LinkTones(val text: Color, val pressed: Color, val focused: Color)
+internal data class LinkTones(val text: Color, val pressed: Color, val focused: Color)
 
-private fun annotate(text: MdText, tones: LinkTones, strike: Boolean, onLink: (String) -> Unit): AnnotatedString = buildAnnotatedString {
+internal fun annotate(text: MdText, tones: LinkTones, strike: Boolean, onLink: (String) -> Unit): AnnotatedString = buildAnnotatedString {
     append(text.text)
     for (span in text.spans) {
         when (span.kind) {
-            SpanKind.STRONG -> addStyle(SpanStyle(fontWeight = FontWeight.Medium), span.start, span.end)
+            SpanKind.STRONG -> addStyle(SpanStyle(fontWeight = FontWeight.Bold), span.start, span.end)
             SpanKind.EMPHASIS -> addStyle(SpanStyle(fontStyle = FontStyle.Italic), span.start, span.end)
             SpanKind.STRIKE -> addStyle(SpanStyle(textDecoration = TextDecoration.LineThrough), span.start, span.end)
             SpanKind.CODE -> addStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 0.86.em), span.start, span.end)
@@ -408,7 +408,7 @@ private fun Table(
     modifier: Modifier = Modifier,
 ) {
     val colors = ApofisTheme.colors
-    val headerStyle = scaled(TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 1.4.em))
+    val headerStyle = scaled(TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 1.4.em))
     val bodyStyle = scaled(TextStyle(fontSize = 13.5.sp, lineHeight = 1.4.em))
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
