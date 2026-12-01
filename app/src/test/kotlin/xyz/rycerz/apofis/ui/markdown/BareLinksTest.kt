@@ -3,6 +3,7 @@ package xyz.rycerz.apofis.ui.markdown
 import java.net.URI
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -18,8 +19,8 @@ class BareLinksTest {
 
     // The sets of A2, A4 and A5 (a), as the seam predicates give them to the parser (P07a1). White space is listed apart.
     private val openings = "([{<\"'*_~\u201e\u201c\u00ab\u2018"
-    private val whitespace = " \t\r\n\u00a0\u2028\u3000"
-    private val terminators = " \t\r\n\u00a0\u2028\u3000\u0001\u001f\u007f\u009f<>\"`"
+    private val whitespace = " \t\r\n\u00a0\u2028\u3000\u202f\u2007"
+    private val terminators = " \t\r\n\u00a0\u2028\u3000\u202f\u2007\u0001\u001f\u007f\u009f<>\"`"
     private val sentenceEnds = ".,:;!?'\u201d\u2019\u00bb\u2026"
     // Characters of none of the three sets.
     private val others = "abXY019@:/.>)]}\u201d\u2019\u00bb!?#%&+=;,^|`\u0001\u007f"
@@ -59,15 +60,25 @@ class BareLinksTest {
             Row("go www.example.com/x.", 3, 20, "https://www.example.com/x", label = "www.example.com/x"),
             Row("WWW.Example.COM", 0, 15, "https://WWW.Example.COM", label = "WWW.Example.COM"),
             Row("see WwW.a.Bb/x now", 4, 14, "https://WwW.a.Bb/x", label = "WwW.a.Bb/x"),
+            // The shown host also ends at a query or a fragment.
+            Row("www.example.com?q=1", 0, 19, "https://www.example.com?q=1", label = "www.example.com?q=1"),
+            Row("www.example.com#top", 0, 19, "https://www.example.com#top", label = "www.example.com#top"),
         )
         // The four bad hosts of A9, then a last label of one letter, one with a digit and an empty one.
         none("www.", "www.example", "www.a..b", "www.a.b_c", "www.a.b", "www.example.co1", "www.example.com./x")
+        // The label rule is a second guard: this JVM's URI gives these no host, so the host equality refuses them first.
+        // A9's labels allow the hyphen of `a-`, so for that one the URI is the only guard.
+        none("www.a_b.cd", "www.a-.bc")
+        for (host in listOf("www.a.b_c", "www.a..b", "www.a-.bc", "www.a_b.cd")) assertNull(host, URI("https://$host").host)
     }
 
     @Test
     fun wwwTargetIsTheShownHost() {
         one(
             Row("www.example.com:8080/x", 0, 22, "https://www.example.com:8080/x", label = "www.example.com:8080/x"),
+            // Both ends of the port range.
+            Row("www.example.com:0/x", 0, 19, "https://www.example.com:0/x", label = "www.example.com:0/x"),
+            Row("www.example.com:65535/x", 0, 23, "https://www.example.com:65535/x", label = "www.example.com:65535/x"),
             // This host alone passes the dotted rule, so behind `www.example.com:80@` only the user info and the host
             // equality refuse it (B7).
             Row("www.other.example/x", 0, 19, "https://www.other.example/x", label = "www.other.example/x"),
@@ -75,6 +86,7 @@ class BareLinksTest {
         none(
             "www.example.com:80@other.example/x", "www.example.com:80@www.other.example/x", "www.example.com:80@www.example.com/x",
             "www.example.com@other.example", "www.example.com:99999/x", "www.example.com:port/x",
+            "www.example.com:65536/x", "www.example.com:-1/x",
         )
         // Preconditions of the breaks below, on java.net.URI: the shown host and the real one differ or agree, the
         // port is read although it is out of range.
@@ -87,6 +99,9 @@ class BareLinksTest {
         assertEquals("www.example.com", same.host)
         assertEquals(-1, same.port)
         assertEquals(99999, URI("https://www.example.com:99999/x").port)
+        assertEquals(65536, URI("https://www.example.com:65536/x").port)
+        // A written minus sign leaves no host at all, so safeUrl refuses it before the port range is read.
+        assertNull(URI("https://www.example.com:-1/x").host)
     }
 
     @Test
@@ -136,6 +151,9 @@ class BareLinksTest {
             Row("https://a.b/x_(y)).", 0, 17, "https://a.b/x_(y)"),
             Row("[https://a.b]", 1, 12, "https://a.b"),
             Row("{https://a.b}", 1, 12, "https://a.b"),
+            // A5 repeats: punctuation inside a closer or inside a closing delimiter is left out too.
+            Row("(see https://a.example/x.)", 5, 24, "https://a.example/x"),
+            Row("*https://a.example/x.*", 1, 20, "https://a.example/x"),
         )
         // Balanced braces stay in the label, and the target is refused for them.
         none("https://a.b/{x}")
@@ -217,6 +235,8 @@ class BareLinksTest {
         none(
             "ftp://a.b", "file:///x", "javascript:alert(1)", "mailto:a@b.c", "intent://a.b/x", "data:text/plain,x", "//a.b",
             "example.com", "https://", "https://:80/", "a@b.c", "https://zażółć.pl",
+            // An older java.net.URI throws NumberFormatException on these; they are plain either way.
+            "https://[::99999999999.1.1.1]", "https://[1:99999999999.1]",
         )
         one(
             Row("https://xn--e1afmkfd.xn--p1ai/", 0, 30, "https://xn--e1afmkfd.xn--p1ai/"),
@@ -231,10 +251,13 @@ class BareLinksTest {
         val over = atCap + "p"
         assertEquals(2_048, atCap.length)
         assertEquals(2_049, over.length)
+        // The cap is on the label: a www target is 8 units longer.
+        val www = "www.example.com/" + "p".repeat(2_032)
+        assertEquals(2_048, www.length)
         // 2,048 links; so does 2,048 and a full stop, which is left out.
-        one(Row(atCap, 0, 2_048, atCap), Row("$atCap.", 0, 2_048, atCap))
+        one(Row(atCap, 0, 2_048, atCap), Row("$atCap.", 0, 2_048, atCap), Row(www, 0, 2_048, "https://$www", label = www))
         // 2,049 links nothing, never a prefix; 2,049 and a full stop neither.
-        none(over, "$over.")
+        none(over, "$over.", www + "p")
     }
 
     @Test
