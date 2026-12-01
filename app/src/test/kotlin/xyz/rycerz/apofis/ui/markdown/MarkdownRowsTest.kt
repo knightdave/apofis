@@ -8,10 +8,14 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import xyz.rycerz.apofis.chat.AssistantReply
+import xyz.rycerz.apofis.chat.ChatItem
 import xyz.rycerz.apofis.ui.chat.CHUNK
 import xyz.rycerz.apofis.ui.chat.ChatRows
+import xyz.rycerz.apofis.ui.chat.Joined
 import xyz.rycerz.apofis.ui.chat.ReplyText
+import xyz.rycerz.apofis.ui.chat.ScanState
 import xyz.rycerz.apofis.ui.chat.TextRow
+import xyz.rycerz.apofis.ui.chat.scanLine
 import xyz.rycerz.apofis.ui.chat.blockIndexOf
 import xyz.rycerz.apofis.ui.chat.blockSource
 import xyz.rycerz.apofis.ui.chat.copySource
@@ -1008,5 +1012,220 @@ class MarkdownRowsTest {
         assertEquals(stored, chat.rows(listOf(AssistantReply("r1", emptyList(), p9, 0.0))).filterIsInstance<TextRow>())
         assertEquals(1, Work.markdownParses - parses)
         assertEquals(stored, ChatRows(ZoneId.of("UTC")).rows(listOf(AssistantReply("r1", emptyList(), p9, 0.0))).filterIsInstance<TextRow>())
+    }
+
+    // ---- Milestone 6, P06: the final top-level table at settlement ----
+
+    private fun tbl(header: String, delimiter: String, rows: List<String>) = (listOf(header, delimiter) + rows).joinToString("\n")
+
+    private val two = "| a | b |"
+    private val twoDelim = "|---|---|"
+
+    private fun ones(n: Int) = List(n) { "| 1 | 2 |" }
+
+    /** A two-column row of [p] + 8 characters: `tbl(two, twoDelim, ones(100) + pad(p))` is p + 1,028 characters. */
+    private fun pad(p: Int) = "| " + "y".repeat(p) + " | z |"
+
+    private fun allSlices(rows: List<TextRow>) = rows.isNotEmpty() && rows.all { it.chunk is DisplayChunk.TableSlice }
+
+    private fun slices(rows: List<TextRow>) = rows.map { it.chunk as DisplayChunk.TableSlice }
+
+    // Ten columns without outer pipes: a row of one cell counts ten.
+    private val tenHeader = (1..10).joinToString("|") { "h$it" }
+    private val tenDelim = (1..10).joinToString("|") { "-" }
+
+    /** Ten columns and 399 body rows, the first holding 7,000 characters and the last being [last]. */
+    private fun tenColumns(last: String) = tbl(tenHeader, tenDelim, listOf("y".repeat(7_000) + "|") + List(397) { "1|" } + last)
+
+    /** The one block of [t], asserted to be [length] characters of a table still open at the end of the text. */
+    private fun openTable(t: String, length: Int, mode: BlockMode, refused: Boolean, name: String = "$length characters"): LogicalBlock {
+        assertEquals(name, length, t.length)
+        val block = parseBlocks(t).single()
+        assertEquals(name, BlockKind.TABLE to false, block.kind to block.stable)
+        assertEquals(name, mode, block.mode)
+        assertEquals("$name: refused", refused, block.refused)
+        return block
+    }
+
+    /** The scanner's state at the end of [t], whose last block is a table still open: it holds that table's counts. */
+    private fun scanned(t: String): ScanState {
+        val s = ScanState()
+        while (s.pos < t.length) scanLine(s, t, ArrayList())
+        return s
+    }
+
+    /** A finished reply's last table that only the live cutoff kept literal is parsed and sliced; live it stays literal. */
+    @Test
+    fun aFinishedReplysLastTableIsParsed() {
+        assertEquals(9, twoDelim.length)
+        val t = tbl(two, twoDelim, List(220) { "| " + "y".repeat(30) + " | z |" })
+        openTable(t, 8_599, BlockMode.LITERAL, refused = false)
+        assertTrue(allLiteral(replyRows("r1", t)))
+        // One chat: the reply streams (its last append only lengthens the literal table), then it is stored.
+        val chat = ChatRows(ZoneId.of("UTC"))
+        for (text in listOf(t.dropLast(3), t)) {
+            val streaming = listOf(AssistantReply("r1", emptyList(), text, 0.0, live = true))
+            assertTrue(allLiteral(chat.rows(Joined(emptyList<ChatItem>(), streaming)).filterIsInstance<TextRow>()))
+        }
+        val finished = chat.rows(listOf(AssistantReply("r1", emptyList(), t, 0.0))).filterIsInstance<TextRow>()
+        val slices = slices(finished)
+        assertEquals(listOf(0 to 40, 40 to 80, 80 to 120, 120 to 160, 160 to 200, 200 to 220), slices.map { it.from to it.to })
+        assertEquals(listOf(true, false, false, false, false, false), slices.map { it.first })
+        assertEquals(listOf(false, false, false, false, false, true), slices.map { it.last })
+        for (s in slices) assertSame(slices[0].widths, s.widths)
+        assertEquals(220, slices[0].table.rows.size)
+        assertEquals(finished, allRows(t)) // a reopened chat shows the same rows
+        assertEquals(t, copySource(listOf(AssistantReply("r1", emptyList(), t, 0.0)), "r1/b0/c0"))
+    }
+
+    /** 8,000 characters are parsed while the reply streams; 8,001 are literal until it is finished. */
+    @Test
+    fun finalTablesAtTheLiveCutoff() {
+        assertEquals(9, twoDelim.length)
+        for ((p, length) in listOf(6_972 to 8_000, 6_973 to 8_001)) {
+            val t = tbl(two, twoDelim, ones(100) + pad(p))
+            val streams = length <= 8_000
+            openTable(t, length, if (streams) BlockMode.PARSED else BlockMode.LITERAL, refused = false)
+            var parses = Work.markdownParses
+            val live = replyRows("r1", t)
+            assertTrue("$length live", if (streams) allSlices(live) else allLiteral(live))
+            assertEquals("$length live", if (streams) 1L else 0L, Work.markdownParses - parses)
+            parses = Work.markdownParses
+            assertTrue("$length finished", allSlices(allRows(t)))
+            assertEquals("$length finished", 1L, Work.markdownParses - parses)
+        }
+    }
+
+    /** A table ended by an unfinished line without a pipe is not the last block, and is parsed at finish too. */
+    @Test
+    fun aTableFollowedByAnUnfinishedLineIsParsedAtFinish() {
+        assertEquals(9, twoDelim.length)
+        val table = tbl(two, twoDelim, List(220) { "| " + "y".repeat(30) + " | z |" })
+        val t = "$table\nDone."
+        assertEquals(8_605, t.length)
+        val blocks = parseBlocks(t)
+        assertEquals(listOf(BlockKind.TABLE, BlockKind.TEXT), blocks.map { it.kind })
+        assertEquals(8_599, blocks[0].end - blocks[0].start)
+        assertEquals(Triple(false, BlockMode.LITERAL, false), Triple(blocks[0].stable, blocks[0].mode, blocks[0].refused))
+        val live = replyRows("r1", t)
+        assertTrue(allLiteral(live.filter { it.kind == BlockKind.TABLE }))
+        val finished = allRows(t)
+        val rows = finished.filter { it.kind == BlockKind.TABLE }
+        assertTrue(allSlices(rows))
+        assertEquals(220, slices(rows).last().to)
+        assertEquals(DisplayChunk.Blocks(listOf(para("Done."))), finished.last().chunk)
+    }
+
+    /** Three delimiter cells under two header cells: one table for the scanner and for the parser. */
+    @Test
+    fun aTableTheParserAgreesWithIsParsedAtFinish() {
+        val t = tbl("|a|b|", "|-|-|-|", ones(100) + pad(7_000))
+        openTable(t, 8_022, BlockMode.LITERAL, refused = false)
+        assertEquals(2, scanned(t).tableCols)
+        val parses = Work.markdownParses
+        val finished = allRows(t)
+        assertTrue(allSlices(finished))
+        assertEquals(1L, Work.markdownParses - parses)
+        assertEquals(2, slices(finished).first().table.header.size)
+    }
+
+    /**
+     * A header after a no-break space: the scanner skips it and counts one cell, the parser keeps it and counts two,
+     * more than the one delimiter cell, so it sees no table. The block stays literal after one parse.
+     */
+    @Test
+    fun aTableTheParserDisagreesWithStaysLiteralAtFinish() {
+        val t = "\u00a0|h|\n|-|\n|" + "x".repeat(8_100) + "|"
+        val block = openTable(t, 8_111, BlockMode.LITERAL, refused = false)
+        val s = scanned(t)
+        assertEquals(1, s.tableCols)
+        assertEquals(2 to 2L, s.leadCols to s.leadCells)
+        assertTrue(parseMarkdown(t.substring(block.start, block.end)).singleOrNull() !is MdBlock.Table)
+        val parses = Work.markdownParses
+        assertTrue(allLiteral(allRows(t)))
+        assertEquals(1L, Work.markdownParses - parses)
+    }
+
+    /** The same space before a header that the parser reads as 101 columns: over the budget, so it is never parsed. */
+    @Test
+    fun aNbspHeaderOf101ParserColumnsStaysLiteralAtFinish() {
+        val t = "\u00a0|" + "h|".repeat(100) + "\n|" + "-|".repeat(101) + "\n|" + "x".repeat(8_000) + "|"
+        openTable(t, 8_409, BlockMode.LITERAL, refused = true)
+        val s = scanned(t)
+        assertEquals(100 to 200L, s.tableCols to s.tableCols + s.tableCells)
+        assertEquals(101, s.leadCols)
+        assertEquals(101, (parseMarkdown(t).single() as MdBlock.Table).header.size)
+        val parses = Work.markdownParses
+        assertTrue(allLiteral(allRows(t)))
+        assertEquals(parses, Work.markdownParses)
+    }
+
+    /** What the table budgets count: characters, body rows, cells and columns as the parser splits them, and `[`. */
+    private data class Counts(val chars: Int, val rows: Int, val cells: Long, val columns: Int, val brackets: Int)
+
+    /** [t] has exactly [counts]; once finished it is parsed into slices only when [parsed], else literal and unparsed. */
+    private fun assertBudget(name: String, t: String, counts: Counts, refused: Boolean, parsed: Boolean) {
+        openTable(t, counts.chars, BlockMode.LITERAL, refused, name)
+        val s = scanned(t)
+        assertEquals(name, counts, Counts(s.tableEnd - s.tableStart, s.tableRows, s.leadCols + s.leadCells, s.leadCols, t.count { it == '[' }))
+        val parses = Work.markdownParses
+        val finished = allRows(t)
+        assertTrue("$name: ${if (parsed) "sliced" else "literal"}", if (parsed) allSlices(finished) else allLiteral(finished))
+        assertEquals("$name: parses", if (parsed) 1L else 0L, Work.markdownParses - parses)
+    }
+
+    /**
+     * Each budget alone, on both sides: 500 body rows, 100 columns, 4,000 cells, 20,000 characters and 1,000 `[` are
+     * parsed at finish; one more of any one of them stays literal and is never parsed. In each pair only the count
+     * under test crosses its budget.
+     */
+    @Test
+    fun eachTableBudgetRefusesAloneAtFinish() {
+        assertEquals(9, twoDelim.length)
+
+        fun rows(r: Int) = tbl(two, twoDelim, List(r) { "| " + "y".repeat(12) + " | z |" })
+        assertBudget("501 rows", rows(501), Counts(10_540, 501, 1_004, 2, 0), refused = true, parsed = false)
+        assertBudget("500 rows", rows(500), Counts(10_519, 500, 1_002, 2, 0), refused = false, parsed = true)
+
+        // 30 rows of c cells; the first cell of the first one holds 2,000 characters more.
+        fun columns(c: Int) = tbl(
+            "|" + "h|".repeat(c), "|" + "-|".repeat(c),
+            listOf("|" + "y".repeat(2_000) + "c|".repeat(c)) + List(29) { "|" + "c|".repeat(c) },
+        )
+        assertBudget("101 columns", columns(101), Counts(8_527, 30, 3_131, 101, 0), refused = true, parsed = false)
+        assertBudget("100 columns", columns(100), Counts(8_463, 30, 3_100, 100, 0), refused = false, parsed = true)
+
+        assertEquals(30 to 19, tenHeader.length to tenDelim.length)
+        assertBudget("4,001 cells", tenColumns((1..11).joinToString("|")), Counts(8_267, 399, 4_001, 10, 0), refused = true, parsed = false)
+        assertBudget("4,000 cells", tenColumns("1|"), Counts(8_246, 399, 4_000, 10, 0), refused = false, parsed = true)
+        // The scanner skips the no-break space and counts ten cells; the parser splits an eleventh off before the pipe.
+        val spaced = tenColumns("\u00a0|" + (1..10).joinToString("|") + "|")
+        val s = scanned(spaced)
+        assertEquals(4_000L, s.tableCols + s.tableCells)
+        assertBudget("4,001 cells as the parser splits", spaced, Counts(8_267, 399, 4_001, 10, 0), refused = true, parsed = false)
+
+        fun characters(p: Int) = tbl(two, twoDelim, ones(100) + pad(p))
+        assertBudget("20,001 characters", characters(18_973), Counts(20_001, 101, 204, 2, 0), refused = true, parsed = false)
+        assertBudget("20,000 characters", characters(18_972), Counts(20_000, 101, 204, 2, 0), refused = false, parsed = true)
+
+        // The bracket budget is not one of the table's own (not refused): the parser's check at finish keeps it literal.
+        fun brackets(extra: Int) = tbl(two, twoDelim, List(100) { "| " + "[".repeat(if (it == 0) 10 + extra else 10) + " | 2 |" } + pad(7_000))
+        assertBudget("1,001 brackets", brackets(1), Counts(8_929, 101, 204, 2, 1_001), refused = false, parsed = false)
+        assertBudget("1,000 brackets", brackets(0), Counts(8_928, 101, 204, 2, 1_000), refused = false, parsed = true)
+    }
+
+    /** Every table counts from nothing: after one of 3,010 cells, a table of exactly 4,000 is still admitted. */
+    @Test
+    fun aTableAfterAnotherCountsOnlyItsOwnCells() {
+        val first = tbl(tenHeader, tenDelim, List(300) { "1|" })
+        val second = tenColumns("1|")
+        assertEquals(950 to 8_246, first.length to second.length)
+        val t = "$first\n\n$second"
+        val blocks = parseBlocks(t)
+        assertEquals(listOf(BlockKind.TABLE, BlockKind.TABLE), blocks.map { it.kind })
+        assertEquals(8_246, blocks[1].end - blocks[1].start)
+        assertEquals(Triple(false, BlockMode.LITERAL, false), Triple(blocks[1].stable, blocks[1].mode, blocks[1].refused))
+        assertEquals(4_000L, scanned(t).let { it.leadCols + it.leadCells })
+        assertTrue(allSlices(allRows(t).filter { it.key.startsWith("r1/b1/") }))
     }
 }
