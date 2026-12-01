@@ -61,6 +61,13 @@ class SettlementRowsTest {
 
     private fun allBlocks(rows: List<TextRow>) = rows.isNotEmpty() && rows.all { it.chunk is DisplayChunk.Blocks }
 
+    /** Replies r0 and r1 are both shown, each with rows of the one [kind] only. */
+    private fun assertBothReplies(rows: List<TextRow>, kind: (List<TextRow>) -> Boolean) {
+        val byReply = rows.groupBy { replyKeyOf(it.key) }
+        assertEquals(setOf("r0", "r1"), byReply.keys)
+        for ((key, own) in byReply) assertTrue(key, kind(own))
+    }
+
     /** The spans of the first paragraph of a row's first block. */
     private fun firstSpans(row: TextRow) = ((row.chunk as DisplayChunk.Blocks).blocks.first() as MdBlock.Paragraph).text.spans
 
@@ -78,17 +85,27 @@ class SettlementRowsTest {
         c.mark()
         // (2) A later poll: new instances and a longer reply, mapped anew and literal again.
         val head2 = listOf<ChatItem>(u.copy(), reply("r1", p9))
-        assertTrue(allLiteral(textRows(merger.merge(head2, polling))))
+        val polled = textRows(merger.merge(head2, polling))
+        assertTrue(allLiteral(polled))
         assertEquals(1, c.parsesSince())
         assertEquals(1, c.mappedSince())
         assertTrue("${rows.held}", rows.held <= 2)
         c.mark()
+        // (2b) The next poll brings equal copies: the deferred reply is found while open and keeps its rows.
+        val head2b = listOf<ChatItem>(u.copy(), (head2[1] as AssistantReply).copy())
+        val again = textRows(merger.merge(head2b, polling))
+        assertTrue(allLiteral(again))
+        assertEquals(polled.size, again.size)
+        for (i in polled.indices) assertSame("row $i", polled[i], again[i])
+        assertEquals(0, c.mappedSince())
+        assertEquals(0, c.parsesSince())
+        assertEquals(1, rows.deferredHeld)
         // (3) The live item is gone while the send is not settled: the same list, nothing happens.
-        textRows(merger.merge(head2, null))
+        textRows(merger.merge(head2b, null))
         assertEquals(0, c.mappedSince())
         assertEquals(0, c.parsesSince())
         // (4) Settled: the same reply instance, finished.
-        val head3 = listOf<ChatItem>(u.copy(runId = null), head2[1])
+        val head3 = listOf<ChatItem>(u.copy(runId = null), head2b[1])
         val settled = textRows(merger.merge(head3, null))
         assertTrue(allBlocks(settled))
         assertEquals(strong, firstSpans(settled.first()))
@@ -163,11 +180,11 @@ class SettlementRowsTest {
     fun aColdOpenDuringARunWaitsAndSettlesOnce() {
         val r0 = reply("r0", p9)
         val r1 = reply("r1", p9)
-        assertTrue(allLiteral(textRows(merger.merge(listOf(u0, r0, u, r1), polling))))
+        assertBothReplies(textRows(merger.merge(listOf(u0, r0, u, r1), polling)), ::allLiteral)
         assertEquals(2, rows.deferredHeld)
         val c = Counters()
         val settled = listOf(u0, r0, u.copy(runId = null), r1)
-        assertTrue(allBlocks(textRows(settled)))
+        assertBothReplies(textRows(settled), ::allBlocks)
         assertEquals(3, c.mappedSince())
         assertEquals(2, c.parsesSince())
         assertEquals(0, rows.deferredHeld)
@@ -281,6 +298,18 @@ class SettlementRowsTest {
         assertEquals(2, rows.held)
         rows.rows(head)
         assertEquals(head.size, rows.held)
+    }
+
+    /** The tail loop matches by instance only (F13): an equal copy of a tail item is mapped, not looked up by key. */
+    @Test
+    fun anEqualCopyInTheTailIsMappedAnew() {
+        val t1 = reply("t1", p9)
+        textRows(Joined(listOf(u0), listOf(t1)))
+        val c = Counters()
+        val copy = t1.copy()
+        assertTrue(copy == t1 && copy !== t1)
+        textRows(Joined(listOf(u0), listOf(copy)))
+        assertEquals(1, c.mappedSince())
     }
 
     /** The same rule on the tail loop (F13): a non-live tail entry built while open is mapped once more when the chat settles. */

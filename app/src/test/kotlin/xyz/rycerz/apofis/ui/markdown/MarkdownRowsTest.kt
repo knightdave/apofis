@@ -967,6 +967,32 @@ class MarkdownRowsTest {
         assertEquals(failures, Work.parseFailures)
     }
 
+    /**
+     * The 3,000 per-row guard at finish, on both sides: an image the parser cannot show costs 30 plus its alt text, so
+     * 2,970 characters of alt are formatted and 2,971 stay literal. Each is parsed once.
+     */
+    @Test
+    fun aFinishedBlockIsFormattedAtACostOf3000AndLiteralAt3001() {
+        for ((alt, cost) in listOf("a".repeat(2_970) to 3_000, "a".repeat(2_971) to 3_001)) {
+            val text = "![$alt](data:image/svg+xml;base64," + "A".repeat(9_000) + ")"
+            val block = parseBlocks(text).single()
+            assertEquals(alt.length + 9_031, block.end - block.start)
+            assertEquals(BlockKind.TEXT to false, block.kind to block.stable)
+            assertEquals(1, text.count { it == '[' })
+            assertEquals(cost, parseMarkdown(text, tables = false).sumOf(::cost))
+            val live = replyRows("r1", text).map { it.chunk }
+            val parses = Work.markdownParses
+            val finished = allRows(text)
+            assertEquals("cost $cost: one finish parse", 1, Work.markdownParses - parses)
+            if (cost == 3_000) {
+                assertEquals(listOf(DisplayChunk.Blocks(listOf(MdBlock.Image(alt, "", "")))), finished.map { it.chunk })
+            } else {
+                assertTrue("cost $cost", allLiteral(finished))
+                assertEquals(live, finished.map { it.chunk })
+            }
+        }
+    }
+
     /** Live rows do not change, a stored reply is finished once, and reopening gives the same rows. */
     @Test
     fun liveFreshAndReopenedAgreeAtFinish() {
