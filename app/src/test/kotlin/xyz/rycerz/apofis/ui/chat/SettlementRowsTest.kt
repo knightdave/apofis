@@ -2,6 +2,7 @@ package xyz.rycerz.apofis.ui.chat
 
 import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -343,6 +344,7 @@ class SettlementRowsTest {
         for (text in listOf(growing, t9)) {
             val block = parseBlocks(text).single()
             assertEquals(Triple(BlockKind.TABLE, false, BlockMode.LITERAL), Triple(block.kind, block.stable, block.mode))
+            assertFalse("${text.length}: refused", block.refused)
         }
         fun allSlices(rows: List<TextRow>) = rows.isNotEmpty() && rows.all { it.chunk is DisplayChunk.TableSlice }
         val c = Counters()

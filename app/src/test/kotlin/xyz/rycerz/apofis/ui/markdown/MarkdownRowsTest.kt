@@ -1047,7 +1047,7 @@ class MarkdownRowsTest {
         return block
     }
 
-    /** The scanner's state at the end of [t], whose last block is a table still open: it holds that table's counts. */
+    /** The scanner's state at the end of [t]: it holds the counts of the last table, still open or ended by a blank line. */
     private fun scanned(t: String): ScanState {
         val s = ScanState()
         while (s.pos < t.length) scanLine(s, t, ArrayList())
@@ -1076,6 +1076,30 @@ class MarkdownRowsTest {
         assertEquals(220, slices[0].table.rows.size)
         assertEquals(finished, allRows(t)) // a reopened chat shows the same rows
         assertEquals(t, copySource(listOf(AssistantReply("r1", emptyList(), t, 0.0)), "r1/b0/c0"))
+    }
+
+    /**
+     * An append without a line break grows the open literal table and its live block still says "not refused"; the
+     * finished reply is scanned afresh, sees the 4,001st cell and stays literal, unparsed.
+     */
+    @Test
+    fun aStreamedAppendOverTheCellBudgetStaysLiteralAtFinish() {
+        val before = tenColumns("1|2|3|4|5|6|7|8|9|10|")
+        val t = before + "11"
+        for ((text, length, cells) in listOf(Triple(before, 8_265, 4_000L), Triple(t, 8_267, 4_001L))) {
+            openTable(text, length, BlockMode.LITERAL, refused = cells > 4_000)
+            val s = scanned(text)
+            assertEquals("$length", Triple(399, 10, cells), Triple(s.tableRows, s.leadCols, s.leadCols + s.leadCells))
+        }
+        val chat = ChatRows(ZoneId.of("UTC"))
+        for (text in listOf(before, t)) {
+            val streaming = listOf(AssistantReply("r1", emptyList(), text, 0.0, live = true))
+            assertTrue(allLiteral(chat.rows(Joined(emptyList<ChatItem>(), streaming)).filterIsInstance<TextRow>()))
+        }
+        val parses = Work.markdownParses
+        val finished = chat.rows(listOf(AssistantReply("r1", emptyList(), t, 0.0))).filterIsInstance<TextRow>()
+        assertEquals("settled: literal, parses", true to 0L, allLiteral(finished) to Work.markdownParses - parses)
+        assertEquals(finished, allRows(t)) // a reopened chat shows the same rows
     }
 
     /** 8,000 characters are parsed while the reply streams; 8,001 are literal until it is finished. */
@@ -1146,10 +1170,43 @@ class MarkdownRowsTest {
         assertEquals(1L, Work.markdownParses - parses)
     }
 
+    /** After a no-break space, 100 header columns for the scanner and 101 for the parser; one row of [cell] characters. */
+    private fun nbsp101(cell: Int) = "\u00a0|" + "h|".repeat(100) + "\n|" + "-|".repeat(101) + "\n|" + "x".repeat(cell) + "|"
+
+    /** [t] is counted as refused by [nbsp101]'s header and still renders as one table of 101 header cells. */
+    private fun assertRefusedButSliced(t: String, rows: List<TextRow>) {
+        val s = scanned(t)
+        assertEquals(100 to 200L, s.tableCols to s.tableCols + s.tableCells)
+        assertEquals(101 to 202L, s.leadCols to s.leadCols + s.leadCells)
+        assertTrue("sliced", allSlices(rows))
+        assertEquals(101, slices(rows).first().table.header.size)
+    }
+
+    /** A refusal does not choose the mode: an open table of 8,000 characters is parsed while the reply streams. */
+    @Test
+    fun aRefusedTableAtTheLiveCutoffStaysParsed() {
+        val t = nbsp101(7_591)
+        openTable(t, 8_000, BlockMode.PARSED, refused = true)
+        assertRefusedButSliced(t, replyRows("r1", t))
+        assertRefusedButSliced(t, allRows(t))
+    }
+
+    /** The same for a stable table over the cutoff: a blank line ended it, and it is parsed live and finished. */
+    @Test
+    fun aRefusedStableTableStaysParsed() {
+        val t = nbsp101(8_000) + "\n\n"
+        val block = parseBlocks(t).single()
+        assertEquals(8_409, block.end - block.start)
+        assertEquals(BlockKind.TABLE to true, block.kind to block.stable)
+        assertEquals(BlockMode.PARSED to true, block.mode to block.refused)
+        assertRefusedButSliced(t, replyRows("r1", t))
+        assertRefusedButSliced(t, allRows(t))
+    }
+
     /** The same space before a header that the parser reads as 101 columns: over the budget, so it is never parsed. */
     @Test
     fun aNbspHeaderOf101ParserColumnsStaysLiteralAtFinish() {
-        val t = "\u00a0|" + "h|".repeat(100) + "\n|" + "-|".repeat(101) + "\n|" + "x".repeat(8_000) + "|"
+        val t = nbsp101(8_000)
         openTable(t, 8_409, BlockMode.LITERAL, refused = true)
         val s = scanned(t)
         assertEquals(100 to 200L, s.tableCols to s.tableCols + s.tableCells)
@@ -1203,6 +1260,14 @@ class MarkdownRowsTest {
         val s = scanned(spaced)
         assertEquals(4_000L, s.tableCols + s.tableCells)
         assertBudget("4,001 cells as the parser splits", spaced, Counts(8_267, 399, 4_001, 10, 0), refused = true, parsed = false)
+        // The same in the header alone: nine columns for the scanner, ten for the parser, which pads every row to ten.
+        val spacedHeader = tbl(
+            "\u00a0|" + "h|".repeat(9), "|" + "-|".repeat(10),
+            listOf("y".repeat(7_000) + "|") + List(397) { "1|" } + (1..11).joinToString("|"),
+        )
+        val h = scanned(spacedHeader)
+        assertEquals(9 to 3_602L, h.tableCols to h.tableCols + h.tableCells)
+        assertBudget("4,001 cells as the parser splits the header", spacedHeader, Counts(8_259, 399, 4_001, 10, 0), refused = true, parsed = false)
 
         fun characters(p: Int) = tbl(two, twoDelim, ones(100) + pad(p))
         assertBudget("20,001 characters", characters(18_973), Counts(20_001, 101, 204, 2, 0), refused = true, parsed = false)
@@ -1212,6 +1277,19 @@ class MarkdownRowsTest {
         fun brackets(extra: Int) = tbl(two, twoDelim, List(100) { "| " + "[".repeat(if (it == 0) 10 + extra else 10) + " | 2 |" } + pad(7_000))
         assertBudget("1,001 brackets", brackets(1), Counts(8_929, 101, 204, 2, 1_001), refused = false, parsed = false)
         assertBudget("1,000 brackets", brackets(0), Counts(8_928, 101, 204, 2, 1_000), refused = false, parsed = true)
+    }
+
+    /**
+     * The parser skips spaces and tabs before a row's first pipe, so an indented table of exactly 4,000 cells is
+     * admitted. The leading pipes matter: without one, an indent only joins the first cell and counts nothing.
+     */
+    @Test
+    fun anIndentedTableOfExactlyTheCellBudgetIsParsedAtFinish() {
+        val indent = " \t"
+        val rows = listOf("y".repeat(7_000) + "|") + List(397) { "1|" } + ("|" + (1..10).joinToString("|") + "|")
+        val t = tbl("$indent|$tenHeader|", tenDelim, rows.map { indent + it })
+        assertEquals(400, t.lines().count { it.startsWith(indent) })
+        assertBudget("indented", t, Counts(9_068, 399, 4_000, 10, 0), refused = false, parsed = true)
     }
 
     /** Every table counts from nothing: after one of 3,010 cells, a table of exactly 4,000 is still admitted. */
