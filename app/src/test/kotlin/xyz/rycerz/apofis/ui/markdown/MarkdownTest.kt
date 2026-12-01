@@ -1,5 +1,9 @@
 package xyz.rycerz.apofis.ui.markdown
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -29,6 +33,38 @@ class MarkdownTest {
                 ),
             ),
             parseMarkdown("**b** *i* ~~s~~ `c` [l](https://x.y)"),
+        )
+    }
+
+    // ---- Milestone 6, P01: the ruled weights, read through the production annotate ----
+
+    @Test
+    fun annotatedStylesFollowTheRuling() {
+        val t = (parseMarkdown("plain **strong** *em* ***both***").single() as MdBlock.Paragraph).text
+        val a = annotate(t, LinkTones(Color.Red, Color.Green, Color.Blue), strike = false) {}
+        fun styles(from: Int, to: Int) = a.spanStyles.filter { it.start == from && it.end == to }.map { it.item }
+        assertEquals(4, a.spanStyles.size)
+        assertEquals("strong is Bold (700)", listOf(SpanStyle(fontWeight = FontWeight.Bold)), styles(6, 12))
+        assertEquals("emphasis is italic with no weight", listOf(SpanStyle(fontStyle = FontStyle.Italic)), styles(13, 15))
+        // Strong and emphasis on the same words draw both, in whatever order they were added.
+        assertEquals("both together", setOf(SpanStyle(fontWeight = FontWeight.Bold), SpanStyle(fontStyle = FontStyle.Italic)), styles(16, 20).toSet())
+        assertTrue("no Medium anywhere: ${a.spanStyles}", a.spanStyles.none { it.item.fontWeight == FontWeight.Medium })
+    }
+
+    @Test
+    fun strongAndEmphasisCoverTheSameWords() {
+        assertEquals(
+            // Outer before inner: commonmark nests ***x*** as emphasis around strong.
+            listOf(
+                para(
+                    "plain strong em both",
+                    MdSpan(6, 12, SpanKind.STRONG),
+                    MdSpan(13, 15, SpanKind.EMPHASIS),
+                    MdSpan(16, 20, SpanKind.EMPHASIS),
+                    MdSpan(16, 20, SpanKind.STRONG),
+                ),
+            ),
+            parseMarkdown("plain **strong** *em* ***both***"),
         )
     }
 

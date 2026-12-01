@@ -32,17 +32,22 @@ import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontWeight
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -219,5 +224,38 @@ class MarkdownUiTest {
         rule.mainClock.advanceTimeBy(frames)
         assertEquals("previous", tap())
         rule.onNodeWithText("Could not copy").assertExists()
+    }
+
+    // ---- Milestone 6, P01: the ruled weights of the headings and the table header, read from the drawn layouts ----
+
+    /** The layout of the one text node that shows [text]. */
+    private fun layoutOf(text: String): TextLayoutResult {
+        val results = ArrayList<TextLayoutResult>()
+        rule.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(results)
+        return results.single()
+    }
+
+    @Test
+    fun headingsAndHeaderUseTheRuledWeights() {
+        val chunk = DisplayChunk.Blocks(parseMarkdown("# H1\n## H2\n### H3\n#### H4\n##### H5\n###### H6\n\nBody"))
+        val table = ChatRows(ZoneOffset.UTC).rows(listOf(AssistantReply("r1", emptyList(), "| Head |\n|---|\n| cell |", 0.0))).filterIsInstance<TextRow>().single()
+        rule.setContent { Themed { Column { MarkdownChunk(chunk, {}); TextBlock(table) } } }
+
+        // Part 1: six headings and the body paragraph.
+        for (h in listOf("H1", "H2", "H3", "H4", "H5", "H6")) rule.onNodeWithText(h, useUnmergedTree = true).assert(isHeading())
+        assertFalse("Body is not a heading", rule.onNodeWithText("Body", useUnmergedTree = true).fetchSemanticsNode().config.contains(SemanticsProperties.Heading))
+        fun weight(text: String) = layoutOf(text).layoutInput.style.fontWeight
+        for (h in listOf("H1", "H2", "H3", "H4")) assertEquals("$h weight", FontWeight.SemiBold, weight(h))
+        for (text in listOf("H5", "H6", "Body")) assertEquals("$text weight", FontWeight.Normal, weight(text))
+        val sizes = listOf("H1" to 22.765f, "H2" to 19.939f, "H3" to 17.741f, "H4" to 15.7f, "H5" to 14.758f, "H6" to 13.816f, "Body" to 15.7f)
+        for ((text, sp) in sizes) assertEquals("$text size", sp, layoutOf(text).layoutInput.style.fontSize.value, 0.01f)
+
+        // Part 2: the header cell and the body cell of a production table row.
+        val head = layoutOf("Head").layoutInput.style
+        assertEquals("Head weight", FontWeight.SemiBold, head.fontWeight)
+        assertEquals("Head size", 13f, head.fontSize.value, 0.01f)
+        val cell = layoutOf("cell").layoutInput.style
+        assertNull("cell weight", cell.fontWeight)
+        assertEquals("cell size", 13.5f, cell.fontSize.value, 0.01f)
     }
 }
