@@ -560,8 +560,8 @@ private fun blockRows(key: String, b: LogicalBlock, text: CharSequence, chunks: 
     chunks.mapIndexed { c, chunk -> textRow(key, b, c, chunk, c == chunks.size - 1) }
 
 /**
- * The chunks of [b], a stored reply's last TEXT block that only the live cutoff ([OPEN_PARSE_LIMIT]) kept literal,
- * parsed within the parser's bounds; null when the block stays as the live rows show it: over [PARSE_MAX_CHARS]
+ * Parses an unstable literal TEXT block or a non-refused unstable literal TABLE block within the parser bounds; the
+ * table need not be the last block. Null when the block stays as the live rows show it: over [PARSE_MAX_CHARS]
  * characters or [PARSE_MAX_BRACKETS] brackets, both checked on the source range before anything is copied. A parse
  * that throws, or a chunk over the per-row guard, comes back from [displayChunks] as literal chunks.
  */
