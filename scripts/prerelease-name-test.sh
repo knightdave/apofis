@@ -7,7 +7,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 script="$here/prerelease-name.sh"
 tmp="$(mktemp -d)"
 trap 'find "$tmp" -delete' EXIT
-mkdir "$tmp/tmp"
+mkdir "$tmp/tmp" "$tmp/stubs"
 
 # clean [name=value...] <command...>: runs it with an environment made here, nothing inherited but
 # PATH. Every Git call goes through it, also the first: an inherited GIT_TRACE*, GIT_DIR or
@@ -25,11 +25,16 @@ commit() { n=$((n + 1)); clean GIT_COMMITTER_DATE="@$((1700000000 + n)) +0000" g
 # repo <name>: makes $r a new repository whose branch main has one commit.
 repo() { r="$tmp/$1"; git init -q -b main "$r"; commit; }
 tag() { git -C "$r" tag "$@"; }
+# lose <object id>: removes that loose object from $r.
+lose() { find "$r/.git/objects/${1%"${1#??}"}/${1#??}" -delete; }
 
 fail=0
 ok() { echo "ok   $1"; }
-# run [argument...]: the script in $r; its status in st, its output in out and err.
-run() { st=0; (cd "$r" && clean "$script" "$@") > "$tmp/out" 2> "$tmp/err" || st=$?; }
+# run [argument...]: the script in $r, with $path as its PATH and the one setting in $with added;
+# its status in st, its output in out and err.
+path=$PATH
+with=
+run() { st=0; (cd "$r" && clean PATH="$path" ${with:+"$with"} "$script" "$@") > "$tmp/out" 2> "$tmp/err" || st=$?; }
 bad() { echo "FAIL $1 (status $st, want $2)"; sed 's/^/     out: /' "$tmp/out"; sed 's/^/     err: /' "$tmp/err"; fail=1; }
 # gives <check> <name> [argument...]: status 0 and exactly that one line on stdout.
 gives() {
@@ -41,6 +46,18 @@ refuses() {
     c=$1 why=$2; shift 2; run "$@"
     if [ "$st" -ne 0 ] && [ ! -s "$tmp/out" ] && grep -qF -- "$why" "$tmp/err"; then ok "$c"; else bad "$c" "a refusal saying '$why'"; fi
 }
+# stub <tool> <argument pattern> [output]: puts a stand-in for the tool first in the script's PATH.
+# A call whose arguments match the pattern prints the output and fails; any other runs the tool.
+stub() {
+    cat > "$tmp/stubs/$1" <<END
+#!/bin/sh
+case "\$*" in $2) printf '%s' '${3-}'; echo 'stand-in $1 failed' >&2; exit 2 ;; esac
+exec '$(unset -f git; command -v "$1")' "\$@"
+END
+    chmod +x "$tmp/stubs/$1"
+    path="$tmp/stubs:$PATH"
+}
+unstub() { find "$tmp/stubs" -type f -delete; path=$PATH; }
 
 repo none
 gives "no tags: the bootstrap name" 0.1.0-pre.194 194
@@ -107,12 +124,127 @@ mkdir "$tmp/plain"; r="$tmp/plain"
 refuses "outside a repository: no bootstrap" "not a git repository" 194
 
 git init -q -b main "$tmp/unborn"; r="$tmp/unborn"
-refuses "a Git error (HEAD has no commit): no bootstrap" "could not list the tags" 194
+refuses "a Git error (HEAD has no commit): no bootstrap" "could not list the tags reachable" 194
 
 repo full
 tag v0.2.0; commit
 git clone -q --depth 1 "file://$tmp/full" "$tmp/depth1"; r="$tmp/depth1"
 refuses "a shallow checkout with no visible tag: no bootstrap" "shallow checkout" 194
+
+# A failed step stops the script. In this repository the right name is 0.2.1.
+repo steps
+tag v0.1.0; commit; tag v0.2.0
+stub grep '*'; stub sed "'-nE '*" 0.1.0
+refuses "a failing release filter: no name" "could not pick the release tags" 194
+unstub; stub sort '*' 0.1.0
+refuses "a sort that prints the lower release and fails: no name" "could not sort" 194
+unstub; stub expr '*' 1
+refuses "a failing patch increment: no name" "could not raise the patch" 194
+unstub; stub git "'rev-parse --is-shallow-repository'" false
+refuses "a failing shallow query: no name" "git rev-parse failed" 194
+unstub; stub git "'rev-parse --symbolic '*"
+refuses "a failing tag ref listing: no name" "could not list the tag refs" 194
+unstub; stub git "'show-ref '*"
+refuses "a failing read of a tag ref: no name" "the tag v0.1.0 cannot be read" 194
+unstub; stub git "'rev-parse --quiet --verify '*"
+refuses "a failing resolution of a tag: no name" "the tag v0.1.0 leads to" 194
+unstub; stub git "'for-each-ref '*" v0.1.0
+refuses "a failing reachability listing: no name" "could not list the tags reachable" 194
+unstub; stub git "'rev-list '*"
+refuses "a failing history walk: no name" "history of HEAD" 194
+unstub; r="$tmp/malformed"
+stub grep '*'; stub sed "'-n '*"
+refuses "a failing look for other v tags: no bootstrap" "could not look for other v tags" 194
+unstub
+
+# A v tag that is there but does not resolve is not a missing tag.
+repo lost
+tag v0.1.0; commit; tag -a -m release v0.2.0
+lose "$(git -C "$r" rev-parse refs/tags/v0.2.0)"
+refuses "a release tag whose tag object is missing: no lower release" "the tag v0.2.0 " 194
+
+repo absent
+echo 1111111111111111111111111111111111111111 > "$r/.git/refs/tags/v0.2.0"
+refuses "a release tag on an object that is not there: no bootstrap" "the tag v0.2.0 " 194
+
+repo behind
+tag v0.1.0
+git -C "$r" checkout -q -b side; commit; tag -a -m release v0.2.0; side=$(git -C "$r" rev-parse HEAD)
+git -C "$r" checkout -q main; git -C "$r" branch -q -D side; lose "$side"
+refuses "a release tag whose commit is gone behind its tag object: no lower release" "the tag v0.2.0 " 194
+
+repo garbled
+tag v0.1.0
+echo garbage > "$r/.git/refs/tags/v0.2.0"
+refuses "a tag ref file without an object id: no lower release" "the tag v0.2.0 " 194
+with=GIT_REF_PARANOIA=0
+refuses "an inherited GIT_REF_PARANOIA=0 hides no broken tag" "the tag v0.2.0 " 194
+with=
+git -C "$r" update-ref refs/heads/refs/tags/v0.2.0 HEAD
+refuses "a branch with the tag's full ref name does not stand in for it" "the tag v0.2.0 " 194
+
+repo others
+tag v0.1.0
+tag v9.0.0 "$(echo x | git -C "$r" hash-object -w --stdin)"
+gives "a v tag on a blob changes nothing" 0.1.1-pre.194 194
+echo 1111111111111111111111111111111111111111 > "$r/.git/refs/tags/dev-gone"
+gives "a broken tag that is no v tag changes nothing" 0.1.1-pre.194 194
+
+repo gap
+tag v0.1.0; commit; middle=$(git -C "$r" rev-parse HEAD); commit; lose "$middle"
+refuses "a commit missing from the history of HEAD: no bootstrap" "history of HEAD" 194
+
+# Partial clones (not shallow) of a repository made here. Their upload-pack leaves a mark, so every
+# fetch shows.
+repo source
+tag -a -m release v0.1.0; commit; commit
+git -C "$r" checkout -q -b side; commit; side=$(git -C "$r" rev-parse HEAD); git -C "$r" checkout -q main
+git -C "$r" config uploadpack.allowFilter true
+printf '#!/bin/sh\n: > "%s"\nexec git upload-pack "$@"\n' "$tmp/fetched" > "$tmp/upload-pack"
+chmod +x "$tmp/upload-pack"
+# partial <name> <clone option...>: makes $r a partial clone of source.
+partial() {
+    r="$tmp/$1"; shift
+    git clone -q --no-checkout "$@" "file://$tmp/source" "$r"
+    git -C "$r" config remote.origin.uploadpack "'$tmp/upload-pack'"
+}
+# unfetched <check>: the remote's side has not been started.
+unfetched() {
+    if [ ! -e "$tmp/fetched" ]; then ok "$1"; else echo "FAIL $1 (upload-pack ran)"; fail=1; find "$tmp/fetched" -delete; fi
+}
+
+partial trees --filter=tree:0
+gives "a partial clone with the whole history: the name" 0.1.1-pre.194 194
+unfetched "a partial clone with the whole history: nothing is fetched"
+
+partial commits --filter=object:type=tag
+refuses "a partial clone without an older commit: no bootstrap" "history of HEAD" 194
+unfetched "a partial clone without an older commit: nothing is fetched"
+
+partial narrow --filter=blob:none --single-branch
+echo "$side" > "$r/.git/refs/tags/v0.9.0"
+refuses "a release tag on a commit only the remote has: no lower release" "the tag v0.9.0 " 194
+unfetched "a release tag on a commit only the remote has: nothing is fetched"
+# Without the script's own settings Git does fetch it, so the marks above could have appeared.
+partial control --filter=blob:none --single-branch
+git -C "$r" cat-file -e "$side" || :
+if [ -e "$tmp/fetched" ]; then ok "control: Git alone fetches such a commit"; else echo "FAIL control: Git alone fetches such a commit (no mark)"; fail=1; fi
+
+# What the script hands to each of its Git calls, when its caller allows fetching.
+r="$tmp/release"
+cat > "$tmp/stubs/git" <<END
+#!/bin/sh
+echo "lazy=\${GIT_NO_LAZY_FETCH-unset} protocols=\${GIT_ALLOW_PROTOCOL-unset}" >> '$tmp/calls'
+exec '$(unset -f git; command -v git)' "\$@"
+END
+chmod +x "$tmp/stubs/git"
+path="$tmp/stubs:$PATH" with=GIT_NO_LAZY_FETCH=0
+run 194
+c="every Git call has lazy fetching off and no transport allowed"
+if [ "$st" -eq 0 ] && [ -s "$tmp/calls" ] && ! grep -qvx 'lazy=1 protocols=' "$tmp/calls"; then ok "$c"; else
+    bad "$c" "status 0 and only 'lazy=1 protocols='"; if [ -f "$tmp/calls" ]; then sort "$tmp/calls" | uniq -c; fi
+fi
+unstub; with=
 
 # This test again, started where Git's tracing, redirection and configuration all point outside
 # the directory it makes for itself: it passes and writes nothing there.
