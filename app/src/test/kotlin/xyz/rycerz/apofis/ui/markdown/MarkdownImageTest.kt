@@ -46,6 +46,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import xyz.rycerz.apofis.chat.AssistantReply
+import xyz.rycerz.apofis.chat.UserMessage
 import xyz.rycerz.apofis.images.Decoded
 import xyz.rycerz.apofis.images.ImageFailure
 import xyz.rycerz.apofis.images.ImageInput
@@ -57,6 +58,7 @@ import xyz.rycerz.apofis.ui.FIXED_NOW
 import xyz.rycerz.apofis.ui.chat.ChatRows
 import xyz.rycerz.apofis.ui.chat.TextBlock
 import xyz.rycerz.apofis.ui.chat.TextRow
+import xyz.rycerz.apofis.ui.chat.parseBlocks
 import xyz.rycerz.apofis.ui.image.ImageThumb
 import xyz.rycerz.apofis.ui.image.LocalImageOpen
 import xyz.rycerz.apofis.ui.image.LocalImageStore
@@ -71,6 +73,7 @@ import org.junit.Assert.assertNull
 import xyz.rycerz.apofis.run.Connection
 import xyz.rycerz.apofis.run.LiveReply
 import xyz.rycerz.apofis.ui.chat.Work
+import xyz.rycerz.apofis.ui.chat.finalChunks
 import xyz.rycerz.apofis.ui.chat.finalImage
 import xyz.rycerz.apofis.ui.chat.withLive
 import xyz.rycerz.apofis.ui.image.rememberDecoded
@@ -514,7 +517,7 @@ class MarkdownImageTest {
         assertTrue(finished.none { (it.chunk as? DisplayChunk.Blocks)?.blocks.orEmpty().any { b -> b is MdBlock.Image } })
     }
 
-    /** What the parser calls one image paragraph is one, however it is written; anything more stays literal. */
+    /** A single supported data image becomes a tile; at finish an image with more text becomes a paragraph of its alt and the remaining text. */
     @Test
     fun aFinishedReplysLastImageIsWhatTheParserSays() {
         val url = dataUrl(onebitPng(4, 4, filler = 8_000))
@@ -523,8 +526,13 @@ class MarkdownImageTest {
         assertEquals("one leading space", 1, finishedTiles(" ![late]($url)"))
         assertEquals("an escaped closing bracket in the alt", 1, finishedTiles("![a\\]b]($url)"))
         assertEquals("a title", 1, finishedTiles("![late]($url \"A title\")"))
-        // An image and more text in the block: the literal rows of today, not a parsed paragraph.
-        assertTrue(finished("![late]($url)\nand more text").any { (it.chunk as? DisplayChunk.Literal)?.text?.contains("and more text") == true })
+        // An image and more text in the block, over the live cutoff: parsed at finish (P05). The image is its alt text and
+        // the base64 is gone; the block before it is unchanged.
+        val mixed = finished("![late]($url)\nand more text")
+        assertEquals(listOf("r1/b0/c0", "r1/b1/c0"), mixed.map { it.key })
+        assertEquals(DisplayChunk.Blocks(listOf(MdBlock.Paragraph(MdText("Here:", emptyList())))), mixed[0].chunk)
+        assertEquals(DisplayChunk.Blocks(listOf(MdBlock.Paragraph(MdText("late\nand more text", emptyList())))), mixed[1].chunk)
+        assertTrue(mixed.none { "data:image" in it.chunk.toString() })
     }
 
     /** Over the parser's bounds a finished last block is judged on its range alone: nothing is copied or parsed. */
@@ -539,6 +547,41 @@ class MarkdownImageTest {
         for (text in listOf(source(25_000, 'x'), source(10_000, '['))) {
             val block = LogicalBlock(0, 0, text.length, BlockKind.TEXT, "", stable = false, fenceClosed = false, BlockMode.LITERAL, text.length)
             assertNull(finalImage(text, block))
+            assertNull(finalChunks(text, block))
         }
+    }
+
+    /**
+     * A finished reply's last block over the live cutoff is parsed (P05): an image the parser cannot show (here an SVG
+     * `data:` URL) is the placeholder of its alt text, with no link, no decode and no viewer. While the chat is open it
+     * stays literal: only a supported image is drawn early. A data image draws only while its block is within 20,000
+     * characters.
+     */
+    @Test
+    fun anUnsupportedFinalImageIsThePlaceholderAtFinish() {
+        val t = "![chart](data:image/svg+xml;base64," + "A".repeat(9_000) + ")"
+        assertEquals(9_036, t.length)
+        val placeholder = listOf(DisplayChunk.Blocks(listOf(MdBlock.Image("chart", "", ""))))
+        val finished = rows(t).map { it.chunk }
+        assertEquals(placeholder, finished)
+        assertEquals(finished, rows("$t\n\n").map { it.chunk })
+        val chat = ChatRows(ZoneOffset.UTC)
+        val asked = UserMessage("u1", "go", false, FIXED_NOW, runId = "run")
+        val reply = AssistantReply("r1", emptyList(), t, FIXED_NOW)
+        fun shown(send: UserMessage) = chat.rows(listOf(send, reply)).filterIsInstance<TextRow>().map { it.chunk }
+        val open = shown(asked)
+        assertTrue("literal while open", open.isNotEmpty() && open.all { it is DisplayChunk.Literal })
+        assertEquals(displayChunks(t, parseBlocks(t).single()), open)
+        assertEquals("the placeholder at settlement", placeholder, shown(asked.copy(runId = null)))
+        val decodes = Work.imageDecodes
+        show(t)
+        rule.waitForIdle()
+        assertTrue(exists(hasText("chart")))
+        assertFalse("the placeholder is not clickable", exists(hasText("chart") and hasClickAction()))
+        rule.onNode(hasText("chart")).performClick()
+        rule.waitForIdle()
+        assertTrue("$links", links.isEmpty())
+        assertTrue("$opened", opened.isEmpty())
+        assertEquals(decodes, Work.imageDecodes)
     }
 }
