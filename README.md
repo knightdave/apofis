@@ -39,9 +39,9 @@ Install and update with [Obtainium](https://github.com/ImranR98/Obtainium):
 - Open on the phone: `obtainium://add/https://github.com/knightdave/apofis`
 - Or add the repository URL in Obtainium by hand: https://github.com/knightdave/apofis
 
-APKs are published on the [Releases](https://github.com/knightdave/apofis/releases) page. Every push to `main` triggers a pre-release build (`0.1.0-pre.N`, tag `pre-N`); normal releases are signed tags `v*`.
+APKs are published on the [Releases](https://github.com/knightdave/apofis/releases) page. Each push to `main` triggers a pre-release build named for the next patch, for example `0.2.1-pre.N` after `v0.2.0`, with tag `pre-N`. Here `N` is the CI run number. Normal releases use signed tags named `vX.Y.Z`.
 
-Once 0.1.0 is published, and before checking for the update, open the app's settings in Obtainium, turn off "Include prereleases" and turn on "Verify the 'latest' tag", so Obtainium follows normal releases only. A phone that runs a pre-release with a higher versionCode than 0.1.0 cannot install 0.1.0 over it; it gets the next normal release instead.
+To follow normal releases only, open the app's settings in Obtainium, turn off "Include prereleases" and turn on "Verify the 'latest' tag" before checking for updates. If your installed pre-release has a higher versionCode than the latest normal release, Android will not install that release over it. Wait for a normal release with a higher versionCode.
 
 ## Temporary chats left on the server
 
