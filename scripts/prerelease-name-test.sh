@@ -30,11 +30,12 @@ lose() { find "$r/.git/objects/${1%"${1#??}"}/${1#??}" -delete; }
 
 fail=0
 ok() { echo "ok   $1"; }
-# run [argument...]: the script in $r, with $path as its PATH and the one setting in $with added;
-# its status in st, its output in out and err.
+# run [argument...]: the script in $r, with $path as its PATH and the settings in $with added
+# (name=value words without spaces); its status in st, its output in out and err.
 path=$PATH
 with=
-run() { st=0; (cd "$r" && clean PATH="$path" ${with:+"$with"} "$script" "$@") > "$tmp/out" 2> "$tmp/err" || st=$?; }
+# shellcheck disable=SC2086 # $with is a list of settings
+run() { st=0; (cd "$r" && clean PATH="$path" $with "$script" "$@") > "$tmp/out" 2> "$tmp/err" || st=$?; }
 bad() { echo "FAIL $1 (status $st, want $2)"; sed 's/^/     out: /' "$tmp/out"; sed 's/^/     err: /' "$tmp/err"; fail=1; }
 # gives <check> <name> [argument...]: status 0 and exactly that one line on stdout.
 gives() {
@@ -194,6 +195,14 @@ repo gap
 tag v0.1.0; commit; middle=$(git -C "$r" rev-parse HEAD); commit; lose "$middle"
 refuses "a commit missing from the history of HEAD: no bootstrap" "history of HEAD" 194
 
+# A replacement object changes what Git shows, not the history of the build commit.
+repo replaced
+tag v0.5.0; commit
+git -C "$r" replace --graft HEAD
+c="control: Git alone sees HEAD without its parent"
+if [ "$(git -C "$r" rev-list --count HEAD)" = 1 ]; then ok "$c"; else echo "FAIL $c"; fail=1; fi
+gives "a replacement that makes HEAD a root hides no release" 0.5.1-pre.194 194
+
 # Partial clones (not shallow) of a repository made here. Their upload-pack leaves a mark, so every
 # fetch shows.
 repo source
@@ -230,19 +239,20 @@ partial control --filter=blob:none --single-branch
 git -C "$r" cat-file -e "$side" || :
 if [ -e "$tmp/fetched" ]; then ok "control: Git alone fetches such a commit"; else echo "FAIL control: Git alone fetches such a commit (no mark)"; fail=1; fi
 
-# What the script hands to each of its Git calls, when its caller allows fetching.
+# What the script hands to each of its Git calls, when its caller allows fetching and sets the
+# replacement setting to 0.
 r="$tmp/release"
 cat > "$tmp/stubs/git" <<END
 #!/bin/sh
-echo "lazy=\${GIT_NO_LAZY_FETCH-unset} protocols=\${GIT_ALLOW_PROTOCOL-unset}" >> '$tmp/calls'
+echo "lazy=\${GIT_NO_LAZY_FETCH-unset} protocols=\${GIT_ALLOW_PROTOCOL-unset} no_replace=\${GIT_NO_REPLACE_OBJECTS-unset}" >> '$tmp/calls'
 exec '$(unset -f git; command -v git)' "\$@"
 END
 chmod +x "$tmp/stubs/git"
-path="$tmp/stubs:$PATH" with=GIT_NO_LAZY_FETCH=0
+path="$tmp/stubs:$PATH" with="GIT_NO_LAZY_FETCH=0 GIT_NO_REPLACE_OBJECTS=0"
 run 194
-c="every Git call has lazy fetching off and no transport allowed"
-if [ "$st" -eq 0 ] && [ -s "$tmp/calls" ] && ! grep -qvx 'lazy=1 protocols=' "$tmp/calls"; then ok "$c"; else
-    bad "$c" "status 0 and only 'lazy=1 protocols='"; if [ -f "$tmp/calls" ]; then sort "$tmp/calls" | uniq -c; fi
+c="every Git call has lazy fetching off, no transport allowed and replacement objects off"
+if [ "$st" -eq 0 ] && [ -s "$tmp/calls" ] && ! grep -qvx 'lazy=1 protocols= no_replace=1' "$tmp/calls"; then ok "$c"; else
+    bad "$c" "status 0 and only 'lazy=1 protocols= no_replace=1'"; if [ -f "$tmp/calls" ]; then sort "$tmp/calls" | uniq -c; fi
 fi
 unstub; with=
 
