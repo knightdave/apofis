@@ -57,6 +57,12 @@ class MarkdownAutolinkTest {
             row("\\<https://a.b\\>", para("<https://a.b>", link(1, 12, "https://a.b"))),
             // The angle autolink is the parser's own link: exactly one, never a second one over it.
             row("<https://a.b>", para("https://a.b", link(0, 11, "https://a.b"))),
+            // Two in one run, and two in one container with a style between them.
+            literal("see https://a.example and https://b.example", link(4, 21, "https://a.example"), link(26, 43, "https://b.example")),
+            row(
+                "https://a.example *x* https://b.example",
+                para("https://a.example x https://b.example", link(0, 17, "https://a.example"), emphasis(18, 19), link(20, 37, "https://b.example")),
+            ),
         )
     }
 
@@ -76,6 +82,14 @@ class MarkdownAutolinkTest {
             literal("<b>see https://a.example"),
             literal("see https://a.example </b> and $b", link(31, 48, b)),
             literal("<b> see https://a.b now </b>"),
+            // A region holds across a soft and a hard line break of its container.
+            literal("before <b>one\nsee https://a.example now</b> after $b", link(50, 67, b)),
+            row("before <b>one  \nsee https://a.example now</b> after $b", para("before <b>one\nsee https://a.example now</b> after $b", link(50, 67, b))),
+            // Without a closer, which would exclude the text before it whatever the break did.
+            literal("<b>one\nsee https://a.example"),
+            row("<b>one  \nsee https://a.example", para("<b>one\nsee https://a.example")),
+            // Each open tag of one name counts: the second `</b>` crosses `<i>`.
+            literal("x <b><b></b><i>x</b></i></b> after $b"),
             // The stray closer excludes both earlier text nodes, not only the last.
             row(
                 "see https://a.example *x* and https://c.example </b> and $b",
@@ -229,6 +243,18 @@ class MarkdownAutolinkTest {
     }
 
     // ---- Added to the specification's tests ----
+
+    /** A tap opens what the recognizer made of the address: `https://` before `www.`, the scheme in lower case (A17). */
+    @Test
+    fun theTargetIsTheRecognizersNotTheShownLabel() {
+        check(
+            literal("www.c.de", link(0, 8, "https://www.c.de")),
+            literal("HTTPS://A.B", link(0, 11, "https://A.B")),
+            // Styled and followed by a full stop: found only if the tail is read for these starts too.
+            row("**www.a.example**.", para("www.a.example.", strong(0, 13), link(0, 13, "https://www.a.example"))),
+            row("**HTTPS://a.b**.", para("HTTPS://a.b.", strong(0, 11), link(0, 11, "https://a.b"))),
+        )
+    }
 
     /**
      * In a table cell `\|` shows as `|`, and the source spans of the cell's text are one unit short for each. A shortfall
