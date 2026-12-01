@@ -33,6 +33,7 @@ internal fun isSentenceTrail(c: Char): Boolean = c in SENTENCE_END
  * ends before the first terminator (A4). Sentence punctuation, an unmatched closer and a closing delimiter are left
  * out of the label (A5, A6), and markup around an address makes it plain (A30). A token that reaches the end of the
  * text emits nothing unless [openEnd] is set (A7). A label longer than [BARE_LINK_MAX_CHARS] is plain, never cut (A8).
+ * A start that is refused, whatever refused it, keeps its whole token plain: nothing inside it begins another address.
  * [BareLink.url] is what [safeUrl] accepts, with `https://` added to a `www.` address that shows its own host (A9).
  * One forward pass: every character is read a constant number of times.
  */
@@ -49,15 +50,18 @@ internal fun bareLinks(text: CharSequence, openStart: Boolean = true, openEnd: B
     var i = 0
     while (i < n) {
         var next = i + 1
-        if (startsAddress(text, i) && (i > 0 || openStart) && (i == 0 || isBareLinkBoundary(text[i - 1]))) {
+        if (startsAddress(text, i)) {
             var t = i
             while (t < n && !isBareLinkTerminator(text[t])) t++
-            val e = trimmedEnd(text, i, t, runOf, run)
-            val last = text[e - 1]
-            val before = when (last) { '*' -> stars; '_' -> underscores; '~' -> tildes; else -> 0 }
-            val refused = (t == n && !openEnd) || e - i > BARE_LINK_MAX_CHARS || (runOf != last && before % 2 == 1)
-            if (!refused) target(text.subSequence(i, e).toString())?.let { out += BareLink(i, e, it) }
-            next = t // the pass goes on where the token ends, never inside it (A10)
+            if ((i > 0 || openStart) && (i == 0 || isBareLinkBoundary(text[i - 1]))) {
+                val e = trimmedEnd(text, i, t, runOf, run)
+                val last = text[e - 1]
+                val before = when (last) { '*' -> stars; '_' -> underscores; '~' -> tildes; else -> 0 }
+                val refused = (t == n && !openEnd) || e - i > BARE_LINK_MAX_CHARS || (runOf != last && before % 2 == 1)
+                if (!refused) target(text.subSequence(i, e).toString())?.let { out += BareLink(i, e, it) }
+            }
+            // The pass goes on where the token ends, never inside it, whether or not it linked (A2, A3, A10).
+            next = t
         }
         while (i < next) {
             when (text[i]) { '*' -> stars++; '_' -> underscores++; '~' -> tildes++ }

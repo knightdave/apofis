@@ -192,6 +192,26 @@ class BareLinksTest {
     }
 
     @Test
+    fun refusedStartKeepsItsTokenPlain() {
+        // A start that A2 or A3 refuses claims its token up to the next terminator: an opening inside it starts nothing.
+        val refused = listOf(
+            "xhttps://a.b/(www.c.de" to true,
+            "URL:https://a.example/?u='https://b.example" to true,
+            "https://a.b/(www.c.de" to false, // refused by openStart
+        )
+        val linked = refused.filter { (text, openStart) -> bareLinks(text, openStart = openStart).isNotEmpty() }
+        assertEquals(emptyList<Pair<String, Boolean>>(), linked)
+        one(
+            // Only an A1 start claims a token: an opening in ordinary text still counts.
+            Row("x(www.c.de", 2, 10, "https://www.c.de", label = "www.c.de"),
+            // The pass goes on at the terminator.
+            Row("xhttps://a.b/(www.c.de www.example.com", 23, 38, "https://www.example.com", label = "www.example.com"),
+        )
+        // The delimiters of a refused token are counted too (A30).
+        none("xhttps://a.b/_ https://a.example/x_")
+    }
+
+    @Test
     fun refusedSchemesAndHosts() {
         // A1: only the three starts. A9: a scheme address must pass safeUrl, so a raw Unicode host is refused.
         none(
