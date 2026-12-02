@@ -58,12 +58,12 @@ fun Modifier.claimSideways(owns: () -> Boolean = { true }): Modifier = pointerIn
  * down for the long-press timeout; until then nothing is called and nothing is consumed. The press is cancelled, and
  * the rest of that gesture never fires, when the finger lifts, moves past the slop (any sample of a batched move
  * counts, not only its last), is cancelled, another finger is down anywhere in this window (also on another element: a
- * gesture that starts with a second finger never starts; a finger in another window, such as the keyboard, is not seen), or another handler consumes a change of it (also later, as a handler
- * below this element may in its own Final pass, after this element has read it). At the timeout [onLongPress] says
- * whether the screen took it. If not, nothing else happens and nothing is consumed. If so, every further change of the
- * gesture is consumed before any child sees it (the Initial pass) until all fingers are up: a link under the finger
- * does not open on that release and nothing scrolls. The original down is neither consumed nor checked: a child (a
- * link) may have taken it. No semantics.
+ * gesture that starts with a second finger never starts; a finger in another window, such as the keyboard, is not
+ * seen), or another handler consumes a change of it (also later, as a handler below this element may in its own Final
+ * pass, after this element has read it). At the timeout [onLongPress] says whether the screen took it. If not, nothing
+ * else happens and nothing is consumed. If so, every further change of the gesture is consumed before any child sees it
+ * (the Initial pass) until all fingers are up: a link under the finger does not open on that release and nothing
+ * scrolls. The original down is neither consumed nor checked: a child (a link) may have taken it. No semantics.
  */
 internal fun Modifier.textLongPress(onLongPress: () -> Boolean): Modifier = pointerInput(onLongPress) {
     awaitEachGesture {
