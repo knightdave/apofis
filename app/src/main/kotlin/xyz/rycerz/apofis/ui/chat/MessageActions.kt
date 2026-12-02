@@ -51,6 +51,7 @@ import xyz.rycerz.apofis.ui.markdown.MAX_CLIP_CHARS
 import xyz.rycerz.apofis.ui.markdown.copyText
 import xyz.rycerz.apofis.ui.theme.ApofisIconButton
 import xyz.rycerz.apofis.ui.theme.ApofisTheme
+import xyz.rycerz.apofis.ui.theme.Haptics
 import xyz.rycerz.apofis.ui.theme.wash
 
 // ---- bounded pieces of long text
@@ -158,8 +159,33 @@ internal class TapGuard(
     }
 }
 
-/** What the action rows of one list need: the transcript as the owner holds it now (read at action time), Select and the guard. */
-internal class RowActions(val current: () -> List<ChatItem>, val onSelect: (String) -> Unit, val guard: TapGuard = TapGuard())
+/**
+ * What the action rows of one list need: the transcript as the owner holds it now (read at action time), Select, the
+ * guard, and [accept], the screen's answer to a Select (tests and previews accept).
+ */
+internal class RowActions(
+    val current: () -> List<ChatItem>,
+    val onSelect: (String) -> Unit,
+    val guard: TapGuard = TapGuard(),
+    val accept: (String) -> Boolean = { onSelect(it); true },
+)
+
+/**
+ * The one Select step of the footer button and the long press. False, and nothing spent, unless the guard allows it,
+ * the message qualifies now ([actionable]) and the screen accepts it ([RowActions.accept]); only then does the guard
+ * run. So a refusal on either path never suppresses an immediate valid action on either.
+ */
+internal fun RowActions.selectNow(key: String): Boolean {
+    val id = "select:$key"
+    if (!guard.allows(id)) return false
+    if (actionable(current(), key) == null) return false
+    if (!accept(key)) return false
+    guard.ran(id)
+    return true
+}
+
+/** A long press on message [key]: Select as above, and the platform's long-press feedback once, only when accepted. */
+internal fun RowActions.longPressSelect(key: String, haptics: Haptics): Boolean = selectNow(key).also { if (it) haptics.longPress() }
 
 // ---- the row
 
@@ -191,13 +217,7 @@ internal fun MessageActionRow(drawn: ChatItem, actions: RowActions, modifier: Mo
                     taps++
                 }
             }
-            ActionButton(R.drawable.lucide_text_select, R.string.chat_select, drawn) { item ->
-                val id = "select:${item.key}"
-                if (!actions.guard.allows(id)) return@ActionButton
-                if (actionable(actions.current(), item.key) == null) return@ActionButton
-                actions.guard.ran(id)
-                actions.onSelect(item.key)
-            }
+            ActionButton(R.drawable.lucide_text_select, R.string.chat_select, drawn) { item -> actions.selectNow(item.key) }
         }
         note?.let {
             Text(

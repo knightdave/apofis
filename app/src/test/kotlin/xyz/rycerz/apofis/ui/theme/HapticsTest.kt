@@ -42,6 +42,33 @@ class HapticsTest {
     }
 
     @Test
+    fun longPressIsThePlatformConstantUnderTheSwitch() {
+        val calls = mutableListOf<Int>()
+        var enabled = true
+        val haptics = ViewHaptics({ calls += it; true }, { enabled })
+        haptics.longPress()
+        assertEquals("the platform's own long-press feedback, not the light key", listOf(HapticFeedbackConstants.LONG_PRESS), calls)
+        enabled = false
+        haptics.longPress()
+        assertEquals("the app switch is on top of the system setting", 1, calls.size)
+        enabled = true
+        haptics.longPress()
+        assertEquals(listOf(HapticFeedbackConstants.LONG_PRESS, HapticFeedbackConstants.LONG_PRESS), calls)
+
+        // A fake that knows no long press (every test's fake, the theme's default) gets the light pulse.
+        var lights = 0
+        val plain = object : Haptics {
+            override fun light() {
+                lights++
+            }
+
+            override fun selection() = Unit
+        }
+        plain.longPress()
+        assertEquals(1, lights)
+    }
+
+    @Test
     fun drawerLongPressFiresOnce() {
         val calls = mutableListOf<Int>()
         val builtIn = mutableListOf<HapticFeedbackType>()

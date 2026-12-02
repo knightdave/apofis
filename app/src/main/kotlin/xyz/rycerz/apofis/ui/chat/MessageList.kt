@@ -1078,6 +1078,7 @@ internal fun MessageList(
     onLink: (String) -> Unit = {},
     onSelect: (String) -> Unit = {},
     current: (() -> List<ChatItem>)? = null,
+    acceptSelect: ((String) -> Boolean)? = null, // the screen's answer to a Select of that key; none: every Select is taken (tests, previews)
     onRevealGrew: () -> Unit = {}, // what the run shows at the bottom grew (see below); called after the change is applied
 ) {
     val builder = remember(zone) { ChatRows(zone) }
@@ -1126,7 +1127,10 @@ internal fun MessageList(
     // Copy and Select check the transcript as it is at action time: the owner's current state when given.
     val onSelectNow by rememberUpdatedState(onSelect)
     val currentNow by rememberUpdatedState(current)
-    val rowActions = remember { RowActions({ currentNow?.invoke() ?: latest }, { onSelectNow(it) }) }
+    val acceptNow by rememberUpdatedState(acceptSelect)
+    val rowActions = remember {
+        RowActions({ currentNow?.invoke() ?: latest }, { onSelectNow(it) }, accept = { acceptNow?.invoke(it) ?: run { onSelectNow(it); true } })
+    }
     // No reply has actions while a run is live or unsettled: once per transcript, not per token.
     val active = live != null || head.anyUnsettled
     Box(modifier.fillMaxSize()) {
