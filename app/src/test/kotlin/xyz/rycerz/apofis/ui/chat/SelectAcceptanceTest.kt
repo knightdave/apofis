@@ -98,18 +98,21 @@ class SelectAcceptanceTest {
         val asked = ArrayList<String>()
         fun rowActions(items: List<ChatItem>) = RowActions({ items }, {}, TapGuard({ clock }, 300), accept = { asked += it; allow })
 
-        val one = rowActions(listOf(reply("r1", "a")))
+        val one = rowActions(listOf(reply("r1", "a"), reply("r2", "b")))
         assertFalse("the screen refuses", one.selectNow("r1"))
         assertEquals("the screen was asked", listOf("r1"), asked)
         assertTrue("a refusal spends nothing", one.guard.allows("select:r1"))
         allow = true
         assertTrue("the screen accepts", one.selectNow("r1"))
         assertEquals(listOf("r1", "r1"), asked)
-        clock += 299
+        clock = 1001
+        assertTrue("another message's Select has a guard of its own", one.selectNow("r2"))
+        assertTrue("and Copy on the first message is another action: still allowed", one.guard.allows("copy:r1"))
+        clock = 1299
         asked.clear()
         assertFalse("inside the double-tap window", one.selectNow("r1"))
         assertTrue("the screen is not asked inside the window", asked.isEmpty())
-        clock += 1
+        clock = 1300
         assertTrue("at the window's end", one.selectNow("r1"))
         assertEquals(listOf("r1"), asked)
 
@@ -336,6 +339,31 @@ class SelectAcceptanceTest {
         tapSelect() // at once: the refusal spent no guard
         rule.waitForIdle()
         assertEquals("settled: one dialog", 1, dialogs())
+        assertEquals(1, inDialog("x"))
+    }
+
+    @Test
+    fun theScreenSearchesOnlyTheStoredHeadOfAJoinedList() {
+        val r1 = reply("r1", "x")
+        val settled = state(listOf(r1))
+        // The same message in the tail of a joined list (the live part) and not in its stored head: the dialog searches the
+        // head only, so it could not show this key.
+        val tailOnly = settled.copy(items = Joined(emptyList(), listOf(r1)))
+        // A joined list equals the plain list of the same items, and an equal state would not recompose the screen: the title differs.
+        val inHead = settled.copy(title = "Chat in the head")
+        var shown by mutableStateOf(tailOnly)
+        rule.setContent {
+            Themed { ChatScreen(shown, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY) }
+        }
+        rule.waitForIdle()
+        tapSelect()
+        rule.waitForIdle()
+        assertEquals("a key found only in the tail: refused, no dialog", 0, dialogs())
+        shown = inHead // the stored head holds it now
+        rule.waitForIdle()
+        tapSelect() // at once: the refusal spent no guard
+        rule.waitForIdle()
+        assertEquals("in the stored head: one dialog", 1, dialogs())
         assertEquals(1, inDialog("x"))
     }
 

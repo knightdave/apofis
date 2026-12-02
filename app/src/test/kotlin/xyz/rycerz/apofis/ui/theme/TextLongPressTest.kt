@@ -159,8 +159,6 @@ class TextLongPressTest {
 
     private fun textNodes() = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNodes()
 
-    private fun textNode() = textNodes().single()
-
     private fun layoutOf(node: SemanticsNode): TextLayoutResult =
         ArrayList<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
 
@@ -496,19 +494,34 @@ class TextLongPressTest {
         provided = false
         show()
         val glyphs = listOf(named to glyph("site"), bare to glyph("example.org/x"))
+        val edges = listOf(named to glyph("site", 3), bare to glyph("example.org/x", 12)) // the last glyph of each link
+        // Text that is no link: the space right after the bare link and the first glyph of "see". Not the space right after the
+        // short named link: a tap there opened that link (measured, provider on), as a 48 dp minimum touch target would.
+        val outside = listOf(glyph(" now", 0), glyph("see", 0))
         fun linksDuring(action: () -> Unit): List<String> {
             val before = links.size
             action()
             return links.drop(before)
         }
+        // Down at [p], held past the timeout, up: what the opener logged while the finger was still down, then what the release added.
+        fun holdSplit(p: Offset): Pair<List<String>, List<String>> {
+            val before = links.size
+            pointerDown(p)
+            advance(timeout + 50)
+            val whileDown = links.drop(before)
+            pointerUp()
+            return whileDown to links.drop(before + whileDown.size)
+        }
 
         // The platform alone: what a real tap and the same hold do to each link with no provider.
         val tapDelta = HashMap<String, List<String>>()
-        val holdDelta = HashMap<String, List<String>>()
+        val holdDelta = HashMap<String, Pair<List<String>, List<String>>>()
         for ((url, p) in glyphs) {
             tapDelta[url] = linksDuring { tap(p) }
             assertEquals("a real tap opens $url", listOf(url), tapDelta[url])
-            holdDelta[url] = linksDuring { hold(p) }
+            holdDelta[url] = holdSplit(p)
+            assertEquals("no provider: nothing opens while the finger is down past the timeout, $url", emptyList<String>(), holdDelta[url]!!.first)
+            assertEquals("no provider: the link opens on release, $url", listOf(url), holdDelta[url]!!.second)
         }
         assertEquals("no provider: nothing is pressed", 0, calls)
 
@@ -516,22 +529,37 @@ class TextLongPressTest {
         provided = true
         answer = true
         frames()
+        // A short tap on text that is no link opens nothing and presses nothing, while a tap on the last glyph of the link right
+        // before it does open it: the point is outside the link, and the tap (its down first, its up last) arrived.
+        for ((url, edge) in edges) assertEquals("a tap on the last glyph of $url opens it", listOf(url), linksDuring { tap(edge) })
+        for (p in outside) {
+            val before = calls
+            val seen = changes.size
+            assertEquals("a tap on text that is no link opens nothing", emptyList<String>(), linksDuring { tap(p) })
+            assertEquals("and presses nothing", before, calls)
+            assertTrue("the tap arrived: its down first, its up last", changes.drop(seen).let { it.size >= 2 && it.first().pressed && !it.last().pressed })
+            val held = holdSplit(p) // the control: the same point held does press, and opens nothing
+            assertEquals("the same point held presses once", before + 1, calls)
+            assertEquals("and opens nothing", emptyList<String>(), held.first + held.second)
+        }
         for ((url, p) in glyphs) {
             val before = calls
             assertEquals("a real tap with a provider, $url", tapDelta[url], linksDuring { tap(p) })
             assertEquals("a tap is no press, $url", before, calls)
-            val held = linksDuring { hold(p) }
+            val (whileDown, onRelease) = holdSplit(p)
             assertEquals("an accepted hold presses once, $url", before + 1, calls)
-            assertEquals("an accepted hold opens no link, $url (the same hold with no provider opened ${holdDelta[url]})", emptyList<String>(), held)
+            assertEquals("an accepted hold opens no link while the finger is down, $url", emptyList<String>(), whileDown)
+            assertEquals("an accepted hold opens no link on release, $url (the same hold with no provider opened ${holdDelta[url]!!.second})", emptyList<String>(), onRelease)
         }
 
-        // Refused: the hold is called once and leaves the link as the platform does.
+        // Refused: the hold is called once and leaves the link as the platform does: nothing while down, the link on release.
         answer = false
         for ((url, p) in glyphs) {
             val before = calls
-            val held = linksDuring { hold(p) }
+            val (whileDown, onRelease) = holdSplit(p)
             assertEquals("a refused hold presses once, $url", before + 1, calls)
-            assertEquals("a refused hold leaves the link to the platform, $url", holdDelta[url], held)
+            assertEquals("a refused hold opens nothing while the finger is down, $url", holdDelta[url]!!.first, whileDown)
+            assertEquals("a refused hold leaves the link to the platform: it opens on release, $url", holdDelta[url]!!.second, onRelease)
         }
     }
 
@@ -553,14 +581,28 @@ class TextLongPressTest {
 
     @Test
     fun noSemanticsAdded() {
-        show()
+        // The paragraph (the two links) and a literal chunk, each under the same provider.
+        mount {
+            CompositionLocalProvider(LocalTextLongPress provides press.takeIf { provided }) {
+                Column {
+                    MarkdownChunk(DisplayChunk.Blocks(parseMarkdown(source, links = true)), onLink = { links += it })
+                    MarkdownChunk(DisplayChunk.Literal("a table the parser kept as text, now"), onLink = { links += it })
+                }
+            }
+        }
         for (provider in listOf(true, false)) {
             provided = provider
             frames()
-            val paragraph = textNode().config
-            assertFalse("a click action with provider=$provider", SemanticsActions.OnClick in paragraph)
-            assertFalse("a long click with provider=$provider", SemanticsActions.OnLongClick in paragraph)
-            assertFalse("custom actions with provider=$provider", SemanticsActions.CustomActions in paragraph)
+            val texts = textNodes()
+            assertEquals("the paragraph and the literal text, provider=$provider", 2, texts.size)
+            val added = ArrayList<String>()
+            for (text in texts) {
+                val of = "'${layoutOf(text).layoutInput.text.text.take(12)}'"
+                if (SemanticsActions.OnClick in text.config) added += "a click action on $of"
+                if (SemanticsActions.OnLongClick in text.config) added += "a long click on $of"
+                if (SemanticsActions.CustomActions in text.config) added += "custom actions on $of"
+            }
+            assertEquals("semantics added to a text with provider=$provider", emptyList<String>(), added)
             val anywhere = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick), useUnmergedTree = true)
             assertEquals("no node of the text has a long click, provider=$provider", 0, anywhere.fetchSemanticsNodes().size)
             val clicks = rule.onAllNodes(hasClickAction(), useUnmergedTree = true).fetchSemanticsNodes()
