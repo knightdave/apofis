@@ -70,7 +70,14 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         // runTest's own limit (60 s by default) must fire after the tests' inner 60 s watchdogs, so a hang names its line.
-        unitTests.all { it.forkEvery = 1; it.systemProperty("kotlinx.coroutines.test.default_timeout", "180s") }
+        unitTests.all {
+            it.forkEvery = 1; it.systemProperty("kotlinx.coroutines.test.default_timeout", "180s")
+            // The runner must show a failed assertion's message and its full exception.
+            it.testLogging {
+                events("failed")
+                exceptionFormat("full")
+            }
+        }
     }
 }
 
