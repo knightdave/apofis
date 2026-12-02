@@ -489,8 +489,9 @@ class TextLongPressTest {
     @Test
     fun linkGlyphsTapOpenAndHoldSelects() {
         // Mounted once, with no provider. The provider is switched on only after real gestures have run: in this
-        // fixture the first gesture on a link after a switch that came before any gesture is lost by the platform
-        // (the link takes the down and never the up), with or without a detector in the chain.
+        // fixture the first gesture on a link after a switch that came before any gesture was lost (observed with the
+        // manual clock and with no detector in the chain; a gesture before it, or the default clock, avoided it). The
+        // cause is not established: it is attributed to neither the platform nor the detector.
         provided = false
         show()
         val glyphs = listOf(named to glyph("site"), bare to glyph("example.org/x"))
