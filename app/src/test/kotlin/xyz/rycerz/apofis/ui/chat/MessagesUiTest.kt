@@ -58,6 +58,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.LayoutInfo
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
@@ -71,7 +72,9 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontFamily
 import xyz.rycerz.apofis.ui.markdown.BlockKind
 import xyz.rycerz.apofis.ui.markdown.DisplayChunk
 import xyz.rycerz.apofis.ui.markdown.MdBlock
@@ -83,9 +86,11 @@ import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.withKeyDown
 import java.time.Duration
 import java.time.ZoneOffset
+import java.util.IdentityHashMap
 import org.robolectric.Shadows.shadowOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -1067,21 +1072,42 @@ class MessagesUiTest {
      */
     private fun replyGlyphNow(): Pair<String, Offset> {
         val root = rule.onRoot().fetchSemanticsNode().boundsInRoot
-        val rows = SemanticsMatcher("a reply row") { it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("reply:") == true }
-        val found = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult) and hasAnyAncestor(rows), useUnmergedTree = true).fetchSemanticsNodes()
-        val points = found.flatMap { node ->
+        val points = textsUnder("reply:").flatMap { (row, node) ->
             val layout = ArrayList<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
             val text = node.layoutInfo.coordinates
             val visible = text.boundsInRoot()
             val shown = layout.layoutInput.text.text
-            val key = generateSequence(node) { it.parent }.mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) }.first { it.startsWith("reply:") }
             shown.indices.filter { !shown[it].isWhitespace() }
                 .map { text.localToRoot(layout.getBoundingBox(it).center) }
                 .filter { visible.contains(it) && unobstructed(it) }
-                .map { key.removePrefix("reply:").substringBefore("/b") to it }
+                .map { row.removePrefix("reply:").substringBefore("/b") to it }
         }
         assertTrue("no reply text is on screen", points.isNotEmpty())
         return points.minBy { (it.second - root.center).getDistance() }
+    }
+
+    /** Every text node under a row whose tag starts with [prefix] (`reply:` or `user:`) that is on screen now, with the tag of its row. */
+    private fun textsUnder(prefix: String): List<Pair<String, SemanticsNode>> {
+        val rows = SemanticsMatcher("a row tagged $prefix") { it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith(prefix) == true }
+        return rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult) and hasAnyAncestor(rows), useUnmergedTree = true).fetchSemanticsNodes()
+            .map { node -> generateSequence(node) { it.parent }.mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) }.first { it.startsWith(prefix) } to node }
+    }
+
+    /**
+     * The first short tap on [label] in the row [tag] opens [url] exactly once, with no dialog and no pulse. The point is a
+     * freshly measured glyph and nothing touched the surface before. A miss comes with the input trace: what the list
+     * received, where the finger went, what the opener got.
+     */
+    private fun assertFirstTapOpens(tag: String, label: String, url: String, what: String) {
+        val point = glyph(tag, label)
+        val before = handler.opened.size
+        val pulsed = pulses.counts()
+        tap(point)
+        val trace = "the list saw ${trace()}, the point was $point, the opener got ${handler.opened.drop(before)}, ${dialogs()} dialogs"
+        assertTrue("$what: the tap arrived at the list, its down first and its up last ($trace)", seen.isNotEmpty() && seen.first().pressed && !seen.last().pressed)
+        assertEquals("$what: the first tap opens $url exactly once ($trace)", listOf(url), handler.opened.drop(before))
+        assertEquals("$what: no dialog", 0, dialogs())
+        assertEquals("$what: no pulse", pulsed, pulses.counts())
     }
 
     private fun dialogs() = rule.onAllNodes(isDialog()).fetchSemanticsNodes().size
@@ -1560,6 +1586,139 @@ class MessagesUiTest {
         hold(glyph("user:p2", "words", 2))
         assertEquals("the first hold after it was sent, on the rule's clock", listOf("p1", "p2"), selects)
         assertEquals(listOf(0, 0, 2), pulses.counts())
+    }
+
+    /** A mounted paragraph as the test can see it: the layout objects of its row and text (identity), and what its text holds. */
+    private class Paragraph(val rowNode: LayoutInfo, val textNode: LayoutInfo, val shown: String, val code: List<String>, val links: List<String>, val clicks: Int) {
+        /** What the text holds, not which nodes carry it. */
+        fun content() = listOf(shown, code, links, clicks)
+    }
+
+    @Test
+    fun theFirstTapAfterAnInlineCodeSpanCompletesOpensTheLinkOnce() {
+        // A short paragraph with an explicit link gains a space and a complete `x`, with no finger down. The row, the chunk
+        // class and the press stay; the same text gains a drawing modifier (the code box) after the press modifier. Two
+        // drives of that change: the streamed reply (the live item), and a stored reply refolded under the same key.
+        val short = "[site](https://example.org) plain"
+        val grown = "$short `x`"
+        val sent = UserMessage("u1", "go", false, FIXED_NOW, runId = "run")
+        val drives = listOf<Triple<String, String, (String) -> ChatUiState>>(
+            Triple("streamed", "reply:live/b0/c0") { text -> state(listOf(sent), LiveReply("run", "running", text, emptyList(), null, Connection.LIVE)) },
+            Triple("stored", "reply:r1/b0/c0") { text -> state(listOf(reply("r1", text))) },
+        )
+        fun paragraph(row: String): Paragraph {
+            val (node, layout) = textsOf(row).single { "site" in it.second.layoutInput.text.text }
+            val text = layout.layoutInput.text
+            return Paragraph(
+                rowNode = rule.onAllNodes(hasTestTag(row), useUnmergedTree = true).fetchSemanticsNodes().single().layoutInfo,
+                textNode = node.layoutInfo,
+                shown = text.text,
+                code = text.spanStyles.filter { it.item.fontFamily == FontFamily.Monospace }.map { text.text.substring(it.start, it.end) },
+                links = text.getLinkAnnotations(0, text.length).map { (it.item as LinkAnnotation.Clickable).tag },
+                clicks = clickNodes(row).size,
+            )
+        }
+        mountScreen(drives.first().third(short))
+        for ((drive, row, shape) in drives) {
+            // The premise: the row key and the chunk class are the same before and after (the press follows the row key).
+            fun rowsOf(text: String) = shape(text).let { s -> ChatRows(ZoneOffset.UTC).rows(s.items, s.live?.text).filterIsInstance<TextRow>().map { it.key to it.chunk.javaClass.simpleName } }
+            assertEquals("one row before and after: the same key, the same chunk class ($drive)", listOf(row.removePrefix("reply:") to "Blocks"), rowsOf(short))
+            assertEquals("the change keeps the row key and the chunk class ($drive)", rowsOf(short), rowsOf(grown))
+            for (auto in listOf(true, false)) {
+                val which = "$drive, auto=$auto"
+                rule.mainClock.autoAdvance = auto
+                // The changed surface: a fresh screen showing the short paragraph, then the change, no finger anywhere.
+                screenState = shape(short)
+                remount()
+                val before = paragraph(row)
+                assertEquals("before: the short paragraph, its link, no code span ($which)", listOf("site plain", emptyList<String>(), listOf(named), 1), before.content())
+                screenState = shape(grown)
+                settle()
+                val after = paragraph(row)
+                assertSame("after: the same row (the very same layout node) ($which)", before.rowNode, after.rowNode)
+                assertSame("after: the same paragraph in it (the very same layout node) ($which)", before.textNode, after.textNode)
+                assertEquals("after: the new inline code span and the surviving link ($which)", listOf("site plain x", listOf("x"), listOf(named), 1), after.content())
+                assertFirstTapOpens(row, "site", named, "after the inline code span completed ($which)")
+                // The control: a fresh surface of the same final shape that never changed.
+                screenState = shape(grown)
+                remount()
+                assertEquals("the fresh surface has the final shape ($which)", after.content(), paragraph(row).content())
+                assertFirstTapOpens(row, "site", named, "a fresh surface of the same final shape ($which)")
+            }
+        }
+    }
+
+    // The list reuses a composition by the content type of its row, and every text row has the same type (as every bubble
+    // has one): a row that scrolls in can be drawn by the very text node that drew another reply a moment before.
+
+    /**
+     * The rows each text node under rows tagged [prefix] has shown so far, in the order it showed them: the witness that a
+     * row is drawn by a composition that drew another row before. The node is told apart by its layout object, not by its
+     * semantics id: the id is made anew when a slot is reused (measured), the layout object is the same.
+     */
+    private fun hostedBy(prefix: String, hosted: MutableMap<LayoutInfo, MutableList<String>>) =
+        textsUnder(prefix).forEach { (row, node) -> hosted.getOrPut(node.layoutInfo) { ArrayList() }.let { if (row !in it) it += row } }
+
+    @Test
+    fun theFirstTapOnALinkInAReusedListSlotOpensItsOwnAddress() {
+        val replies = (1..14).map { reply("r$it", "Reply $it: see [site $it](https://example.org/$it) for the details") }
+        fun row(k: Int) = "reply:r$k/b0/c0"
+        val target = 2
+        mountScreen(state(replies))
+        for (auto in listOf(true, false)) {
+            rule.mainClock.autoAdvance = auto
+            remount()
+            // Towards the oldest reply, one reply at a time, by the semantics scroll action: no finger on anything.
+            val hosted = IdentityHashMap<LayoutInfo, MutableList<String>>()
+            hostedBy("reply:", hosted)
+            for (k in 13 downTo target) {
+                scrollTo(row(k))
+                hostedBy("reply:", hosted)
+            }
+            val text = textsOf(row(target)).single { "see" in it.second.layoutInput.text.text }
+            val shown = hosted.getValue(text.first.layoutInfo)
+            assertTrue("the text node of reply $target showed ${shown.first()} first: a reused slot (it showed $shown), auto=$auto", shown.size > 1 && shown.first() != row(target))
+            assertEquals("the row shows its own link and no other, auto=$auto", 1, clickNodes(row(target)).size)
+            assertFirstTapOpens(row(target), "site $target", "https://example.org/$target", "a reused slot, auto=$auto")
+            // Then one hold on the same row: one Select page for that reply, and no opener call.
+            val opened = handler.opened.size
+            val pulsed = pulses.longPress
+            hold(glyph(row(target), "site $target"))
+            assertEquals("a hold in the reused slot: one Select page, auto=$auto", 1, dialogs())
+            assertEquals("for reply $target, its raw text once, auto=$auto", 1, inDialog(replies[target - 1].text))
+            assertEquals("and no opener call, auto=$auto", opened, handler.opened.size)
+            assertEquals("one pulse, auto=$auto", pulsed + 1, pulses.longPress)
+            back()
+            // The control: the first tap on the newest reply of a fresh surface that was never scrolled.
+            remount()
+            assertFirstTapOpens(row(14), "site 14", "https://example.org/14", "a fresh surface, auto=$auto")
+        }
+    }
+
+    @Test
+    fun theFirstHoldOnAReusedBubbleSelectsItsOwnMessage() {
+        val sent = (1..14).map { UserMessage("u$it", "Question $it about the details", false, FIXED_NOW) }
+        val target = 2
+        mountScreen(state(sent))
+        for (auto in listOf(true, false)) {
+            rule.mainClock.autoAdvance = auto
+            remount()
+            val hosted = IdentityHashMap<LayoutInfo, MutableList<String>>()
+            hostedBy("user:", hosted)
+            for (k in 13 downTo target) {
+                scrollTo("user:u$k")
+                hostedBy("user:", hosted)
+            }
+            val text = textsOf("user:u$target").single { "about" in it.second.layoutInput.text.text }
+            val shown = hosted.getValue(text.first.layoutInfo)
+            assertTrue("the text node of bubble $target showed ${shown.first()} first: a reused slot (it showed $shown), auto=$auto", shown.size > 1 && shown.first() != "user:u$target")
+            val pulsed = pulses.longPress
+            hold(glyph("user:u$target", "about", 2)) // the first gesture on this surface
+            assertEquals("the first hold on the reused bubble: one Select page, auto=$auto", 1, dialogs())
+            assertEquals("for its own message, auto=$auto", 1, inDialog(sent[target - 1].text))
+            assertEquals("one pulse, auto=$auto", pulsed + 1, pulses.longPress)
+            back()
+        }
     }
 
     // ---- what takes no press, and what must keep working under it
