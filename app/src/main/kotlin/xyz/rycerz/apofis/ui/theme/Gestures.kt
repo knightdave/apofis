@@ -57,8 +57,8 @@ fun Modifier.claimSideways(owns: () -> Boolean = { true }): Modifier = pointerIn
  * A long press on this element, for [onLongPress] to take or refuse. One finger stays within the touch slop of its
  * down for the long-press timeout; until then nothing is called and nothing is consumed. The press is cancelled, and
  * the rest of that gesture never fires, when the finger lifts, moves past the slop (any sample of a batched move
- * counts, not only its last), is cancelled, another finger is down anywhere (also on another element: a gesture that
- * starts with a second finger never starts), or another handler consumes a change of it (also later, as a handler
+ * counts, not only its last), is cancelled, another finger is down anywhere in this window (also on another element: a
+ * gesture that starts with a second finger never starts; a finger in another window, such as the keyboard, is not seen), or another handler consumes a change of it (also later, as a handler
  * below this element may in its own Final pass, after this element has read it). At the timeout [onLongPress] says
  * whether the screen took it. If not, nothing else happens and nothing is consumed. If so, every further change of the
  * gesture is consumed before any child sees it (the Initial pass) until all fingers are up: a link under the finger

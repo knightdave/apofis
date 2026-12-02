@@ -328,26 +328,31 @@ class TextLongPressTest {
         show()
         answer = true
         val p = whole(glyph("now", 1))
-        // One move event that ends at [end] and carries one earlier sample at [via] (moveWithHistory of the pinned test API).
+        // One move event that ends at [end] and carries three earlier samples, [via] in the middle (moveWithHistory of the
+        // pinned test API): a detector that looks at only the first or only the last sample of a batch sees the two inside ones.
+        val inside = p + Offset(1f, 0f)
         fun batch(via: Offset, end: Offset) = touch {
             updatePointerTo(0, end)
-            moveWithHistory(listOf(-5L), listOf(via))
+            moveWithHistory(listOf(-10L, -6L, -3L), listOf(inside, via, inside))
         }
-        // The control: every sample of the batch within the slop (one exactly at it) still presses.
+        // The control: every sample of the batch within the slop (the middle one exactly at it) still presses.
         pointerDown(p)
         advance(100)
-        batch(via = p + Offset(slop, 0f), end = p + Offset(1f, 0f))
-        assertEquals("the control's batch carried its sample to the receiver", 1, changes[1].history.size)
+        batch(via = p + Offset(slop, 0f), end = inside)
+        assertEquals("the control's batch carried its three samples to the receiver", 3, changes[1].history.size)
         advance(timeout)
         assertEquals("a batch whose samples all stay within the slop presses once", 1, calls)
         pointerUp()
         clear()
-        // A sample past the slop, and the last position back inside it.
+        // The middle sample past the slop, the first and the last inside it, and the last position back inside it too.
         pointerDown(p)
         advance(100)
-        batch(via = p + Offset(2 * slop, 0f), end = p + Offset(1f, 0f))
+        batch(via = p + Offset(2 * slop, 0f), end = inside)
         val origin = changes.first().position
-        assertTrue("the outlying sample reached the receiver: ${changes[1].history}", changes[1].history.any { (it - origin).getDistance() > slop })
+        val samples = changes[1].history
+        assertEquals("the batch carried its three samples to the receiver", 3, samples.size)
+        assertTrue("the middle sample reached the receiver outside the slop: $samples", (samples[1] - origin).getDistance() > slop)
+        assertTrue("the first and the last sample are inside it: $samples", samples.filterIndexed { i, _ -> i != 1 }.all { (it - origin).getDistance() <= slop })
         assertTrue("and the batch ended inside the slop", (changes[1].position - origin).getDistance() <= slop)
         advance(2 * timeout)
         pointerUp()
@@ -483,6 +488,26 @@ class TextLongPressTest {
         advance(2 * timeout)
         pointerUp()
         assertEquals("the hold stays cancelled after a later move nobody consumed", 0, calls)
+        assertEquals("the press arrived: down, two moves, up", 4, changes.size)
+    }
+
+    @Test
+    fun aMoveADescendantConsumedCancelsTheHoldAlsoWhenItIsNotTheFirstMove() {
+        showNested()
+        answer = true
+        val p = descendantCentre()
+        controlHold(p)
+        pointerDown(p)
+        advance(100)
+        touch { moveBy(Offset(1f, 0f)) } // a first small move that nobody takes: the detector keeps it
+        assertEquals("the first move was not consumed", 0, takenByDescendant)
+        takeNextMove = true
+        advance(100)
+        touch { moveBy(Offset(1f, 0f)) } // the second small move, taken by the descendant in its own Final pass
+        assertEquals("the descendant consumed the second move in its own Final pass", 1, takenByDescendant)
+        advance(2 * timeout) // the finger stays still
+        pointerUp()
+        assertEquals("the second move was consumed, so the hold is cancelled: the kept change is the latest one", 0, calls)
         assertEquals("the press arrived: down, two moves, up", 4, changes.size)
     }
 
