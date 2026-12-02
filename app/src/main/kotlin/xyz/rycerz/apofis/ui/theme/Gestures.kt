@@ -63,12 +63,20 @@ fun Modifier.claimSideways(owns: () -> Boolean = { true }): Modifier = pointerIn
  * pass, after this element has read it). At the timeout [onLongPress] says whether the screen took it. If not, nothing
  * else happens and nothing is consumed. If so, every further change of the gesture is consumed before any child sees it
  * (the Initial pass) until all fingers are up: a link under the finger does not open on that release and nothing
- * scrolls. The original down is neither consumed nor checked: a child (a link) may have taken it. No semantics.
+ * scrolls. A press never starts from a down outside this element's own rectangle (Compose also hands a node smaller
+ * than the minimum touch target a contact near it: the gap beside a short text is no part of the text, and for a bubble
+ * the rectangle is the padded box; a hold that starts outside this element's rectangle is not this element's: inside a
+ * link's finger target it is the link's and opens it on release), nor from a down an ancestor has already consumed
+ * (a list that this touch stops: the touch means stop). A link is not such a case: it is a child of the text and takes
+ * its down in the Main pass, after this element has read the down in the Initial pass, so a gesture that starts on a
+ * link presses like any other. This element never consumes the down. No semantics.
  */
 internal fun Modifier.textLongPress(onLongPress: () -> Boolean): Modifier = pointerInput(onLongPress) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
         if (currentEvent.hasOtherFinger(down.id)) return@awaitEachGesture
+        val at = down.position
+        if (down.isConsumed || at.x < 0f || at.y < 0f || at.x >= size.width || at.y >= size.height) return@awaitEachGesture
         val slop = viewConfiguration.touchSlop
         val away = { p: Offset -> (p - down.position).getDistance() > slop }
         var last: PointerInputChange? = null // the last change after the down: a handler below this one may still consume it
