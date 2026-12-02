@@ -8,6 +8,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -167,11 +168,20 @@ class TextLongPressTest {
         }
     }
 
-    private fun showShort() = mount {
+    private fun showShort(markdown: String = "ok") = mount {
         Box(Modifier.size(300.dp, 120.dp).downTaker()) {
             CompositionLocalProvider(LocalTextLongPress provides press.takeIf { provided }) {
-                MarkdownChunk(DisplayChunk.Blocks(parseMarkdown("ok", links = true)), onLink = { links += it })
+                MarkdownChunk(DisplayChunk.Blocks(parseMarkdown(markdown, links = true)), onLink = { links += it })
             }
+        }
+    }
+
+    // A 20 by 20 dp box (smaller than the minimum touch target in both directions) with room all round inside a larger box.
+    // A receiver on the box itself, under the same node as the detector, records what reaches it, in the box's own
+    // coordinates; the receiver of [mount] above everything records every down too.
+    private fun showBox() = mount {
+        Box(Modifier.size(200.dp)) {
+            Box(Modifier.align(Alignment.Center).size(20.dp).testTag("box").receiver(paths.getOrPut("box") { ArrayList() }).textLongPress(press))
         }
     }
 
@@ -552,6 +562,67 @@ class TextLongPressTest {
         clear()
         hold(inside)
         assertEquals("after it, a down just inside presses once again", 1, calls)
+    }
+
+    @Test
+    fun aHoldBelowAShortLinkIsTheLinksAndOpensItOnRelease() {
+        // The same hold as above, but under a short link: it is outside the text's rectangle, so the detector takes no part
+        // (nothing pressed, nothing consumed), and it is inside the link's own finger target, so the link, which has no
+        // long press of its own, opens on the release. (At the commit before the bounds rule the same hold selected.)
+        showShort("[ok](https://example.org)")
+        answer = true
+        val box = textNodes().single().layoutInfo.coordinates.boundsInRoot()
+        val link = rule.onAllNodes(hasClickAction(), useUnmergedTree = true).fetchSemanticsNodes().single()
+        assertTrue("the text is shorter than the minimum touch target: ${box.height}", box.height < with(rule.density) { 48.dp.toPx() })
+        // The text is as wide as its box, the link only as wide as its label: the points are in the middle of the link.
+        val inside = whole(Offset(link.boundsInRoot.center.x, box.bottom - 2f))
+        val outside = Offset(inside.x, box.bottom + 2f)
+        assertTrue("one point inside the text's rectangle, one outside it, both in the link's finger target: $box ${link.touchBoundsInRoot}", box.contains(inside) && !box.contains(outside) && link.touchBoundsInRoot.contains(outside))
+        controlHold(inside) // inside: presses once, and the accepted hold opens nothing on release
+        assertEquals("the accepted hold on the link opened nothing", emptyList<String>(), links)
+        hold(outside)
+        assertEquals("a hold 2 px below the link presses nothing", 0, calls)
+        assertTrue("the hold arrived: its down first and its up last", changes.let { it.size >= 2 && it.first().pressed && !it.last().pressed })
+        // (The link consumes its own release in the Main pass, so the receiver above it sees a consumed up: not the detector's doing.)
+        assertEquals("the link took the hold and opened on the release, once", listOf(named), links)
+    }
+
+    @Test
+    fun theRectangleIsPinnedOnItsFourSidesAndItsFarEdges() {
+        showBox()
+        answer = true
+        val box = rule.onNodeWithTag("box").fetchSemanticsNode().boundsInRoot
+        val reach = with(rule.density) { 48.dp.toPx() }
+        assertTrue("the box is smaller than the minimum touch target in both directions: $box", box.width < reach && box.height < reach)
+        assertTrue("whole pixels: $box", listOf(box.left, box.top, box.width, box.height).all { it == it.roundToInt().toFloat() })
+        val w = box.width
+        val h = box.height
+        assertTrue("two pixels is well inside the reach", 2f < (reach - w) / 2 && 2f < (reach - h) / 2)
+        // Where a hold lands, in the box's own coordinates (the box is [0, w) by [0, h)), and how many presses it makes.
+        val cases = listOf(
+            Triple("the control in the middle", Offset(w / 2, h / 2), 1),
+            Triple("the first pixel row", Offset(w / 2, 0f), 1),
+            Triple("the last pixel row", Offset(w / 2, h - 1f), 1),
+            Triple("the first pixel column", Offset(0f, h / 2), 1),
+            Triple("the last pixel column", Offset(w - 1f, h / 2), 1),
+            Triple("2 px above", Offset(w / 2, -2f), 0),
+            Triple("2 px below", Offset(w / 2, h + 2f), 0),
+            Triple("2 px to the left", Offset(-2f, h / 2), 0),
+            Triple("2 px to the right", Offset(w + 2f, h / 2), 0),
+            Triple("exactly at the height, the first row beyond", Offset(w / 2, h), 0),
+            Triple("exactly at the width, the first column beyond", Offset(w, h / 2), 0),
+        )
+        for ((name, local, expected) in cases) {
+            clear()
+            hold(Offset(box.left + local.x, box.top + local.y))
+            val reached = paths.getValue("box")
+            val first = reached.firstOrNull()
+            assertTrue("$name: the hold reached the box with its down first and its up last: ${reached.map { it.pressed }}", reached.size >= 2 && first!!.pressed && !reached.last().pressed)
+            assertTrue("$name: the box saw the down at $local, not at ${first!!.position}", (first.position - local).getDistance() < 0.01f)
+            assertTrue("$name: the larger box saw the down too", changes.firstOrNull()?.pressed == true)
+            assertEquals("$name: presses", expected, calls)
+            if (expected == 0) assertTrue("$name: nothing of it is consumed", changes.none { it.consumed })
+        }
     }
 
     @Test

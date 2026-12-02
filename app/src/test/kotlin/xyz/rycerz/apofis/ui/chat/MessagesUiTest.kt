@@ -1614,6 +1614,7 @@ class MessagesUiTest {
         // window opens nothing, Back, the glyph measured again, a fresh tap opens the address once more.
         holdLinkOnTheScreen(row, "example.org/x", text, bare)
         assertEquals("the two first taps and the one after the hold", listOf(bare, bare, bare), handler.opened)
+        assertEquals("the hold on the new link gave one long-press pulse and no other feedback", listOf(0, 0, 1), pulses.counts())
     }
 
     @Test
@@ -1932,15 +1933,22 @@ class MessagesUiTest {
         val first = boxes.getValue("first")
         val second = boxes.getValue("second")
         val minimum = with(rule.density) { 48.dp.toPx() }
-        val gap = Offset(first.center.x, first.bottom + 1f) // in the middle of the first text box, one pixel below it
         assertTrue("two texts, one under the other, with a gap: $first $second", first.bottom + 1f < second.top)
-        assertTrue("the point is strictly between the boxes and in neither: $gap", first.bottom < gap.y && gap.y < second.top && !first.contains(gap) && !second.contains(gap))
-        assertTrue("the first text is shorter than the minimum touch target, which reaches the point: ${first.height}", first.height < minimum && gap.y - first.bottom <= (minimum - first.height) / 2)
-        assertTrue("the point is unobstructed: $gap", unobstructed(gap))
-        hold(gap)
-        arrived("the hold in the gap")
-        assertEquals("a hold at $gap between $first and $second (the list saw ${trace()}) selects nothing", emptyList<String>(), selects)
-        assertEquals("and gives no feedback", listOf(0, 0, 0), pulses.counts())
+        // One pixel below the first text and one pixel above the second: each is in the middle of its text box, outside it, and
+        // inside that text's reach, so each is a near hit of one of the two nodes (the top, the bottom of the rectangle).
+        val gaps = listOf(
+            Triple(Offset(first.center.x, first.bottom + 1f), first, first.bottom),
+            Triple(Offset(second.center.x, second.top - 1f), second, second.top),
+        )
+        for ((gap, owner, edge) in gaps) {
+            assertTrue("the point is strictly between the boxes and in neither: $gap", first.bottom < gap.y && gap.y < second.top && !first.contains(gap) && !second.contains(gap))
+            assertTrue("the text is shorter than the minimum touch target, which reaches the point: ${owner.height}", owner.height < minimum && kotlin.math.abs(gap.y - edge) <= (minimum - owner.height) / 2)
+            assertTrue("the point is unobstructed: $gap", unobstructed(gap))
+            hold(gap)
+            arrived("the hold at $gap")
+            assertEquals("a hold at $gap between $first and $second (the list saw ${trace()}) selects nothing", emptyList<String>(), selects)
+            assertEquals("and gives no feedback", listOf(0, 0, 0), pulses.counts())
+        }
         hold(glyph(tag, "first")) // the control: a hold inside the adjacent paragraph selects
         assertEquals(listOf("r1"), selects)
         assertEquals(listOf(0, 0, 1), pulses.counts())

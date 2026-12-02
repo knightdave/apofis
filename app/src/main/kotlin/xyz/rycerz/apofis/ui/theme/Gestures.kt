@@ -65,10 +65,11 @@ fun Modifier.claimSideways(owns: () -> Boolean = { true }): Modifier = pointerIn
  * (the Initial pass) until all fingers are up: a link under the finger does not open on that release and nothing
  * scrolls. A press never starts from a down outside this element's own rectangle (Compose also hands a node smaller
  * than the minimum touch target a contact near it: the gap beside a short text is no part of the text, and for a bubble
- * the rectangle is the padded box), nor from a down an ancestor has already consumed (a list that this touch stops: the
- * touch means stop). A link is not such a case: it is a child of the text and takes its down in the Main pass, after
- * this element has read the down in the Initial pass, so a gesture that starts on a link presses like any other. This
- * element never consumes the down. No semantics.
+ * the rectangle is the padded box; a hold that starts outside this element's rectangle is not this element's: inside a
+ * link's finger target it is the link's and opens it on release), nor from a down an ancestor has already consumed
+ * (a list that this touch stops: the touch means stop). A link is not such a case: it is a child of the text and takes
+ * its down in the Main pass, after this element has read the down in the Initial pass, so a gesture that starts on a
+ * link presses like any other. This element never consumes the down. No semantics.
  */
 internal fun Modifier.textLongPress(onLongPress: () -> Boolean): Modifier = pointerInput(onLongPress) {
     awaitEachGesture {
