@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -149,6 +150,27 @@ class TextLongPressTest {
                         MarkdownChunk(DisplayChunk.Blocks(parseMarkdown(text, links = true)), onLink = {})
                     }
                 }
+            }
+        }
+    }
+
+    // One short text (a line, shorter than the minimum touch target) in a larger box, under a handler that, while [takeDown]
+    // is set, consumes every down in the Initial pass: what a list that a touch stops does before its text sees the down.
+    private var takeDown = false
+
+    private fun Modifier.downTaker(): Modifier = pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (takeDown) event.changes.forEach { if (it.changedToDownIgnoreConsumed()) it.consume() }
+            }
+        }
+    }
+
+    private fun showShort() = mount {
+        Box(Modifier.size(300.dp, 120.dp).downTaker()) {
+            CompositionLocalProvider(LocalTextLongPress provides press.takeIf { provided }) {
+                MarkdownChunk(DisplayChunk.Blocks(parseMarkdown("ok", links = true)), onLink = { links += it })
             }
         }
     }
@@ -509,6 +531,46 @@ class TextLongPressTest {
         pointerUp()
         assertEquals("the second move was consumed, so the hold is cancelled: the kept change is the latest one", 0, calls)
         assertEquals("the press arrived: down, two moves, up", 4, changes.size)
+    }
+
+    @Test
+    fun aDownJustOutsideAShortTextThatTheNodeStillReceivesPressesNothing() {
+        // Compose hands a contact within the minimum touch target of a node smaller than it to that node, outside its
+        // bounds. The press is for contacts on the text's own rectangle (whole width: not only on a painted letter).
+        showShort()
+        answer = true
+        val box = textNodes().single().layoutInfo.coordinates.boundsInRoot()
+        assertTrue("the text is shorter than the minimum touch target: ${box.height}", box.height < with(rule.density) { 48.dp.toPx() })
+        val inside = whole(Offset(box.center.x, box.bottom - 2f))
+        val outside = Offset(inside.x, box.bottom + 2f) // 4 px lower: just outside the text, well within the 48 dp target
+        assertTrue("one point inside the text's rectangle, one outside: $box", box.contains(inside) && !box.contains(outside))
+        controlHold(inside) // the control: just inside presses once, and this is where a press lands
+        hold(outside)
+        assertEquals("a down just outside the text's rectangle presses nothing", 0, calls)
+        assertTrue("the hold arrived: its down first and its up last", changes.let { it.size >= 2 && it.first().pressed && !it.last().pressed })
+        assertTrue("and nothing of it is consumed", changes.none { it.consumed })
+        clear()
+        hold(inside)
+        assertEquals("after it, a down just inside presses once again", 1, calls)
+    }
+
+    @Test
+    fun aDownAnAncestorAlreadyConsumedPressesNothing() {
+        // A list that a touch stops takes the down in the Initial pass, before the text under it reads it. A link is
+        // another case: it is a child of the text and takes its down in the Main pass, after the text has read it
+        // (linkGlyphsTapOpenAndHoldSelects: an accepted hold on a link presses once).
+        showShort()
+        answer = true
+        val p = glyph("ok", 1)
+        controlHold(p)
+        takeDown = true
+        hold(p)
+        assertEquals("a down that an ancestor consumed first presses nothing", 0, calls)
+        assertTrue("the down arrived, already consumed, and so did the up", changes.let { it.size >= 2 && it.first().let { c -> c.pressed && c.consumed } && !it.last().pressed })
+        takeDown = false
+        clear()
+        hold(p)
+        assertEquals("the next gesture, with nothing consuming its down, presses once", 1, calls)
     }
 
     @Test

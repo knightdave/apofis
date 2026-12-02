@@ -64,6 +64,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
@@ -1057,6 +1058,32 @@ class MessagesUiTest {
         return onScreen.minBy { (it - visible.center).getDistance() }
     }
 
+    /** What the list received in the last gesture, as down and up (the trace of a negative result). */
+    private fun trace() = seen.joinToString(",") { if (it.pressed) "down" else "up" }
+
+    /**
+     * A glyph of some reply text that is on screen now, with the key of its reply: nothing is scrolled, so a list that is
+     * moving stays moving. The point is on a visible, unobstructed, non-blank character, the one nearest the screen's centre.
+     */
+    private fun replyGlyphNow(): Pair<String, Offset> {
+        val root = rule.onRoot().fetchSemanticsNode().boundsInRoot
+        val rows = SemanticsMatcher("a reply row") { it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("reply:") == true }
+        val found = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult) and hasAnyAncestor(rows), useUnmergedTree = true).fetchSemanticsNodes()
+        val points = found.flatMap { node ->
+            val layout = ArrayList<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
+            val text = node.layoutInfo.coordinates
+            val visible = text.boundsInRoot()
+            val shown = layout.layoutInput.text.text
+            val key = generateSequence(node) { it.parent }.mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) }.first { it.startsWith("reply:") }
+            shown.indices.filter { !shown[it].isWhitespace() }
+                .map { text.localToRoot(layout.getBoundingBox(it).center) }
+                .filter { visible.contains(it) && unobstructed(it) }
+                .map { key.removePrefix("reply:").substringBefore("/b") to it }
+        }
+        assertTrue("no reply text is on screen", points.isNotEmpty())
+        return points.minBy { (it.second - root.center).getDistance() }
+    }
+
     private fun dialogs() = rule.onAllNodes(isDialog()).fetchSemanticsNodes().size
 
     private fun inDialog(text: String) = rule.onAllNodes(hasText(text) and hasAnyAncestor(isDialog())).fetchSemanticsNodes().size
@@ -1677,6 +1704,69 @@ class MessagesUiTest {
         arrived("the drag and hold")
         assertTrue("the drag arrived: down, move, up", seen.size >= 3)
         assertEquals("a drag past the slop, then a long hold, selects nothing", emptyList<String>(), selects)
+        assertEquals(listOf(0, 0, 1), pulses.counts())
+    }
+
+    @Test
+    fun aHoldInTheGapBetweenTwoShortParagraphsSelectsNothing() {
+        // Two one-line paragraphs of one quote. Each is shorter than the minimum touch target, and Compose hands a contact
+        // just outside such a node to its pointer handler: the gap between the two is not empty ground for a press.
+        val items = listOf(reply("r1", "> first\n>\n> second"))
+        val chunk = textRows(items).single().chunk as DisplayChunk.Blocks
+        assertEquals("one row: a quote of two paragraphs", listOf("Paragraph", "Paragraph"), (chunk.blocks.single() as MdBlock.Quote).blocks.map { it.javaClass.simpleName })
+        mount { List(items, onSelect = { selects += it }) }
+        val tag = "reply:r1/b0/c0"
+        scrollTo(tag)
+        val boxes = textsOf(tag).associate { it.second.layoutInput.text.text to it.first.layoutInfo.coordinates.boundsInRoot() }
+        assertEquals("the two intended text nodes", setOf("first", "second"), boxes.keys)
+        val first = boxes.getValue("first")
+        val second = boxes.getValue("second")
+        val minimum = with(rule.density) { 48.dp.toPx() }
+        val gap = Offset(first.center.x, first.bottom + 1f) // in the middle of the first text box, one pixel below it
+        assertTrue("two texts, one under the other, with a gap: $first $second", first.bottom + 1f < second.top)
+        assertTrue("the point is strictly between the boxes and in neither: $gap", first.bottom < gap.y && gap.y < second.top && !first.contains(gap) && !second.contains(gap))
+        assertTrue("the first text is shorter than the minimum touch target, which reaches the point: ${first.height}", first.height < minimum && gap.y - first.bottom <= (minimum - first.height) / 2)
+        assertTrue("the point is unobstructed: $gap", unobstructed(gap))
+        hold(gap)
+        arrived("the hold in the gap")
+        assertEquals("a hold at $gap between $first and $second (the list saw ${trace()}) selects nothing", emptyList<String>(), selects)
+        assertEquals("and gives no feedback", listOf(0, 0, 0), pulses.counts())
+        hold(glyph(tag, "first")) // the control: a hold inside the adjacent paragraph selects
+        assertEquals(listOf("r1"), selects)
+        assertEquals(listOf(0, 0, 1), pulses.counts())
+    }
+
+    @Test
+    fun aTouchThatStopsAFlingSelectsNothing() {
+        // The owner flings the list and touches it to stop it, then keeps the finger still: that touch means "stop".
+        val items = (1..30).map { reply("r$it", "Reply $it has a few words to fill a line or two of the chat") }
+        lateinit var listState: LazyListState
+        mount {
+            listState = rememberLazyListState()
+            List(items, onSelect = { selects += it }, listState = listState)
+        }
+        fun position() = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        val screen = rule.onRoot().fetchSemanticsNode().boundsInRoot
+        val from = Offset(screen.center.x, screen.top + screen.height / 4)
+        touch { swipe(from, from + Offset(0f, 400f), durationMillis = 100) } // fast, towards the older replies
+        repeat(3) { rule.mainClock.advanceTimeByFrame() }
+        val moving = position()
+        rule.mainClock.advanceTimeByFrame()
+        assertTrue("a fling is in progress and the list moves: $moving -> ${position()}", listState.isScrollInProgress && position() != moving)
+        val (key, p) = replyGlyphNow()
+        seen.clear()
+        touch { down(p) } // the touch that stops it
+        rule.mainClock.advanceTimeByFrame()
+        val stopped = position()
+        rule.mainClock.advanceTimeBy(timeout + 50, ignoreFrameDuration = true)
+        lift()
+        settle()
+        arrived("the touch that stops the fling")
+        assertEquals("the touch stopped the fling: the list stood still while the finger held it", stopped, position())
+        assertEquals("a touch that stops a fling and holds still selects nothing (on $key at $p, the list saw ${trace()})", emptyList<String>(), selects)
+        assertEquals(listOf(0, 0, 0), pulses.counts())
+        hold(glyph("reply:$key/b0/c0", "has", 1)) // the control: the same text, the list at rest
+        assertEquals(listOf(key), selects)
         assertEquals(listOf(0, 0, 1), pulses.counts())
     }
 
