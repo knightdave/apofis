@@ -1,4 +1,5 @@
 import com.android.build.api.variant.HostTestBuilder
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 
 plugins {
     alias(libs.plugins.android.application)
@@ -75,7 +76,7 @@ android {
             // The runner must show a failed assertion's message and its full exception.
             it.testLogging {
                 events("failed")
-                exceptionFormat("full")
+                exceptionFormat = TestExceptionFormat.FULL
             }
         }
     }
