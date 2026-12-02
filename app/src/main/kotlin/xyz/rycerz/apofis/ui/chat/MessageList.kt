@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -57,6 +58,7 @@ import xyz.rycerz.apofis.run.LiveReply
 import xyz.rycerz.apofis.ui.markdown.BlockKind
 import xyz.rycerz.apofis.ui.markdown.BlockMode
 import xyz.rycerz.apofis.ui.markdown.DisplayChunk
+import xyz.rycerz.apofis.ui.markdown.LocalTextLongPress
 import xyz.rycerz.apofis.ui.markdown.LogicalBlock
 import xyz.rycerz.apofis.ui.markdown.OPEN_PARSE_LIMIT
 import xyz.rycerz.apofis.ui.markdown.TABLE_MAX_CELLS
@@ -1152,10 +1154,17 @@ internal fun MessageList(
                             })
                             is TextRow -> {
                                 val source = { copySource(latest, row.key) }
-                                if (row.kind == BlockKind.TABLE) {
-                                    TextBlock(row, onLink, tableScrolls.getOrPut(row.key.substringBeforeLast("/c")) { ScrollState(0) }, source)
-                                } else {
-                                    TextBlock(row, onLink, source = source)
+                                // The long press of every text in a prose, quote, list or literal row, live or not: whether it
+                                // selects is decided at action time. Never code, a table slice, a marker or a tile.
+                                val haptics = ApofisTheme.haptics
+                                val press = remember(row.key, haptics) { { rowActions.longPressSelect(replyKeyOf(row.key), haptics) } }
+                                val takesPress = row.kind != BlockKind.CODE && (row.chunk is DisplayChunk.Blocks || row.chunk is DisplayChunk.Literal)
+                                CompositionLocalProvider(LocalTextLongPress provides press.takeIf { takesPress }) {
+                                    if (row.kind == BlockKind.TABLE) {
+                                        TextBlock(row, onLink, tableScrolls.getOrPut(row.key.substringBeforeLast("/c")) { ScrollState(0) }, source)
+                                    } else {
+                                        TextBlock(row, onLink, source = source)
+                                    }
                                 }
                             }
                             is AttachmentRow -> AttachmentView(row.reply, row.attachment)

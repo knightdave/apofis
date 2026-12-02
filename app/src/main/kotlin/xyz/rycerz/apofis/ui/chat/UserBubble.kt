@@ -47,6 +47,7 @@ import xyz.rycerz.apofis.ui.theme.ApofisTheme
 import xyz.rycerz.apofis.ui.theme.ChatText
 import xyz.rycerz.apofis.ui.theme.Motion
 import xyz.rycerz.apofis.ui.theme.rememberTimeMs
+import xyz.rycerz.apofis.ui.theme.textLongPress
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.rotate
 import xyz.rycerz.apofis.ui.theme.scaled
@@ -109,6 +110,8 @@ internal fun UserBubble(
         // Decided by the latest layout, both ways (a wider window can make a long message fit).
         var long by remember(text) { mutableStateOf(prefix.length < text.length) }
         val queued = if (message.state == SendState.QUEUED) 0.7f else 1f // 0.7: the contrast floor
+        val haptics = ApofisTheme.haptics
+        val press = remember(message.key, haptics) { { actions.longPressSelect(message.key, haptics) } }
         if (message.images.isNotEmpty()) {
             val open = LocalImageOpen.current
             val n = message.images.size
@@ -128,6 +131,7 @@ internal fun UserBubble(
                 Modifier
                     .alpha(queued)
                     .background(ApofisTheme.colors.bubbleFill, bubbleShape)
+                    .then(if (message.state == SendState.SENT) Modifier.textLongPress(press) else Modifier) // before the padding: the whole tinted bubble is the target
                     .padding(12.dp),
                 style = scaled(ChatText.user),
                 color = scheme.onSurface,
