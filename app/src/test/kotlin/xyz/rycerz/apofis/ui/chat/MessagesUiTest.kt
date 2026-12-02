@@ -1052,19 +1052,39 @@ class MessagesUiTest {
         return point
     }
 
-    /** A character near the middle of the visible part of the text under [tag] that holds [label] (a row can be taller than the screen). */
+    /**
+     * A letter of the word [label] near the middle of the visible part of the text under [tag] that holds it (a row can be
+     * taller than the screen): a visible, non-blank character of an occurrence of the word, never a space between words or a
+     * letter of another word.
+     */
     private fun visibleGlyph(tag: String, label: String): Offset {
         scrollTo(tag)
         val (node, layout) = textsOf(tag).single { label in it.second.layoutInput.text.text }
         val text = node.layoutInfo.coordinates
         val visible = text.boundsInRoot()
-        val onScreen = layout.layoutInput.text.indices.map { text.localToRoot(layout.getBoundingBox(it).center) }.filter { visible.contains(it) && unobstructed(it) }
-        assertTrue("no character of the text under $tag lies on its visible part $visible", onScreen.isNotEmpty())
+        val shown = layout.layoutInput.text.text
+        val inWord = shown.indices.filter { i -> !shown[i].isWhitespace() && (maxOf(0, i - label.length + 1)..i).any { shown.startsWith(label, it) } }
+        val onScreen = inWord.map { text.localToRoot(layout.getBoundingBox(it).center) }.filter { visible.contains(it) && unobstructed(it) }
+        assertTrue("no letter of an occurrence of \"$label\" in the text under $tag lies on its visible part $visible", onScreen.isNotEmpty())
         return onScreen.minBy { (it - visible.center).getDistance() }
     }
 
     /** What the list received in the last gesture, as down and up (the trace of a negative result). */
     private fun trace() = seen.joinToString(",") { if (it.pressed) "down" else "up" }
+
+    /**
+     * A drag that can end in a press: down at [from], six moves of [step] a frame apart, then the finger held still for two
+     * long-press timeouts (a swipe that ends before the timeout could never be a press), then the lift.
+     */
+    private fun drag(from: Offset, step: Offset) {
+        touch { down(from) }
+        repeat(6) {
+            touch { moveBy(step) }
+            advance(frame)
+        }
+        advance(2 * timeout)
+        lift()
+    }
 
     /**
      * A glyph of some reply text that is on screen now, with the key of its reply: nothing is scrolled, so a list that is
@@ -1238,6 +1258,16 @@ class MessagesUiTest {
         assertEquals("a hold on the bubble's padding", listOf("u1", "u1"), selects)
         assertEquals(listOf(0, 0, 2), pulses.counts())
         later()
+        // Beside the bubble, inside its row: 8 dp outside the tinted edge (the padding is 12 dp), still within the box that
+        // holds the bubble (75 percent of the row). The press belongs to the bubble, not to the box around it.
+        val padding = with(rule.density) { 12.dp.toPx() }
+        val beside = Offset(box.left - padding - with(rule.density) { 8.dp.toPx() }, box.center.y)
+        val row = boundsOf("user:u1")!!
+        assertTrue("the point is in the bubble's row and outside the tinted bubble: $beside, row $row, bubble edge ${box.left - padding}", row.contains(beside) && beside.x < box.left - padding)
+        hold(beside)
+        arrived("the hold beside the bubble")
+        assertEquals("a hold beside the bubble selects nothing", listOf("u1", "u1"), selects)
+        assertEquals("and gives no feedback", listOf(0, 0, 2), pulses.counts())
         for (key in listOf("p2", "p3", "p4")) {
             hold(points.getValue(key))
             arrived("a hold on the unsent bubble $key")
@@ -1429,7 +1459,7 @@ class MessagesUiTest {
         val r3 = reply("r3", "Stored so far")
         val drawn = listOf<ChatItem>(r1, asked, r3)
         var now = drawn // the owner's state, changed without a new frame
-        mount { List(drawn, onSelect = { selects += it }, current = { now }) }
+        mount { List(drawn, onSelect = { selects += it }, current = { now }, onLink = { links += it }) }
         val see = glyph(anchorRow, "see", 1)
         seen.clear()
         touch { down(see) }
@@ -1440,8 +1470,15 @@ class MessagesUiTest {
         arrived("the hold while the run is pending")
         assertEquals("while a run is unsettled no reply takes the press", emptyList<String>(), selects)
         assertEquals(listOf(0, 0, 0), pulses.counts())
+        // A refused press reports it, and the hold is left to the platform: on a link glyph the release opens the link once,
+        // as with no detector. A press that wrongly said yes would consume the release and nothing would open.
+        hold(glyph(anchorRow, "site"))
+        arrived("the refused hold on the named link")
+        assertEquals("a refused hold on the named link: the release opens it once, as with no detector", listOf(named), links)
+        assertEquals("and nothing is selected", emptyList<String>(), selects)
+        assertEquals(listOf(0, 0, 0), pulses.counts())
         now = drawn
-        hold(see) // at once: the refused hold spent nothing
+        hold(see) // at once: the refused holds spent nothing
         assertEquals(listOf("r1"), selects)
         assertEquals(listOf(0, 0, 1), pulses.counts())
     }
@@ -1471,39 +1508,48 @@ class MessagesUiTest {
         val clicks = rule.onAllNodes(hasClickAction() and hasAnyAncestor(hasTestTag(anchorRow)), useUnmergedTree = true).fetchSemanticsNodes()
         assertEquals("both links and the image tile are clickable nodes of the anchor row", 3, clicks.size)
         for ((i, link) in listOf(named to "site", bare to "example.org/x").withIndex()) {
-            val (url, label) = link
             if (i > 0) later() // the second Select is past the first one's double-tap window
-            val before = pulses.longPress
-            val opened = handler.opened.size
-            val centre = glyph(anchorRow, label)
-            seen.clear()
-            touch { down(centre) }
-            rule.mainClock.advanceTimeBy(timeout + 50, ignoreFrameDuration = true)
-            rule.waitForIdle() // the screen recomposes with the finger still down
-            // Before any up: the page is up, once, and nothing else happened.
-            assertEquals("$label: one page while the finger is down", 1, dialogs())
-            assertEquals("$label: the raw reply text once in it", 1, inDialog(anchorText))
-            assertEquals("$label: one pulse", before + 1, pulses.longPress)
-            assertEquals("$label: no browser while down", opened, handler.opened.size)
-            // The release of that same gesture, on its original window (the page is a window of its own now).
-            rule.onNodeWithTag(anchorRow, useUnmergedTree = true).performTouchInput {
-                advanceEventTime(timeout + 50)
-                up()
-            }
-            rule.waitForIdle()
-            assertTrue("$label: the up reached the chat", seen.isNotEmpty() && !seen.last().pressed)
-            assertEquals("$label: still one page after the release", 1, dialogs())
-            assertEquals(1, inDialog(anchorText))
-            assertEquals("$label: the release adds no pulse", before + 1, pulses.longPress)
-            assertEquals("$label: the release opens no browser", opened, handler.opened.size)
-            back()
-            // A fresh short tap on a freshly measured glyph opens that address once.
-            tap(glyph(anchorRow, label))
-            assertEquals("$label: a fresh tap opens $url once", listOf(url), handler.opened.drop(opened))
-            assertEquals("the tap selects nothing", 0, dialogs())
+            holdLinkOnTheScreen(anchorRow, link.second, anchorText, link.first)
         }
         assertEquals(listOf(named, bare), handler.opened)
         assertEquals(2, pulses.longPress)
+    }
+
+    /**
+     * The hold on a link on the real screen, in Astra's sequence: down at the freshly measured glyph of [label] in the row
+     * [tag], held past the timeout; with the finger still down the page is up once with [raw] once in it, one pulse is
+     * counted and the browser has not been asked; the up on the chat's own window adds no page, pulse or opener call; Back;
+     * a fresh short tap on a freshly measured glyph opens [url] once.
+     */
+    private fun holdLinkOnTheScreen(tag: String, label: String, raw: String, url: String) {
+        val before = pulses.longPress
+        val opened = handler.opened.size
+        val centre = glyph(tag, label)
+        seen.clear()
+        touch { down(centre) }
+        rule.mainClock.advanceTimeBy(timeout + 50, ignoreFrameDuration = true)
+        rule.waitForIdle() // the screen recomposes with the finger still down
+        // Before any up: the page is up, once, and nothing else happened.
+        assertEquals("$label: one page while the finger is down", 1, dialogs())
+        assertEquals("$label: the raw reply text once in it", 1, inDialog(raw))
+        assertEquals("$label: one pulse", before + 1, pulses.longPress)
+        assertEquals("$label: no browser while down", opened, handler.opened.size)
+        // The release of that same gesture, on its original window (the page is a window of its own now).
+        rule.onNodeWithTag(tag, useUnmergedTree = true).performTouchInput {
+            advanceEventTime(timeout + 50)
+            up()
+        }
+        rule.waitForIdle()
+        assertTrue("$label: the up reached the chat", seen.isNotEmpty() && !seen.last().pressed)
+        assertEquals("$label: still one page after the release", 1, dialogs())
+        assertEquals(1, inDialog(raw))
+        assertEquals("$label: the release adds no pulse", before + 1, pulses.longPress)
+        assertEquals("$label: the release opens no browser", opened, handler.opened.size)
+        back()
+        // A fresh short tap on a freshly measured glyph opens that address once.
+        tap(glyph(tag, label))
+        assertEquals("$label: a fresh tap opens $url once", listOf(url), handler.opened.drop(opened))
+        assertEquals("the tap selects nothing", 0, dialogs())
     }
 
     // ---- the first gesture on a surface: no warm-up, no retry
@@ -1558,11 +1604,10 @@ class MessagesUiTest {
             assertEquals("the first tap after the change opens the new link exactly once, auto=$auto", listOf(bare), handler.opened.drop(before))
             assertEquals(0, dialogs())
         }
-        val opened = handler.opened.size
-        hold(glyph(row, "example.org/x"))
-        assertEquals("a hold on it selects and opens nothing more", opened, handler.opened.size)
-        assertEquals(1, dialogs())
-        assertEquals(listOf(0, 0, 1), pulses.counts())
+        // A hold on the new link, in Astra's sequence: the page is up while the finger is down, the release on the original
+        // window opens nothing, Back, the glyph measured again, a fresh tap opens the address once more.
+        holdLinkOnTheScreen(row, "example.org/x", text, bare)
+        assertEquals("the two first taps and the one after the hold", listOf(bare, bare, bare), handler.opened)
     }
 
     @Test
@@ -1941,7 +1986,7 @@ class MessagesUiTest {
         val p = glyph(anchorRow, "see", 1) // the oldest reply, scrolled in
         val before = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
         seen.clear()
-        touch { swipe(p, p + Offset(0f, -300f), durationMillis = 200) }
+        drag(p, Offset(0f, -50f)) // 300 px up in six steps, then the finger stays still for two timeouts: a press could fire in that time
         settle()
         arrived("the drag")
         val after = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
@@ -1963,7 +2008,9 @@ class MessagesUiTest {
         val p = glyph(anchorRow, "see", 1)
         assertFalse(drawer.covered)
         seen.clear()
-        touch { swipe(p, p + Offset(300f, 0f), durationMillis = 200) }
+        // A finger held still lets go at no speed, so the drawer settles by position: past half of its panel (0.75 of the
+        // screen, after the touch slop). 300 px was 0.496 of it, the swipe it replaces opened by speed: 360 px in six steps.
+        drag(p, Offset(60f, 0f))
         settle()
         arrived("the sideways drag")
         advance(5 * frame)
