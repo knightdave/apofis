@@ -1553,6 +1553,12 @@ class MessagesUiTest {
     }
 
     // ---- the first gesture on a surface: no warm-up, no retry
+    //
+    // Changes of a mounted text that happen with no finger down, as found so far, each with its first gesture proved in
+    // this section: a stored reply gains a bare link when the chat settles; a bubble that was sending is sent and its text
+    // gains the press; a short paragraph gains an inline code span (a drawing modifier after the press, the same row and
+    // chunk class); a lazy slot is reused by another row (the press, the key and the links are then that row's). These are
+    // the ones found, not a proof that there are no others.
 
     @Test
     fun theFirstTapOnAFreshSurfaceOpensTheLinkOnce() {
@@ -1579,8 +1585,8 @@ class MessagesUiTest {
 
     @Test
     fun theFirstTapAfterTheChatSettlesOpensTheNewBareLinkOnce() {
-        // The one change of a mounted text's links that the screen makes with no finger down: a stored reply built while a
-        // run was open has no bare link, and gains it when the chat settles.
+        // A change of a mounted text's links that the screen makes with no finger down: a stored reply built while a run was
+        // open has no bare link, and gains it when the chat settles.
         val text = "see [site](https://example.org) and https://example.org/x now"
         val sent = UserMessage("u1", "go", false, FIXED_NOW)
         val run = LiveReply("run", "running", "streamed", emptyList(), null, Connection.LIVE)
@@ -1612,8 +1618,8 @@ class MessagesUiTest {
 
     @Test
     fun aBubbleThatBecomesSentTakesItsFirstHold() {
-        // The one change of a mounted text's gesture setup that the list makes with no finger down: a bubble that was
-        // sending is sent, and its text gains the press.
+        // A change of a mounted text's gesture setup that the list makes with no finger down: a bubble that was sending is
+        // sent, and its text gains the press.
         var one by mutableStateOf(UserMessage("p1", "First sending words", false, FIXED_NOW, SendState.SENDING, idempotencyKey = "k1"))
         var two by mutableStateOf(UserMessage("p2", "Second sending words", false, FIXED_NOW, SendState.SENDING, idempotencyKey = "k2"))
         mount { List(listOf(one, two), onSelect = { selects += it }, current = { listOf(one, two) }) }
@@ -1976,6 +1982,9 @@ class MessagesUiTest {
 
     @Test
     fun aDragOnReplyTextScrollsAndNeverSelects() {
+        // The outcome of a drag that starts on reply text. Measured, not a property of the library: a detector that consumed
+        // every change from the down left this test green (the drawer test went red); a detector with no slop and no
+        // consumption cancellation selects in the held-still part and fails both this test and the drawer test.
         val items = listOf(reply("r1", anchorText)) + (2..12).map { reply("r$it", "Reply $it has a few words to fill a line or two of the chat") }
         assertAnchor(items.take(1))
         lateinit var listState: LazyListState
