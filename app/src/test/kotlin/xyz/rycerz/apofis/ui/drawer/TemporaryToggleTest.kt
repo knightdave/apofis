@@ -702,23 +702,26 @@ class TemporaryToggleTest : TemporaryFixture() {
         val ordinary = "apofis-o"
         rule.onNodeWithTag("chat.title").assertTextEquals("Garden plans")
 
+        /** The transcript of [chat] becomes one exchange whose reply is [reply]; returns once that reply is on screen. */
+        fun storeReply(chat: String, reply: String) {
+            runBlocking {
+                db.messageDao().replaceSession(
+                    chat,
+                    listOf(
+                        MessageEntity(chat, 0, 1, "user", null, "Question", null, null, null, null, 1.0, null),
+                        MessageEntity(chat, 1, 2, "assistant", null, reply, null, null, null, null, 2.0, null),
+                    ),
+                )
+            }
+            rule.waitUntil(10_000) { rule.onAllNodesWithText(reply, substring = true).fetchSemanticsNodes().isNotEmpty() }
+        }
+
         fun stream(chat: String) {
             rule.waitForIdle()
             val bar = ChromeProbe.barCompositions
             val bottom = ChromeProbe.bottomCompositions
             val root = ChromeProbe.rootMeasures
-            for (i in 1..100) {
-                runBlocking {
-                    db.messageDao().replaceSession(
-                        chat,
-                        listOf(
-                            MessageEntity(chat, 0, 1, "user", null, "Question", null, null, null, null, 1.0, null),
-                            MessageEntity(chat, 1, 2, "assistant", null, "Streamed reply $i", null, null, null, null, 2.0, null),
-                        ),
-                    )
-                }
-                rule.waitUntil(10_000) { rule.onAllNodesWithText("Streamed reply $i", substring = true).fetchSemanticsNodes().isNotEmpty() }
-            }
+            for (i in 1..100) storeReply(chat, "Streamed reply $i")
             rule.waitForIdle()
             assertEquals("bar recomposed in $chat", bar, ChromeProbe.barCompositions)
             assertEquals("bottom recomposed in $chat", bottom, ChromeProbe.bottomCompositions)
@@ -729,6 +732,9 @@ class TemporaryToggleTest : TemporaryFixture() {
         drawer().onSelect(T)
         rule.waitUntil(10_000) { rule.onAllNodesWithText(str(R.string.chat_temporary_title)).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithTag("chat.title").assertTextEquals(str(R.string.chat_temporary_title))
+        // Warm-up: the temporary title comes from the key, so it shows before the chat's first state; the placeholder state has
+        // no items, so a visible reply proves the first real state has arrived. Only then are the counters read.
+        storeReply(T, "Warm-up reply of $T")
         stream(T)
     }
 }
