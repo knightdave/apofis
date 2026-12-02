@@ -26,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.delay
 import androidx.compose.ui.semantics.liveRegion
@@ -88,6 +89,7 @@ import xyz.rycerz.apofis.ui.theme.ApofisIconButton
 import xyz.rycerz.apofis.ui.theme.ApofisTheme
 import xyz.rycerz.apofis.ui.theme.ChatText
 import xyz.rycerz.apofis.ui.theme.scaled
+import xyz.rycerz.apofis.ui.theme.textLongPress
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -109,6 +111,15 @@ import xyz.rycerz.apofis.BuildConfig
 import androidx.compose.ui.unit.DpSize
 
 /**
+ * The long press of the text under it, from whoever provides one (the transcript's rows): it says whether the screen
+ * accepted the press ([textLongPress]). None provided: no detector is installed and nothing about a text changes.
+ */
+internal val LocalTextLongPress = compositionLocalOf<(() -> Boolean)?> { null }
+
+/** [press] on this text; none provided: no detector at all. */
+private fun Modifier.longPressed(press: (() -> Boolean)?): Modifier = if (press == null) this else textLongPress(press)
+
+/**
  * One display chunk of a reply. Links open only through [onLink], on a tap; nothing is fetched. [tableScroll] is
  * shared by every slice of one table, so they scroll sideways together.
  */
@@ -126,7 +137,7 @@ fun MarkdownChunk(
     when (chunk) {
         is DisplayChunk.Blocks -> Blocks(chunk.blocks, body, MaterialTheme.colorScheme.onSurface, false, open, modifier)
         is DisplayChunk.TableSlice -> Table(chunk.table, chunk.from, chunk.to, chunk.widths, chunk.first, chunk.last, tableScroll, open, source, modifier)
-        is DisplayChunk.Literal -> Text(chunk.text, modifier.fillMaxWidth(), style = body, color = MaterialTheme.colorScheme.onSurface)
+        is DisplayChunk.Literal -> Text(chunk.text, modifier.fillMaxWidth().longPressed(LocalTextLongPress.current), style = body, color = MaterialTheme.colorScheme.onSurface)
         is DisplayChunk.Code -> Text(
             chunk.text,
             modifier.sidewaysScroll(rememberScrollState(), LocalDensity.current),
@@ -206,6 +217,7 @@ private fun MdTextView(text: MdText, style: TextStyle, color: Color, strike: Boo
         annotated,
         modifier
             .fillMaxWidth()
+            .longPressed(LocalTextLongPress.current)
             .then(
                 if (codes.isEmpty()) Modifier else Modifier.drawBehind {
                     val l = layout ?: return@drawBehind
