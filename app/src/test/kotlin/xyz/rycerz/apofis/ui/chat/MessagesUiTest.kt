@@ -903,7 +903,7 @@ class MessagesUiTest {
     }
 
     /** One change as the Main pass of the receiver saw it. */
-    private class Seen(val id: PointerId, val pressed: Boolean, val consumed: Boolean)
+    private class Seen(val id: PointerId, val pressed: Boolean)
 
     private class Recording : UriHandler {
         val opened = ArrayList<String>()
@@ -945,7 +945,7 @@ class MessagesUiTest {
     private fun Modifier.receiver(): Modifier = pointerInput(Unit) {
         awaitPointerEventScope {
             while (true) {
-                for (change in awaitPointerEvent().changes) seen += Seen(change.id, change.pressed, change.isConsumed)
+                for (change in awaitPointerEvent().changes) seen += Seen(change.id, change.pressed)
             }
         }
     }
@@ -1191,6 +1191,13 @@ class MessagesUiTest {
             assertEquals("$key takes no long press", listOf("u1", "u1"), selects)
             assertEquals("$key gives no feedback", listOf(0, 0, 2), pulses.counts())
         }
+        // The press is a pointer handler only: no bubble text gains a click, a long click or a custom action.
+        for (key in listOf("u1", "p2", "p3", "p4")) {
+            val text = textsOf("user:$key").single { "words" in it.second.layoutInput.text.text }.first
+            assertTrue("$key: no click action", SemanticsActions.OnClick !in text.config)
+            assertTrue("$key: no long click action", SemanticsActions.OnLongClick !in text.config)
+            assertTrue("$key: no custom action", SemanticsActions.CustomActions !in text.config)
+        }
         // What the unsent bubbles had before keeps working.
         rule.onNodeWithText("Retry").performClick()
         assertEquals(listOf("k4"), retried)
@@ -1228,7 +1235,7 @@ class MessagesUiTest {
     private var disposals = 0
 
     /** [ChatScreen] under a receiver and a recording link opener; [auto] picks the clock (the rule's own, or stepped by hand). */
-    private fun mountScreen(first: ChatUiState, auto: Boolean = true, now: (() -> ChatUiState)? = null) {
+    private fun mountScreen(first: ChatUiState, auto: Boolean = true) {
         screenState = first
         rule.mainClock.autoAdvance = auto
         rule.setContent {
@@ -1241,7 +1248,7 @@ class MessagesUiTest {
                         }
                         ChatScreen(
                             screenState, screenActions, onOpenConnection = {}, modifier = Modifier.receiver(), zone = ZoneOffset.UTC, today = FIXED_TODAY,
-                            currentState = now, coveredNow = { covered },
+                            coveredNow = { covered },
                         )
                     }
                 }
