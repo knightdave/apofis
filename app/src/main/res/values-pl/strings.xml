@@ -79,6 +79,7 @@
     <string name="chat_error_not_found">Serwer nie znalazł tego czatu</string>
     <string name="chat_error_protocol">Serwer zwrócił nieoczekiwaną odpowiedź</string>
     <string name="chat_error_http_error">Serwer zgłosił błąd</string>
+    <string name="chat_error_too_large">Wiadomość jest za duża dla serwera</string>
     <string name="chat_error_unknown">Nie udało się wysłać</string>
     <string name="chat_outcome_stopped">Zatrzymano</string>
     <string name="chat_outcome_failed">Odpowiedź nie powiodła się</string>
