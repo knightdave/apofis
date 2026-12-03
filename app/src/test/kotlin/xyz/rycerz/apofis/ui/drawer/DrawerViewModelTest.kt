@@ -51,6 +51,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -194,6 +195,84 @@ class DrawerViewModelTest {
     private fun Composer.edit(key: String, text: String) = edit(key, text, current(key).revision)
 
     private fun sessionsListed() = requests.count { it.target.startsWith("/api/sessions?") }
+
+    /** Room's chat keys now. */
+    private suspend fun keys(): Set<String> = db.sessionDao().all().mapTo(HashSet()) { it.key }
+
+    /** The keys of the chat rows of one published row list. */
+    private fun List<DrawerRow>.shown(): Set<String> = chats().mapTo(HashSet()) { it.key }
+
+    /** One settled moment of a C3 sequence (W04): the open chat, Room's chat keys and the chats the drawer listed. */
+    private data class Seen(val step: String, val selected: String?, val keys: Set<String>, val shown: Set<String>)
+
+    /** Lets every coroutine of the test's scheduler run (Room's work too, after onTestScheduler), then records and prints (I02: an early stop keeps what was seen). */
+    private suspend fun TestScope.seen(step: String, vm: DrawerViewModel): Seen {
+        advanceUntilIdle()
+        return Seen(step, vm.selected.value, keys(), vm.rows.value.shown()).also { println("W04 seen $it") }
+    }
+
+    /** F3, first sequence (W04): own chat a; New; a again; New. Every settle is recorded; Room and the list are scored apart. */
+    @Test
+    fun newThenAnotherChatThenNew() = runTest {
+        onTestScheduler()
+        val a = "apofis-a"
+        addSession(a, "Trip to Lisbon")
+        val vm = vm()
+        val start = seen("start", vm)
+        assertEquals("setup: the own chat opens", a, start.selected)
+        val b = vm.onNewChat()
+        val first = seen("new", vm)
+        assertEquals("setup: New opened the key it returned", b, first.selected)
+        assertNotEquals("setup: New left a", a, b)
+        vm.onSelect(a)
+        val back = seen("back to a", vm)
+        assertEquals("setup: a is open again", a, back.selected)
+        val c = vm.onNewChat()
+        val again = seen("new again", vm)
+        assertEquals("setup: New opened the key it returned", c, again.selected)
+        assertNotEquals("setup: New left a", a, c)
+        assertTrue("setup: no request at all", requests.isEmpty())
+        val log = listOf(start, first, back, again)
+        // Room and identity; B2N converts the lines marked REUSE.
+        assertEquals(setOf(a), start.keys)
+        assertEquals(setOf(a, b), first.keys)
+        assertEquals(setOf(a, b), back.keys)
+        assertNotEquals("base: the second New mints another chat", b, c) // REUSE: assertEquals("the second New reuses the first blank", b, c)
+        assertEquals(setOf(a, b, c), again.keys) // REUSE: assertEquals(setOf(a, b), again.keys)
+        // History; base lists every row. B2H converts the lines marked HISTORY.
+        assertEquals(setOf(a), start.shown)
+        assertEquals(first.keys, first.shown) // HISTORY: assertEquals(setOf(a), first.shown)
+        assertEquals(back.keys, back.shown) // HISTORY: assertEquals(setOf(a), back.shown)
+        assertEquals(again.keys, again.shown) // HISTORY: assertEquals(setOf(a), again.shown)
+    }
+
+    /** F3, second sequence (W04): Delete of the open pristine chat with its own prompt token, on an otherwise empty phone. */
+    @Test
+    fun deletingTheOpenBlankChat() = runTest {
+        onTestScheduler()
+        val vm = vm()
+        val start = seen("start", vm)
+        val e = start.selected!!
+        assertEquals("setup: one fresh local chat", setOf(e), start.keys)
+        assertFalse("setup: never created", db.sessionDao().get(e)!!.let { it.existsOnServer || it.createStarted })
+        assertEquals("base: the open blank has a row (the Delete stimulus needs it)", start.keys, start.shown)
+        vm.onDeleteRequest(e)
+        val prompt = vm.prompt.value
+        assertNotNull("setup: the Delete dialog opened", prompt)
+        assertEquals("setup: the Delete dialog", PromptKind.DELETE, prompt!!.kind)
+        assertEquals("setup: for e", e, prompt.key)
+        assertTrue("setup: no request at all", requests.isEmpty())
+        vm.confirmDelete(prompt.token)
+        val after = seen("deleted", vm)
+        val next = after.selected
+        assertNotNull("setup: a chat is open", next)
+        assertNotEquals("setup: a distinct replacement", e, next)
+        assertNull("setup: the dialog closed", vm.prompt.value)
+        assertNull("setup: e is gone", db.sessionDao().get(e))
+        assertEquals("setup: only the replacement is stored", setOf(next), after.keys)
+        assertTrue("setup: no request at all, so no DELETE", requests.isEmpty())
+        assertEquals(after.keys, after.shown) // HISTORY: assertEquals(emptySet<String>(), after.shown)
+    }
 
     @Test
     fun refreshFailureKeepsCache() = runTest {
