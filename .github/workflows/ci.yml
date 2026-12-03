@@ -41,6 +41,9 @@ jobs:
   release:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    # Measured 2026-12-03: 59 complete successful release jobs, runs 90 to 232; longest outside the lock 25 min.
+    # Cap = 2 x 25 + 41 min lock wait + 15 min publish + 5 min release and cleanup, rounded up to 5.
+    timeout-minutes: 115
     permissions:
       contents: write
     # Per-ref groups: a newer pending main run may replace an older pending one
