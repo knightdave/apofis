@@ -7,10 +7,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -33,10 +36,12 @@ import xyz.rycerz.apofis.chat.storedToolCalls
 import xyz.rycerz.apofis.chat.storedToolResult
 import xyz.rycerz.apofis.db.AppDatabase
 import xyz.rycerz.apofis.db.ImageBindingEntity
+import xyz.rycerz.apofis.db.LISTING_TABLES
 import xyz.rycerz.apofis.db.MessageEntity
 import xyz.rycerz.apofis.db.PendingSendEntity
 import xyz.rycerz.apofis.db.ReplyOutcomeEntity
 import xyz.rycerz.apofis.db.SessionEntity
+import xyz.rycerz.apofis.db.SessionListing
 import xyz.rycerz.apofis.db.choice
 
 private const val SESSION_PAGE = 200
@@ -56,6 +61,9 @@ internal fun isBeingDeleted(sessionKey: String): Boolean = sessionKey in deletin
 
 /** For the send pipeline: runs [block] under the repository lock (taken after SendQueue's own lock, never before). */
 internal suspend fun <T> withRepositoryLock(block: suspend () -> T): T = lock.withLock { block() }
+
+/** One read of the drawer's list (B1): [rows] as SessionDao.listing gave them; [stamp] was taken just before the read began. */
+data class ListRead(val stamp: Long, val rows: List<SessionListing>)
 
 /**
  * The only data source of the UI. The server transcript is the truth; Room caches it next to the user's unsent
@@ -91,6 +99,17 @@ class ChatRepository(
 
     /** One chat's row, or null once it is gone. */
     fun session(sessionKey: String): Flow<SessionEntity?> = sessionDao.observeOne(sessionKey).distinctUntilChanged()
+
+    /**
+     * The drawer's list (B1): SessionDao.listing read at start, after every change of a table it reads (LISTING_TABLES)
+     * and after each value of [again]. One read at a time; changes during a read give one more read after it. Each read
+     * carries [stamp], taken just before it began: a larger stamp is a read that began later (B2H orders reads by it).
+     */
+    fun listReads(again: Flow<Unit>, stamp: () -> Long): Flow<ListRead> =
+        merge(db.invalidationTracker.createFlow(*LISTING_TABLES), again).conflate().map {
+            val s = stamp()
+            ListRead(s, sessionDao.listing())
+        }
 
     /**
      * Server rows (photos only through their bindings), then pending sends (oldest first) as unsent [UserMessage]s, with
