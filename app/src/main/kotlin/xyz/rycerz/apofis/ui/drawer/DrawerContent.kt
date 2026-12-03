@@ -55,7 +55,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -67,9 +66,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
-import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import xyz.rycerz.apofis.R
 import xyz.rycerz.apofis.sync.isTemporaryKey
 
@@ -248,15 +244,14 @@ private fun SearchField(query: String, onQuery: (String) -> Unit) {
 
 @Composable
 private fun GroupHeader(label: GroupLabel) {
-    val text = when (label) {
-        GroupLabel.Pinned -> stringResource(R.string.drawer_pinned)
-        GroupLabel.Today -> stringResource(R.string.chat_today)
-        GroupLabel.Yesterday -> stringResource(R.string.chat_yesterday)
-        is GroupLabel.Date -> {
-            val locale = LocalConfiguration.current.locales[0]
-            LocalDate.ofEpochDay(label.epochDay).format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale))
-        }
-    }
+    val text = stringResource(
+        when (label) {
+            GroupLabel.Pinned -> R.string.drawer_pinned
+            GroupLabel.Today -> R.string.chat_today
+            GroupLabel.LastWeek -> R.string.drawer_last_week
+            GroupLabel.Older -> R.string.drawer_older
+        },
+    )
     Text(
         text,
         Modifier.padding(start = 14.dp, top = 6.dp, bottom = 6.dp).semantics { heading() },
