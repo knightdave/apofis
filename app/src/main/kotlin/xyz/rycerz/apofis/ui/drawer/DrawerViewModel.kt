@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -33,6 +34,7 @@ import xyz.rycerz.apofis.chat.ComposerNote
 import xyz.rycerz.apofis.chat.NoteKind
 import xyz.rycerz.apofis.sync.cleanTitle
 import xyz.rycerz.apofis.sync.isTemporaryKey
+import xyz.rycerz.apofis.sync.ListRead
 import xyz.rycerz.apofis.sync.newSessionId
 
 private const val REFRESH_INTERVAL_MS = 30_000L
@@ -73,7 +75,9 @@ private class RunAppeared : Exception()
 /**
  * The chat list and the open chat ([selected]). The open chat lives here so the drawer can reuse it for a new chat and
  * replace it when it is deleted, archived or gone after a refresh. New chat, selection and the actions that replace the
- * open chat run one at a time ([ops]). [lastChat] is the chat to restore; [onSelected] stores each new selection.
+ * open chat run one at a time ([ops]). [lastChat] is the chat to restore; [onSelected] stores each new selection;
+ * [reads]: the drawer's list reads (B2H), `ChatRepository.listReads` in production; a test passes a decorator that
+ * delegates to it.
  */
 class DrawerViewModel(
     private val connection: Connected,
@@ -81,6 +85,7 @@ class DrawerViewModel(
     private val onSelected: (String) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
+    private val reads: (Flow<Unit>, () -> Long) -> Flow<ListRead> = connection.repo::listReads,
 ) : ViewModel(), DrawerActions, PromptActions {
     private val repo = connection.repo
     private val follower = connection.follower
