@@ -1,5 +1,6 @@
 package xyz.rycerz.apofis.chat
 
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -11,10 +12,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -267,6 +270,26 @@ class ComposerTest {
     /** Joins a send of the composer's real dispatcher: a real wait of at most 10 s, whose timeout fails the test. */
     private suspend fun joined(send: Job) = withContext(Dispatchers.Default) { withTimeout(10_000) { send.join() } }
 
+    /** At most 10 s of real time, on [Dispatchers.Default], for [look]: its result, or null when the deadline ended the wait. */
+    private suspend fun <T> withinDeadline(look: suspend () -> T): T? = withContext(Dispatchers.Default) { withTimeoutOrNull(10_000) { look() } }
+
+    /**
+     * A send of the composer held by its store until [release]. The store waits at most 10 s of real time; a wait that
+     * ended at the deadline, not at the release, is kept for [assertReleasedInTime], because the send then settles the
+     * text as stored and [Job.join] reports nothing.
+     */
+    private inner class Held {
+        val release = CompletableDeferred<Unit>()
+        private val expired = AtomicBoolean()
+
+        /** What the store waits on: at most 10 s of real time for [release]; a wait ended by the deadline is recorded. */
+        suspend fun awaitRelease() {
+            if (withinDeadline { release.await() } == null) expired.set(true)
+        }
+
+        fun assertReleasedInTime(what: String) = assertFalse("$what: the held send reached its 10 s deadline before the release", expired.get())
+    }
+
     /** One key per non-idle state, each alone, protects in both reads; a rested revision alone does not. */
     @Test
     fun everyNonIdleStateProtectsAndARestedRevisionDoesNot() = runBlocking {
@@ -282,19 +305,26 @@ class ComposerTest {
 
         val sending = "sending" // a reachable composite, not an isolation: a held text send also holds its text
         type(sending, "x")
-        val held = CompletableDeferred<Unit>()
-        val send = composer.sendWithImages(sending) { _, _ -> held.await() }!!
+        val held = Held()
+        val send = composer.sendWithImages(sending) { _, _ -> held.awaitRelease() }!!
         try {
-            val state = composer.current(sending)
-            assertTrue("$sending: setup, the named state", state.sending && state.draft == "x")
-            protects(sending, sending)
+            assertNotNull(
+                "$sending: the held state was not observed within 10 s",
+                withinDeadline {
+                    val state = composer.current(sending)
+                    assertTrue("$sending: setup, the named state", state.sending && state.draft == "x")
+                    protects(sending, sending)
+                },
+            )
         } finally {
-            held.complete(Unit)
+            held.release.complete(Unit)
             joined(send)
         }
+        held.assertReleasedInTime(sending)
 
         val unsent = "unsent"
-        fail(unsent, "x")
+        type(unsent, "x")
+        joined(composer.sendWithImages(unsent) { _, _ -> throw IllegalStateException("not stored") }!!)
         assertTrue("$unsent: setup, the named state", composer.current(unsent).unsent?.text == "x" && composer.current(unsent).draft == "")
         protects(unsent, unsent)
 
@@ -367,17 +397,23 @@ class ComposerTest {
     @Test
     fun aDeletedChatStaysProtectedWhileItsSendIsInFlight() = runBlocking {
         type("k", "x")
-        val release = CompletableDeferred<Unit>()
-        val send = composer.sendWithImages("k") { _, _ -> release.await() }!!
+        val held = Held()
+        val send = composer.sendWithImages("k") { _, _ -> held.awaitRelease() }!!
         try {
-            composer.remove("k")
-            assertEquals("setup: only the deleted chat's in-flight send remains", -1L, composer.current("k").revision) // GONE: current records nothing for a gone key
-            assertTrue("the peek protects the gone key", composer.isProtected("k"))
-            assertTrue("the stream lists the gone key", "k" in composer.protectedKeys.first())
+            assertNotNull(
+                "gone key: the held state was not observed within 10 s",
+                withinDeadline {
+                    composer.remove("k")
+                    assertEquals("setup: only the deleted chat's in-flight send remains", -1L, composer.current("k").revision) // GONE: current records nothing for a gone key
+                    assertTrue("the peek protects the gone key", composer.isProtected("k"))
+                    assertTrue("the stream lists the gone key", "k" in composer.protectedKeys.first())
+                },
+            )
         } finally {
-            release.complete(Unit)
+            held.release.complete(Unit)
             joined(send)
         }
+        held.assertReleasedInTime("gone key")
         assertFalse("released once its send ends: the peek", composer.isProtected("k"))
         assertFalse("released once its send ends: the stream", "k" in composer.protectedKeys.first())
     }
