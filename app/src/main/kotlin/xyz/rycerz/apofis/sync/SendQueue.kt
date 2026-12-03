@@ -58,6 +58,7 @@ object SendError {
     const val NOT_FOUND = "not_found"
     const val PROTOCOL = "protocol"
     const val HTTP_ERROR = "http_error"
+    const val TOO_LARGE = "too_large" // a 413: the server refused the request's size
     const val IMAGE_MISSING = "image_missing" // a file of its images is gone or changed: nothing was sent for it
     const val STEER_NOT_DELIVERED = "steer_not_delivered" // a /steer whose run ended or refused it: not sent, never a run send
 }
@@ -595,5 +596,6 @@ private fun errorCode(e: ApiError): String = when (e) {
         SendError.PERMISSION_DENIED -> SendError.PERMISSION_DENIED
         else -> SendError.CONFLICT
     }
-    is ApiError.Http, is ApiError.Network, is ApiError.Unavailable -> SendError.HTTP_ERROR
+    is ApiError.Http -> if (e.status == 413) SendError.TOO_LARGE else SendError.HTTP_ERROR
+    is ApiError.Network, is ApiError.Unavailable -> SendError.HTTP_ERROR
 }

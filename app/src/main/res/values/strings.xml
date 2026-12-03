@@ -80,6 +80,7 @@
     <string name="chat_error_not_found">The server could not find this chat</string>
     <string name="chat_error_protocol">The server sent an unexpected answer</string>
     <string name="chat_error_http_error">The server reported an error</string>
+    <string name="chat_error_too_large">Message too large for the server</string>
     <string name="chat_error_unknown">Could not send</string>
     <string name="chat_outcome_stopped">Stopped</string>
     <string name="chat_outcome_failed">The reply failed</string>
