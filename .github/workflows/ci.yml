@@ -18,6 +18,8 @@ jobs:
       - run: python3 -I -m unittest discover -s tools/emulator -p 'test_*.py' -v
       # The harness's own safeguards: fake ssh and rsync, a fake key, synthetic databases; no host, emulator or server.
       - run: bash tools/emulator/run-e2e-selftest.sh
+      # The add-on pin reads these paths at release; a moved file must fail here, not clear the pin there.
+      - run: scripts/check-server-pin.sh --check-paths
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
