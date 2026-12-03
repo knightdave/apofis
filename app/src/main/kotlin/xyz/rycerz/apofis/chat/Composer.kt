@@ -129,6 +129,19 @@ class Composer(private val scope: CoroutineScope) {
     /** Chats held only for their revision; for tests. */
     internal val idleKeys: Set<String> get() = book.value.rested.keys
 
+    /**
+     * Chats whose composer holds something (an entry: a draft, also whitespace; a send; unsent text or photos; a photo in
+     * any state; a note; an answer, blank, sending or closed) or whose deleted send is still in flight (B1). New chat
+     * never reuses one; the drawer never leaves one out. Derived from the one [book]; a rested revision alone is idle.
+     * Each value is a read-only wrapper: no consumer can remove a draft through it (review 3 I06).
+     */
+    val protectedKeys: Flow<Set<String>> =
+        book.map { b -> java.util.Collections.unmodifiableSet(if (b.gone.isEmpty()) b.entries.keys else b.entries.keys + b.gone) }
+            .distinctUntilChanged()
+
+    /** [protectedKeys] for one chat, now, from the same [book]; writes nothing (no record, revision or entry is made). */
+    fun isProtected(sessionKey: String): Boolean = book.value.let { sessionKey in it.entries || sessionKey in it.gone }
+
     /** Forgets the revision of every idle chat not in [sessionKeys]; chats with text or a send in flight stay. */
     fun retain(sessionKeys: Set<String>) = book.update { b -> b.copy(rested = b.rested.filterKeys { it in sessionKeys }) }
 

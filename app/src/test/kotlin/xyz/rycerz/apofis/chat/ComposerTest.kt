@@ -3,10 +3,13 @@ package xyz.rycerz.apofis.chat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -253,5 +256,189 @@ class ComposerTest {
         assertFalse(composer.job.children.any { it.isActive })
         assertEquals("", composer.current("c").draft)
         assertNull(composer.current("c").unsent)
+    }
+
+    /** The two protection reads of [k] under [name]: the synchronous peek and the current value of the stream (B1). */
+    private suspend fun protects(name: String, k: String) {
+        assertTrue("$name: the peek protects", composer.isProtected(k))
+        assertTrue("$name: the stream lists it", k in composer.protectedKeys.first())
+    }
+
+    /** Joins a send of the composer's real dispatcher: a real wait of at most 10 s, whose timeout fails the test. */
+    private suspend fun joined(send: Job) = withContext(Dispatchers.Default) { withTimeout(10_000) { send.join() } }
+
+    /** One key per non-idle state, each alone, protects in both reads; a rested revision alone does not. */
+    @Test
+    fun everyNonIdleStateProtectsAndARestedRevisionDoesNot() = runBlocking {
+        val space = "space"
+        type(space, " ")
+        assertTrue("$space: setup, the named state", composer.current(space).draft == " ")
+        protects(space, space)
+
+        val nbsp = "nbsp"
+        type(nbsp, "\u00A0") // the six ASCII characters of the Kotlin escape, never the raw character
+        assertTrue("$nbsp: setup, the named state", composer.current(nbsp).draft == "\u00A0")
+        protects(nbsp, nbsp)
+
+        val sending = "sending" // a reachable composite, not an isolation: a held text send also holds its text
+        type(sending, "x")
+        val held = CompletableDeferred<Unit>()
+        val send = composer.sendWithImages(sending) { _, _ -> held.await() }!!
+        try {
+            val state = composer.current(sending)
+            assertTrue("$sending: setup, the named state", state.sending && state.draft == "x")
+            protects(sending, sending)
+        } finally {
+            held.complete(Unit)
+            joined(send)
+        }
+
+        val unsent = "unsent"
+        fail(unsent, "x")
+        assertTrue("$unsent: setup, the named state", composer.current(unsent).unsent?.text == "x" && composer.current(unsent).draft == "")
+        protects(unsent, unsent)
+
+        val unsentPhoto = "unsentPhoto" // unsent with photo digests: an empty draft with a ready photo, whose store fails
+        composer.addImages(unsentPhoto, 1).forEach { composer.setImage(it, "d") }
+        joined(composer.sendWithImages(unsentPhoto) { _, _ -> throw IllegalStateException("not stored") }!!)
+        val photo = composer.current(unsentPhoto)
+        assertTrue(
+            "$unsentPhoto: setup, the named state",
+            photo.unsent != null && photo.unsent.images == listOf("d") && photo.unsent.text == "" && photo.images.isEmpty(),
+        )
+        protects(unsentPhoto, unsentPhoto)
+
+        val processing = "processing" // a never-observed key
+        composer.addImages(processing, 1)
+        assertTrue("$processing: setup, the named state", composer.current(processing).images.single().processing)
+        protects(processing, processing)
+
+        val ready = "ready"
+        val readyId = composer.addImages(ready, 1).single()
+        composer.setImage(readyId, "d")
+        assertTrue("$ready: setup, the named state", composer.current(ready).images.single().digest == "d")
+        protects(ready, ready)
+
+        val failed = "failed" // a composite: setImage(id, null) sets IMAGE_FAILED as well as the failed image
+        val failedId = composer.addImages(failed, 1).single()
+        composer.setImage(failedId, null)
+        assertTrue(
+            "$failed: setup, the named state",
+            composer.current(failed).images.single().failed && composer.current(failed).note == ComposerNote(NoteKind.IMAGE_FAILED),
+        )
+        protects(failed, failed)
+        val failedAlone = "failed image alone"
+        composer.setNote(failed, null)
+        assertTrue("$failedAlone: setup, the named state", composer.current(failed).images.single().failed && composer.current(failed).note == null)
+        protects(failedAlone, failed)
+
+        val note = "note"
+        composer.setNote(note, ComposerNote(NoteKind.FAST_ON))
+        assertTrue(
+            "$note: setup, the named state",
+            composer.current(note).note == ComposerNote(NoteKind.FAST_ON) && composer.current(note).draft == "" && composer.current(note).images.isEmpty(),
+        )
+        protects(note, note)
+
+        val answer = "answer" // a blank pending answer
+        composer.showQuestion(answer, "run-1", "req-1", 1)
+        assertTrue("$answer: setup, the named state", composer.current(answer).answer == Answer("run-1", "req-1", 1, ""))
+        protects(answer, answer)
+
+        val answering = "answering" // a sending answer
+        composer.showQuestion(answering, "run-1", "req-1", 1)
+        composer.claimAnswer(answering, "run-1", "req-1", 1, choice = "yes")
+        assertTrue("$answering: setup, the named state", composer.current(answering).answer?.sending == true)
+        protects(answering, answering)
+
+        val closed = "closed" // a closed-only answer: claimed, then sent
+        composer.showQuestion(closed, "run-1", "req-1", 1)
+        composer.claimAnswer(closed, "run-1", "req-1", 1, choice = "yes")
+        composer.settleAnswer(closed, "run-1", "req-1", 1, AnswerSettle.SENT, { Shown("run-1", "req-1", 1) })
+        assertTrue("$closed: setup, the named state", composer.current(closed).answer == null && composer.current(closed).closed == Shown("run-1", "req-1", 1))
+        protects(closed, closed)
+
+        composer.current("rested") // the control: a rested revision alone
+        assertFalse("rested: the peek does not protect", composer.isProtected("rested"))
+        assertFalse("rested: the stream does not list it", "rested" in composer.protectedKeys.first())
+    }
+
+    /** A deleted chat is protected by its send in flight alone, in both reads, and released once that send ends. */
+    @Test
+    fun aDeletedChatStaysProtectedWhileItsSendIsInFlight() = runBlocking {
+        type("k", "x")
+        val release = CompletableDeferred<Unit>()
+        val send = composer.sendWithImages("k") { _, _ -> release.await() }!!
+        try {
+            composer.remove("k")
+            assertEquals("setup: only the deleted chat's in-flight send remains", -1L, composer.current("k").revision) // GONE: current records nothing for a gone key
+            assertTrue("the peek protects the gone key", composer.isProtected("k"))
+            assertTrue("the stream lists the gone key", "k" in composer.protectedKeys.first())
+        } finally {
+            release.complete(Unit)
+            joined(send)
+        }
+        assertFalse("released once its send ends: the peek", composer.isProtected("k"))
+        assertFalse("released once its send ends: the stream", "k" in composer.protectedKeys.first())
+    }
+
+    /** The emitted key set is read-only: a consumer cannot remove a draft through it. */
+    @Test
+    fun anEmittedKeySetCannotRemoveADraft() = runBlocking {
+        type("a", "one")
+        type("b", "two") // two distinct drafts, so the book's entries are a LinkedHashMap
+        val revA = composer.current("a").revision
+        val revB = composer.current("b").revision
+        val emitted = composer.protectedKeys.first()
+        assertEquals("setup: both drafts are listed", setOf("a", "b"), emitted)
+        runCatching { (emitted as MutableSet<String>).remove("a") } // the JVM's mutable interface; only its effect is asserted
+        assertEquals("a's draft survives", "one", composer.current("a").draft)
+        assertEquals("a's revision survives", revA, composer.current("a").revision)
+        assertEquals("b's draft survives", "two", composer.current("b").draft)
+        assertEquals("b's revision survives", revB, composer.current("b").revision)
+        assertTrue("the peek still protects a", composer.isProtected("a"))
+        assertEquals("the stream still lists both", setOf("a", "b"), composer.protectedKeys.first())
+    }
+
+    /** Inspecting a never-observed chat allocates nothing: no revision record, no entry, no emission. */
+    @Test
+    fun untouchedKeysAllocateNothing() = runBlocking {
+        repeat(1000) { i -> assertFalse("k$i: the peek does not protect", composer.isProtected("k$i")) }
+        assertTrue("the stream lists none", composer.protectedKeys.first().isEmpty())
+        assertTrue("idleKeys empty", composer.idleKeys.isEmpty())
+        assertTrue("keys empty", composer.keys.isEmpty())
+    }
+
+    /** The stream emits on a real change of protection only: a rested revision, a dropped edit and the same keys emit nothing. */
+    @Test
+    fun protectionChangesOnlyOnARealChange() = runBlocking {
+        val emissions = ArrayList<Set<String>>()
+        val collector = scope.launch(Dispatchers.Unconfined) { composer.protectedKeys.collect { emissions += it } }
+        try {
+            assertEquals(listOf(emptySet<String>()), emissions)
+            assertFalse(composer.isProtected("k"))
+
+            val rev = composer.current("k").revision
+            assertEquals(listOf(emptySet<String>()), emissions)
+            assertFalse(composer.isProtected("k"))
+
+            composer.edit("k", " ", rev)
+            assertEquals(listOf(emptySet<String>(), setOf("k")), emissions)
+            assertTrue(composer.isProtected("k"))
+
+            composer.edit("k", "late", rev - 1) // a dropped stale edit
+            assertEquals(listOf(emptySet<String>(), setOf("k")), emissions)
+            assertTrue(composer.isProtected("k"))
+
+            composer.edit("k", "", rev)
+            assertEquals(listOf(emptySet<String>(), setOf("k"), emptySet<String>()), emissions)
+            assertFalse(composer.isProtected("k"))
+
+            composer.edit("k", "late", rev - 1) // dropped again
+            assertEquals(listOf(emptySet<String>(), setOf("k"), emptySet<String>()), emissions)
+            assertFalse(composer.isProtected("k"))
+        } finally {
+            collector.cancel()
+        }
     }
 }
