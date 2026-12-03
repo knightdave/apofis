@@ -223,20 +223,23 @@ class PristineListingTest {
         var last = 0L
         fun flag(r: ListRead, key: String) = r.rows.firstOrNull { it.session.key == key }?.pristine
 
-        /** Receives until one single read satisfies [want]; stamps increase in emission order. */
+        /** Receives until one single read satisfies [want]; every received stamp is larger than the one before it. */
         suspend fun next(what: String, want: (ListRead) -> Boolean) {
             val read = withContext(Dispatchers.Default) {
                 withTimeoutOrNull(10_000) {
-                    var r = reads.receive()
-                    while (!want(r)) r = reads.receive()
+                    var r: ListRead
+                    do {
+                        r = reads.receive()
+                        assertTrue("$what: stamp ${r.stamp} is not larger than the previous stamp $last", r.stamp > last)
+                        last = r.stamp
+                    } while (!want(r))
                     r
                 }
             }
             assertNotNull("$what: no list read showed it", read)
-            assertTrue("$what: stamp ${read!!.stamp} is not larger than the last stamp $last", read.stamp > last)
-            last = read.stamp
         }
 
+        var ended = false
         try {
             next("start") { flag(it, k) == true && flag(it, j) == true }
             for (child in children) {
@@ -263,8 +266,9 @@ class PristineListingTest {
             next("session removed") { keys(it) == setOf(k, j) } // removal means the row is absent, not pristine = false
         } finally {
             collector.cancel()
-            withContext(Dispatchers.Default) { withTimeoutOrNull(10_000) { collector.join() } }
+            ended = withContext(Dispatchers.Default) { withTimeoutOrNull(10_000) { collector.join(); true } } ?: false
         }
+        assertTrue("the collector ended once cancelled", ended)
         assertTrue(requests.isEmpty())
     }
 
