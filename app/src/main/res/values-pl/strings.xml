@@ -212,6 +212,8 @@
     <string name="drawer_no_match">Brak pasujących czatów</string>
     <string name="drawer_refresh_failed">Nie udało się odświeżyć</string>
     <string name="drawer_pinned">Przypięte</string>
+    <string name="drawer_last_week">Ostatni tydzień</string>
+    <string name="drawer_older">Starsze</string>
     <string name="drawer_archived">Archiwum</string>
     <string name="drawer_working">pracuje</string>
     <string name="drawer_needs_answer">czeka na Twoją odpowiedź</string>

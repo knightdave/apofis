@@ -216,6 +216,8 @@
     <string name="drawer_no_match">No chats match</string>
     <string name="drawer_refresh_failed">Could not refresh</string>
     <string name="drawer_pinned">Pinned</string>
+    <string name="drawer_last_week">Last week</string>
+    <string name="drawer_older">Older</string>
     <string name="drawer_archived">Archived</string>
     <string name="drawer_working">working</string>
     <string name="drawer_needs_answer">needs your answer</string>

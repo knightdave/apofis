@@ -16,12 +16,12 @@ sealed interface DrawerRow {
 sealed interface GroupLabel {
     data object Pinned : GroupLabel
     data object Today : GroupLabel
-    data object Yesterday : GroupLabel
-    data class Date(val epochDay: Long) : GroupLabel
+    data object LastWeek : GroupLabel
+    data object Older : GroupLabel
 }
 
 /**
- * The drawer list: a Pinned group, then one group per local date of the last activity, newest first. [sessions] is the
+ * The drawer list: a Pinned group, then Today, the seven days before it (Last week), and Older. [sessions] is the
  * non-archived list; [query] keeps the chats whose title contains it (case-insensitive) and the headers of their groups.
  */
 fun groupSessions(sessions: List<SessionEntity>, query: String, selectedKey: String?, today: LocalDate, zone: ZoneId): List<DrawerRow> {
@@ -34,10 +34,10 @@ fun groupSessions(sessions: List<SessionEntity>, query: String, selectedKey: Str
             GroupLabel.Pinned
         } else {
             val day = Instant.ofEpochMilli(((s.lastActiveAt ?: s.startedAt) * 1000).toLong()).atZone(zone).toLocalDate()
-            when (day) {
-                today -> GroupLabel.Today
-                today.minusDays(1) -> GroupLabel.Yesterday
-                else -> GroupLabel.Date(day.toEpochDay())
+            when {
+                day >= today -> GroupLabel.Today /* a future day (a skewed clock) too */
+                day >= today.minusDays(7) -> GroupLabel.LastWeek
+                else -> GroupLabel.Older
             }
         }
     }
