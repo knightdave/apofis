@@ -50,6 +50,7 @@ import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -1584,4 +1585,36 @@ class DrawerUiTest {
     }
 
     private fun isShown(text: String): Boolean = runCatching { rule.onNodeWithText(text).assertIsDisplayed() }.isSuccess
+
+    // ---- group headers ----
+
+    private val groups = listOf(
+        DrawerRow.Header(GroupLabel.Pinned),
+        DrawerRow.Chat("apofis-1", "Pinned chat", selected = false, running = false, needsInput = false),
+        DrawerRow.Header(GroupLabel.Today),
+        DrawerRow.Chat("apofis-2", "Chat of today", selected = false, running = false, needsInput = false),
+        DrawerRow.Header(GroupLabel.LastWeek),
+        DrawerRow.Chat("apofis-3", "Chat of last week", selected = false, running = false, needsInput = false),
+        DrawerRow.Header(GroupLabel.Older),
+        DrawerRow.Chat("apofis-4", "Older chat", selected = false, running = false, needsInput = false),
+    )
+
+    /** TalkBack reads each group header as a heading with its text: Pinned, Today, Last week and Older. */
+    @Test
+    fun groupHeadersAreHeadings() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent { Drawer(PushDrawerValue.Open, false, LayoutDirection.Ltr, 1f, drawerOf(groups), chatContent) }
+        frames(2)
+        for (label in listOf("Pinned", "Today", "Last week", "Older")) rule.onNodeWithText(label).assert(isHeading())
+    }
+
+    /** The same in Polish: the headings read the localized group names. */
+    @Test
+    @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
+    fun groupHeadersAreHeadingsInPolish() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent { Drawer(PushDrawerValue.Open, false, LayoutDirection.Ltr, 1f, drawerOf(groups), chatContent) }
+        frames(2)
+        for (label in listOf("Przypięte", "Dzisiaj", "Ostatni tydzień", "Starsze")) rule.onNodeWithText(label).assert(isHeading())
+    }
 }
