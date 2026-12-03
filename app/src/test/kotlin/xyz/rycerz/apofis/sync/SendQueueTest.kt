@@ -1757,4 +1757,111 @@ class SendQueueTest {
             marking.close()
         }
     }
+
+    // A send the server refuses for its size (HTTP 413) on each request that carries it: stored with its own code.
+    @Test
+    fun serverSizeRefusalIsStoredAsTooLarge() = runTest {
+        addSession("apofis-a")
+        respond("""{"error":{"code":"body_too_large"}}""", 413)
+        val key = queue.enqueue("apofis-a", "look")
+        queue.drain()
+        assertEquals("/v1/runs", take().target)
+        assertEquals("failed", pending(key).state)
+        assertEquals(SendError.TOO_LARGE, pending(key).error)
+        assertFalse(pending(key).attempted)
+        assertEquals("look", pending(key).text)
+
+        assertEquals(RetryResult.STARTED, queue.retry(key))
+        assertEquals("queued", pending(key).state)
+        assertNull(pending(key).error)
+        respond("<html>413 Request Entity Too Large</html>", 413) // a proxy page, no code
+        queue.drain()
+        assertEquals("/v1/runs", take().target)
+        assertEquals(SendError.TOO_LARGE, pending(key).error)
+
+        assertEquals(CancelResult.REMOVED, queue.cancel(key, mayHaveSentShown = false))
+        assertNull(db.pendingSendDao().get(key))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun serverSizeRefusalOfTheSessionCreateIsStoredAsTooLarge() = runTest {
+        addSession("apofis-a", existsOnServer = false)
+        respond("<html>413</html>", 413)
+        val key = queue.enqueue("apofis-a", "look")
+        queue.drain()
+        assertEquals("/api/sessions", take().target)
+        assertEquals("no run start after a refused create", 1, server.requestCount)
+        assertEquals("failed", pending(key).state)
+        assertEquals(SendError.TOO_LARGE, pending(key).error)
+        assertFalse(pending(key).attempted)
+        assertFalse(db.sessionDao().get("apofis-a")!!.existsOnServer)
+    }
+
+    @Test
+    fun serverSizeRefusalOfASteerIsStoredAsTooLarge() = runTest {
+        addSession("apofis-a")
+        running("apofis-a")
+        respond("{}", 413)
+        ChatRepository(api, db, { clock }, queue).send("apofis-a", "also this")
+        assertEquals("/v1/runs/run_1/steer", take().target)
+        val row = rows("apofis-a").single()
+        assertEquals("failed", row.state)
+        assertEquals(SendError.TOO_LARGE, row.error)
+        assertFalse(row.attempted)
+        assertNull(row.runId)
+    }
+
+    @Test
+    fun otherHttpRefusalsKeepTheGenericCode() = runTest {
+        addSession("apofis-a")
+        for (status in listOf(400, 412, 414, 500)) {
+            respond("{}", status)
+            val key = queue.enqueue("apofis-a", "s$status")
+            queue.drain()
+            assertEquals("status $status", SendError.HTTP_ERROR, pending(key).error)
+        }
+    }
+
+    @Test
+    fun serverSizeRefusalWithoutAReadableBodyIsStoredAsTooLarge() = runTest {
+        addSession("apofis-a")
+        respond("", 413) // header only
+        val a = queue.enqueue("apofis-a", "a")
+        queue.drain()
+        assertEquals("/v1/runs", take().target)
+        assertEquals("failed", pending(a).state)
+        assertEquals(SendError.TOO_LARGE, pending(a).error)
+        assertFalse(pending(a).attempted)
+        // A cut body: the connection closes inside the body, as in HermesApiTest.ioFailureReadingErrorBodyIsNetwork.
+        server.enqueue(MockResponse.Builder().code(413).body("""{"error":{"code":"body_too_large"}}""").addHeader("Content-Type", "application/json").onResponseBody(SocketEffect.CloseSocket()).build())
+        val b = queue.enqueue("apofis-a", "b")
+        queue.drain()
+        assertEquals("/v1/runs", take().target)
+        assertEquals("a 413 with a cut body is a refusal, not a lost connection", "failed", pending(b).state)
+        assertEquals(SendError.TOO_LARGE, pending(b).error)
+        assertFalse(pending(b).attempted)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun serverSizeRefusalKeepsAnEarlierAttempt() = runTest {
+        addSession("apofis-a")
+        val key = queue.enqueue("apofis-a", "maybe sent")
+        db.pendingSendDao().update(pending(key).copy(attempted = true)) // the queued row an earlier request whose answer was lost leaves
+        respond("""{"error":{"code":"body_too_large"}}""", 413)
+        queue.drain()
+        assertEquals("/v1/runs", take().target)
+        assertEquals("failed", pending(key).state)
+        assertTrue("a 413 cleared an earlier attempt's uncertainty", pending(key).attempted)
+        assertEquals(SendError.TOO_LARGE, pending(key).error)
+        assertEquals(CancelResult.NOW_ATTEMPTED, queue.cancel(key, mayHaveSentShown = false))
+        assertNotNull("a Remove shown as not sent kept the row", db.pendingSendDao().get(key))
+        clock += SEND_EXPIRY_MS + 1
+        assertEquals(RetryResult.NEEDS_CONFIRMATION, queue.retry(key))
+        assertEquals(SendError.TOO_LARGE, pending(key).error)
+        assertEquals(CancelResult.REMOVED_MAY_HAVE_SENT, queue.cancel(key))
+        assertNull(db.pendingSendDao().get(key))
+        assertEquals(1, server.requestCount)
+    }
 }
