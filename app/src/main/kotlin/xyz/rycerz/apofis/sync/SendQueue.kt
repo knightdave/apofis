@@ -596,5 +596,6 @@ private fun errorCode(e: ApiError): String = when (e) {
         SendError.PERMISSION_DENIED -> SendError.PERMISSION_DENIED
         else -> SendError.CONFLICT
     }
-    is ApiError.Http, is ApiError.Network, is ApiError.Unavailable -> SendError.HTTP_ERROR
+    is ApiError.Http -> if (e.status == 413) SendError.TOO_LARGE else SendError.HTTP_ERROR
+    is ApiError.Network, is ApiError.Unavailable -> SendError.HTTP_ERROR
 }

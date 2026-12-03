@@ -308,6 +308,7 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
             response.code in 300..399 -> return ApiError.Http(response.code, null)
             response.code == 401 -> return ApiError.Unauthorized
             response.code == 404 -> return ApiError.NotFound
+            response.code == 413 -> return ApiError.Http(413, null) // a size refusal: the status says it all; its body is neither needed nor kept
             response.code == 503 -> return ApiError.Unavailable(response.header("Retry-After")?.trim()?.toLongOrNull())
         }
         val text = response.body.string() // the code is needed to classify, so an IOException here is Network
