@@ -106,6 +106,7 @@ import xyz.rycerz.apofis.chat.UserMessage
 import xyz.rycerz.apofis.run.Connection
 import xyz.rycerz.apofis.run.LiveReply
 import xyz.rycerz.apofis.settings.ThemeMode
+import xyz.rycerz.apofis.sync.SendError
 import xyz.rycerz.apofis.ui.FIXED_NOW
 import xyz.rycerz.apofis.ui.FIXED_TODAY
 import xyz.rycerz.apofis.ui.markdown.COPY_NOTE_MS
@@ -206,6 +207,19 @@ class MessagesUiTest {
         rule.setContent { Themed { List(items) } }
         assertEquals(0, count("Copy"))
         rule.onNodeWithText("Retry").assertExists()
+    }
+
+    @Test
+    fun serverSizeRefusalReadsAsTooLarge() {
+        val items = listOf(
+            UserMessage("p1", "big", false, FIXED_NOW, SendState.FAILED, idempotencyKey = "k1", error = SendError.TOO_LARGE),
+            UserMessage("p2", "old", false, FIXED_NOW, SendState.FAILED, idempotencyKey = "k2", error = SendError.HTTP_ERROR),
+        )
+        rule.setContent { Themed { List(items) } }
+        assertEquals(1, rule.onAllNodes(hasText("Message too large for the server")).fetchSemanticsNodes().size)
+        assertEquals("an older row keeps the generic text", 1, rule.onAllNodes(hasText("The server reported an error")).fetchSemanticsNodes().size)
+        assertEquals(2, rule.onAllNodes(hasText("Retry")).fetchSemanticsNodes().size)
+        assertEquals(2, count("Remove message"))
     }
 
     /** Past the double-tap timeout on the uptime clock the action rows read. */

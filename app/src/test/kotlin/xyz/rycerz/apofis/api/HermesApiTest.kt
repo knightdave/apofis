@@ -357,6 +357,31 @@ class HermesApiTest {
         }
     }
 
+    /** One send call answered 413 three ways: a cut body, a body with a code, no body. Each is the same size refusal. */
+    private suspend fun refusedForSize(name: String, call: suspend () -> Unit) {
+        server.enqueue(
+            MockResponse.Builder().code(413).body("""{"error":{"code":"body_too_large"}}""").addHeader("Content-Type", "application/json")
+                .onResponseBody(SocketEffect.CloseSocket()).build(),
+        )
+        assertEquals("$name: a cut 413 body", ApiError.Http(413, null), expectError(call))
+        respond(413, """{"error":{"code":"body_too_large"}}""")
+        assertEquals("$name: the code of a 413 is not kept", ApiError.Http(413, null), expectError(call))
+        respond(413)
+        assertEquals("$name: a header-only 413", ApiError.Http(413, null), expectError(call))
+    }
+
+    @Test
+    fun sizeRefusalIsKnownWithoutItsBody() = runTest {
+        refusedForSize("run") { api.startRun("{}", "k") }
+        refusedForSize("create") { api.createSession("apofis-a", "t") }
+        refusedForSize("steer") { api.steer("run_1", "also") }
+        // Controls: a 400 still reads its code, and a cut 400 body is still Network (only 413 and the status-only cases skip the body).
+        respond(400, """{"error":{"code":"invalid_title"}}""")
+        assertEquals(ApiError.Http(400, "invalid_title"), expectError { api.createSession("apofis-a", "t") })
+        server.enqueue(MockResponse.Builder().code(400).body("""{"error":{"code":"invalid_title"}}""").onResponseBody(SocketEffect.CloseSocket()).build())
+        assertTrue("a cut 400 body", expectError { api.createSession("apofis-a", "t") } is ApiError.Network)
+    }
+
     @Test
     fun createSessionValidatesId() = runTest {
         for (bad in listOf("a/b", "..", ".", "", "a\\b")) {
