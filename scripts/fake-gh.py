@@ -23,12 +23,17 @@ Anything else is refused: a call the scripts do not make cannot pass unheard.
 Test setup, never used by the scripts under test, each as `fake-gh.py admin <command>` (state first):
     init                                   a new empty state (the call log is kept)
     commit SHA MESSAGE DATE PARENTS|- TREE a commit object (PARENTS: space separated)
+    patch-commit SHA JSON                  merges the JSON into that commit object: a payload of another shape (a
+                                           message with line feeds or a carriage return, parents that are not one
+                                           object with a sha, an author that is null or dated in another form)
     tag-object SHA NAME TARGET             an annotated tag object on a commit
     ref NAME SHA commit|tag                a ref (NAME may omit refs/);  unref NAME removes it
     release TAG --code N [--draft] [--stable] [--target SHA] [--title T] [--id N] [--set JSON]
                                            a release with `versionCode: N` in its body (a pre-release unless
                                            --stable), newest first
     asset TAG NAME FILE [--no-digest | --digest D] [--size N] [--state S]
+    patch-asset TAG JSON                   merges the JSON into every asset of that release (a digest of another
+                                           shape, a null digest)
     fillers N --code K [--up]              N published pre-releases, codes K-1 down to K-N, or with --up
                                            K+1 up to K+N (all positive), tags pre-<code>, older ones on later pages
     drop TAG                               removes the release with that tag
@@ -545,6 +550,11 @@ def admin(store, args):
         ident, message, date, parents, tree = positional
         author = {"name": "fixture", "email": "fixture@invalid.example", "date": date}
         state["commits"][ident] = commit_object(ident, message, tree, [] if parents == "-" else parents.split(), author)
+    elif command == "patch-commit":
+        commit = state["commits"].get(positional[0])
+        if commit is None:
+            fail("no commit %s to patch" % positional[0])
+        commit.update(json.loads(positional[1]))
     elif command == "tag-object":
         ident, name, target = positional
         state["tags"][ident] = {"sha": ident, "tag": name, "message": "fixture tag " + name,
@@ -583,6 +593,12 @@ def admin(store, args):
         if opts.value("--digest"):
             asset["digest"] = opts.value("--digest")
         release["assets"].append(asset)
+    elif command == "patch-asset":
+        release = find_release(state, positional[0])
+        if release is None or not release["assets"]:
+            fail("no release with an asset under tag %s" % positional[0])
+        for asset in release["assets"]:
+            asset.update(json.loads(positional[1]))
     elif command == "fillers":
         count, code = int(positional[0]), int(opts.value("--code"))
         if opts.on("--up"):

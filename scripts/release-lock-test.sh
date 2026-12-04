@@ -169,6 +169,90 @@ fake commit "$two" 'apofis publish lock released v1' "$(now)" "$base 77777777777
 fake ref locks/publish "$two" commit
 check "a marker with two parents is not acquired at once" "$(run p acquire LOCK_WAIT_SECONDS=120)" 1
 
+### The marker's exact shape: one message, Git's single terminal line feed at most, and one commit as its only parent
+# The Git command line ends a commit message with exactly one line feed (git stripspace adds a missing one), and the
+# service may return it: so the marker ends in none or in one. A blank last line, a carriage return or a trailing space
+# is another message, and a sole parent that is not a commit id (a bare string, no sha, an object in place of the list,
+# a sha of another length) is not the held lock. None of them is acquired at once; each is broken only when stale.
+at 100000
+fresh
+run f1 acquire > /dev/null
+run f1 release > /dev/null
+marker=$(ref)
+fake patch-commit "$marker" '{"message": "apofis publish lock released v1\n"}'
+check "a released marker ending in one line feed is acquired at once" "$(run f2 acquire LOCK_WAIT_SECONDS=120)" 0
+check "  without waiting" "$(cat "$tmp/clock")" 100000
+check "  its lock is a child of the marker" "$(parent "$(sha f2)")" "$marker"
+check "  with no stale warning" "$(said f2 'Breaking publish lock')" 0
+
+not_the_marker() {
+    start=$1 label=$2 json=$3
+    at "$start"
+    fresh
+    run m1 acquire > /dev/null
+    run m1 release > /dev/null
+    marker=$(ref)
+    fake patch-commit "$marker" "$json"
+    check "a released marker $label is not acquired at once" "$(run w1 acquire LOCK_WAIT_SECONDS=120)" 1
+    check "  the ref is unchanged" "$(ref)" "$marker"
+    at $((start + 1900))
+    check "  it is broken only when stale" "$(run t1 acquire)" 0
+    check "  after the stale warning" "$(said t1 'Breaking publish lock')" 1
+    check "  its taker holds the ref" "$(ref)" "$(sha t1)"
+}
+not_the_marker 101000 'with a blank last line' '{"message": "apofis publish lock released v1\n\n"}'
+not_the_marker 102000 'ending in a carriage return' '{"message": "apofis publish lock released v1\r\n"}'
+not_the_marker 103000 'with a trailing space' '{"message": "apofis publish lock released v1 "}'
+not_the_marker 104000 'whose parent is not a commit id' '{"parents": [{"sha": "not-a-commit-id"}]}'
+not_the_marker 105000 'whose parent is a bare string' '{"parents": ["3333333333333333333333333333333333333333"]}'
+not_the_marker 106000 'whose parent has no sha' '{"parents": [{}]}'
+not_the_marker 107000 'whose parents are an object, not a list' '{"parents": {"sha": "3333333333333333333333333333333333333333"}}'
+not_the_marker 108000 'whose parent sha has another length' '{"parents": [{"sha": "33333333333333333333333333333333333333333"}]}'
+not_the_marker 109000 'without a parent' '{"parents": []}'
+
+### A commit whose author date is not the service's form is no lock to break
+# Only YYYY-MM-DDTHH:MM:SSZ is read as the date a lock was taken. GNU date parses much else as long ago ("@0",
+# "1970-01-01", "Jan 1 1970"), which would hand a malformed commit's ref to the first waiter, and an absent date
+# reads as now. Such a commit is waited for like a live lock, a line says so, and the ref is never updated.
+bad=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+no_date() {
+    start=$1 label=$2 date_text=$3 who=$4
+    at "$start"
+    fresh
+    fake commit "$bad" "publish lock for run $who" "$date_text" - "$tree"
+    fake ref locks/publish "$bad" commit
+    before=$(calls PATCH)
+    check "a lock $label is not taken over" "$(run "$who" acquire LOCK_WAIT_SECONDS=120)" 1
+    check "  no update is attempted" "$(calls PATCH)" "$before"
+    check "  the ref is unchanged" "$(ref)" "$bad"
+    check "  the output calls it neither a released marker nor a lock with a valid author date" \
+        "$(said "$who" 'neither a released marker nor a lock with a valid author date')" 1
+    check "  and never a lock held for some seconds" "$(said "$who" 'Publish lock held by')" 0
+}
+no_date 120000 'dated @0' '@0' q1
+no_date 121000 'dated 1970-01-01' '1970-01-01' q2
+no_date 122000 'dated Jan 1 1970' 'Jan 1 1970' q3
+no_date 123000 'with an empty date' '' q4
+no_date 124000 'dated with an offset, not Z' '2026-12-01T00:00:00+00:00' q5
+at 125000
+fresh
+run n1 acquire > /dev/null
+bad=$(sha n1)
+fake patch-commit "$bad" '{"author": null}'
+before=$(calls PATCH)
+check "a lock without an author is not taken over" "$(run q6 acquire LOCK_WAIT_SECONDS=120)" 1
+check "  no update is attempted" "$(calls PATCH)" "$before"
+check "  the ref is unchanged" "$(ref)" "$bad"
+check "  the output calls it neither a released marker nor a lock with a valid author date" \
+    "$(said q6 'neither a released marker nor a lock with a valid author date')" 1
+check "  and never a lock held for some seconds" "$(said q6 'Publish lock held by')" 0
+at 126000
+fresh
+fake commit "$bad" "publish lock for run q7" '1970-01-01T00:00:00Z' - "$tree"
+fake ref locks/publish "$bad" commit
+check "a lock dated in the service's form is broken when stale, however old" "$(run q7 acquire)" 0
+check "  after the stale warning" "$(said q7 'Breaking publish lock')" 1
+
 ### A failed read authorizes no takeover
 at 60000
 fresh

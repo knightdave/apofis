@@ -271,10 +271,28 @@ for kind in KINDS:
     repo, result = case(kind, "retry: a wrong digest fails and changes nothing",
                         lambda repo, kind: (own(repo, kind), asset(repo, kind, "--digest", OTHER_DIGEST)), 1, ([ERROR, tag], []), "")
     check("%s: retry: a wrong digest names both digests" % kind, both_digests(result), True, result)
+    check("%s: retry: a wrong digest is compared, never fetched" % kind, downloads(repo), 0, result)
     repo, result = case(kind, "retry: an absent digest is fetched and hashed",
                         lambda repo, kind: (own(repo, kind), asset(repo, kind, "--no-digest")), 0,
                         (["already published and verified"], []), "")
     check("%s: retry: an absent digest is fetched and hashed (one download)" % kind, downloads(repo), 1, result)
+    repo, result = case(kind, "retry: a null digest is fetched and hashed",
+                        lambda repo, kind: (own(repo, kind), asset(repo, kind, "--no-digest"),
+                                            repo.admin("patch-asset", tag, '{"digest": null}')), 0,
+                        (["already published and verified"], []), "")
+    check("%s: retry: a null digest is fetched and hashed (one download)" % kind, downloads(repo), 1, result)
+
+    ### A digest the API gives must be sha256 with 64 hex digits: anything else is refused, never replaced by the bytes
+    malformed = {"another length": "sha256:" + "f" * 63, "other characters": "sha256:" + "z" * 64,
+                 "another algorithm": "sha512:" + "f" * 128, "nothing": ""}
+    for why, text in malformed.items():
+        repo, result = case(kind, "retry: a malformed digest (%s) fails and changes nothing" % why,
+                            lambda repo, kind, text=text: (own(repo, kind), asset(repo, kind, "--digest", text)), 1,
+                            ([ERROR, tag, "not sha256 with 64 hex digits", repr(text)], []), "")
+        check("%s: retry: a malformed digest (%s) fetches nothing" % (kind, why), downloads(repo), 0, result)
+    case(kind, "retry: a malformed digest (a number) fails and changes nothing",
+         lambda repo, kind: (own(repo, kind), asset(repo, kind), repo.admin("patch-asset", tag, '{"digest": 0}')), 1,
+         ([ERROR, tag, "not sha256 with 64 hex digits"], []), "")
     case(kind, "retry: an absent digest with other bytes fails and changes nothing",
          lambda repo, kind: (own(repo, kind), asset(repo, kind, "--no-digest", data=OTHER_APK)), 1, ([ERROR, tag], []), "")
     case(kind, "retry: a wrong channel fails and changes nothing",
@@ -328,6 +346,10 @@ for kind in KINDS:
                             {"id": 1, "name": asset_name(kind), "size": len(APK), "state": "uploaded", "digest": OTHER_DIGEST}]})),
                         1, ([ERROR, tag], []), created(kind))
     check("%s: fresh: a readback with another digest names both digests" % kind, both_digests(result), True, result)
+    case(kind, "fresh: a readback with a malformed digest fails, naming the tag",
+         lambda repo, kind: repo.admin("hook", "CREATE", tag, "--then", "patch-asset", tag,
+                                       json.dumps({"digest": "sha256:" + "f" * 63})),
+         1, ([ERROR, tag, "not sha256 with 64 hex digits"], []), created(kind))
 
     ### The script's own inputs
     case(kind, "inputs: the release tag must match the run", None, 1, ([ERROR, "pre-8" if is_main else "v0.2.2"], []), "",
