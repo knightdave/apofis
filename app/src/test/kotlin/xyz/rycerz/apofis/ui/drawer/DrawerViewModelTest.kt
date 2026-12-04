@@ -954,6 +954,47 @@ class DrawerViewModelTest {
         assertTrue(requests.isEmpty())
     }
 
+    /**
+     * The startup lookup takes the provisional holds before its Room read and compares their generation after it (review 3, I01).
+     * A share step of another drawer that begins and ends while that read is parked moves the generation and inserts the newest
+     * history row after the read was taken: the lookup must read again and choose that chat, not decide from the parked rows.
+     */
+    @Test
+    fun aHoldThatChangedDuringTheHistoryReadIsDecidedFromAFreshRead() = runTest {
+        val a = "apofis-a"
+        addSession(a, "Trip")
+        val owner = vm(a)
+        assertEquals(a, owner.selected.await { it != null })
+        val g = graph()
+        val first = AtomicBoolean(true)
+        val sources = AtomicInteger()
+        val read = CompletableDeferred<ListRead>()
+        val release = CompletableDeferred<Unit>()
+        val savedKey = CompletableDeferred<String>()
+        val starting = vm(onSelected = { savedKey.complete(it) }, on = g, into = ViewModelStore()) { again, stamp ->
+            sources.incrementAndGet() // the publisher's read, then one per pass of the lookup
+            val parkThisCall = first.getAndSet(false)
+            val source = g.repo.listReads(again, stamp)
+            if (!parkThisCall) source else source.onEach { if (read.complete(it)) awaitReleaseOffTheScheduler(release) }
+        }
+        try {
+            val parked = withContext(Dispatchers.Default) { withTimeout(5_000) { read.await() } }
+            assertEquals(setOf(a), parked.rows.mapTo(HashSet()) { it.session.key })
+            // Holds its fresh key, inserts the row, fills it and settles, all while the first read is parked.
+            clock.addAndGet(1000)
+            val shared = requireNotNull(owner.openFreshChatIf(a, { true }) { connected.composer.edit(it, "shared") })
+            assertFalse(isProvisional(shared))
+            release.complete(Unit)
+            assertEquals("a share step that ended during the history read is read again", shared, starting.selected.await { it != null })
+            assertEquals(shared, withContext(Dispatchers.Default) { withTimeout(5_000) { savedKey.await() } })
+            assertEquals("the publisher read once and the lookup read again after the hold changed", 3, sources.get())
+            assertEquals(setOf(a, shared), keys())
+            assertTrue(requests.isEmpty())
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
     @Test
     fun aLocalLandingSkipsWhitespace() = runTest {
         onTestScheduler()
