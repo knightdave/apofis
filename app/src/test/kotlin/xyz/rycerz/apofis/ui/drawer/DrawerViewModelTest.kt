@@ -36,6 +36,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
@@ -73,6 +74,7 @@ import org.robolectric.RobolectricTestRunner
 import xyz.rycerz.apofis.Connected
 import xyz.rycerz.apofis.api.HermesApi
 import xyz.rycerz.apofis.db.ActiveRunEntity
+import xyz.rycerz.apofis.db.SessionListing
 import xyz.rycerz.apofis.db.AgentFileEntity
 import xyz.rycerz.apofis.db.AppDatabase
 import xyz.rycerz.apofis.db.ImageBindingEntity
@@ -1261,6 +1263,35 @@ class DrawerViewModelTest {
         assertEquals(emptyList<DrawerRow>(), vm.rows.value)
     }
 
+    @Test
+    fun aPublishedPlaceholderRefusesActionsFromAStaleArchivedRow() = runTest {
+        onTestScheduler()
+        val key = connected.repo.createLocalSession()
+        val ordinary = db.sessionDao().get(key)!!
+        db.sessionDao().upsert(ordinary.copy(archived = true))
+        addSession("apofis-current", "Current")
+        val current = db.sessionDao().get("apofis-current")!!
+        val reads = Channel<ListRead>(Channel.UNLIMITED)
+        val vm = vm(lastChat = current.key) { _, _ -> reads.receiveAsFlow() }
+        reads.send(ListRead(1L, listOf(SessionListing(current, false))))
+        advanceUntilIdle()
+        assertTrue("the archived observer has the row", vm.archived.value.any { it.key == key })
+        vm.onDeleteRequest(key)
+        val prompt = vm.prompt.value!!
+        assertEquals(PromptKind.DELETE, prompt.kind)
+        vm.dismiss(prompt.token)
+
+        // The ordinary observer sees unarchive before the Archived observer delivers its next list.
+        reads.send(ListRead(2L, listOf(SessionListing(current, false), SessionListing(ordinary, true))))
+        advanceUntilIdle()
+        assertTrue("the Archived snapshot still contains the key", vm.archived.value.any { it.key == key })
+        vm.onDeleteRequest(key)
+        assertNull("an Archived snapshot cannot authorize Delete for a known placeholder", vm.prompt.value)
+        vm.onPin(key, true)
+        advanceUntilIdle()
+        assertFalse("a stale Archived action cannot pin the blank", db.sessionDao().get(key)!!.pinned)
+    }
+
     /** Contract 7: no prompt or action names an unlisted blank, through the long press or the accessibility paths. */
     @Test
     fun noPromptOrActionForAnUnlistedBlank() = runTest {
@@ -1477,6 +1508,7 @@ class DrawerViewModelTest {
         val k: String
         try {
             advanceUntilIdle()
+            assertTrue("the share fill callback started", filling.isCompleted)
             k = filling.await()
             assertEquals("nothing is listed while the share fills", emptySet<String>(), vm.rows.value.shown())
         } finally {

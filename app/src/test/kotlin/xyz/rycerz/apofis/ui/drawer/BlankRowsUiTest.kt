@@ -120,7 +120,10 @@ class BlankRowsUiTest {
             store,
             viewModelFactory { initializer { DrawerViewModel(connected, lastChat = k, zone = { ZoneOffset.UTC }) } },
         ).get(DrawerViewModel::class).also { created += it }
-        runBlocking { vm.rows.await { rows -> rows.chats().any { it.key == "apofis-a" } } }
+        runBlocking {
+            vm.rows.await { rows -> rows.chats().any { it.key == "apofis-a" } }
+            withContext(Dispatchers.Default) { withTimeout(10_000) { vm.selected.first { it == k } } }
+        }
     }
 
     @After

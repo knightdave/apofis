@@ -608,9 +608,11 @@ class DrawerViewModel(
      * an archived, non-hidden row ([archivedSessions] holds only those); null for a chat being left, a placeholder, or a
      * row the publisher has not listed yet. Unknown refuses: never a raw ordinary row.
      */
-    private fun subject(key: String): SessionEntity? =
-        if (key in leavingFlow.value) null
-        else shownFlow.value.rows.firstOrNull { it.key == key } ?: archivedSessions.value.firstOrNull { it.key == key }
+    private fun subject(key: String): SessionEntity? {
+        val shown = shownFlow.value
+        if (key in leavingFlow.value || key in shown.placeholders) return null
+        return shown.rows.firstOrNull { it.key == key } ?: archivedSessions.value.firstOrNull { it.key == key }
+    }
 
     private fun promptFor(kind: PromptKind, key: String): Prompt? {
         val s = subject(key) ?: return null
