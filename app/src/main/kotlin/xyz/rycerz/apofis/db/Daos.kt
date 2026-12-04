@@ -79,6 +79,9 @@ interface SessionDao {
     @Query(BLANKS)
     suspend fun pristineKeys(): List<String>
 
+    @Query("UPDATE SessionEntity SET startedAt = :at WHERE `key` = :key AND " + PRISTINE)
+    suspend fun restamp(key: String, at: Double): Int
+
     @Query("SELECT * FROM SessionEntity WHERE `key` = :key")
     suspend fun get(key: String): SessionEntity?
 
