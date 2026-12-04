@@ -170,7 +170,8 @@ def case(kind, name, setup, status, message=None, changes=None, code=CODE, env=N
 
 
 def own(repo, kind, draft=False, patch=None, code=CODE):
-    """An existing release of this run: published, of the run's channel, with `versionCode: N` in its notes."""
+    """An existing release of this run: published, of the run's channel, with `versionCode: N` in its notes.
+    A pre-release carries its lightweight tag on the built commit; v0.2.1 is annotated from the start."""
     args = ["release", tag_of(kind, code), "--code", str(code), "--target", SHA]
     if kind == "tag":
         args.append("--stable")
@@ -179,6 +180,8 @@ def own(repo, kind, draft=False, patch=None, code=CODE):
     if patch:
         args += ["--set", json.dumps(patch)]
     repo.admin(*args)
+    if kind == "main":
+        repo.admin("ref", "refs/tags/" + tag_of(kind, code), SHA, "commit")
 
 
 def asset(repo, kind, *flags, name=None, data=APK, code=CODE):
@@ -214,7 +217,6 @@ SKIP_PREFIX = "Skipping pre-release:"
 for kind in KINDS:
     tag = tag_of(kind)
     is_main = kind == "main"
-    tag_flag = ["--stable"] if not is_main else []
 
     ### A fresh run publishes once and verifies what it published
     repo, result = case(kind, "fresh: publishes and verifies", None, 0, (["Published " + tag], []), created(kind))
@@ -261,9 +263,9 @@ for kind in KINDS:
     case(kind, "retry: an unuploaded asset fails and changes nothing",
          lambda repo, kind: (own(repo, kind), asset(repo, kind, "--state", "starter")), 1, ([ERROR, "not uploaded"], []), "")
     case(kind, "retry: an extra asset fails and changes nothing",
-         lambda repo, kind: (complete(repo, kind), asset(repo, kind, "extra.apk")), 1, ([ERROR, "2 assets"], []), "")
+         lambda repo, kind: (complete(repo, kind), asset(repo, kind, name="extra.apk")), 1, ([ERROR, "2 assets"], []), "")
     case(kind, "retry: a wrongly named asset fails and changes nothing",
-         lambda repo, kind: (own(repo, kind), asset(repo, kind, "other.apk")), 1, ([ERROR, "other.apk", asset_name(kind)], []), "")
+         lambda repo, kind: (own(repo, kind), asset(repo, kind, name="other.apk")), 1, ([ERROR, "other.apk", asset_name(kind)], []), "")
     case(kind, "retry: a wrong size fails and changes nothing",
          lambda repo, kind: (own(repo, kind), asset(repo, kind, "--size", "2999")), 1, ([ERROR, "2999 bytes", "%d bytes" % len(APK)], []), "")
     repo, result = case(kind, "retry: a wrong digest fails and changes nothing",
@@ -291,7 +293,8 @@ for kind in KINDS:
          lambda repo, kind: (complete(repo, kind), repo.admin("release", tag, "--code", 9, "--draft", "--id", 5)), 1,
          ([ERROR, "two releases carry the tag " + tag], []), "")
     case(kind, "retry: an own release on a later page is found",
-         lambda repo, kind: (repo.admin("release", tag_of(kind, 500), "--code", 500, "--target", SHA, "--id", 50, *tag_flag),
+         # The own release gets the lowest id, so the list puts it on the second page.
+         lambda repo, kind: (own(repo, kind, code=500), repo.admin("set", tag_of(kind, 500), '{"id": 50}'),
                              asset(repo, kind, code=500), fillers(repo, kind)),
          0, (["already published and verified"], [SKIP_PREFIX]), "", code=500)
 

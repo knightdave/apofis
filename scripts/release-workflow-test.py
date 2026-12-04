@@ -34,6 +34,7 @@ CHECK_RUNS = [
     "python3 -I -m unittest discover -s tools/emulator -p 'test_*.py' -v",
     "bash tools/emulator/run-e2e-selftest.sh",
     "scripts/check-server-pin.sh --check-paths",
+    'scripts/sdk-versions.sh >> "$GITHUB_OUTPUT"',
     "./gradlew lintDebug testDebugUnitTest verifyRoborazziDebug assembleDebug",
     "./gradlew testReleaseUnitTest --tests 'xyz.rycerz.apofis.push.ReleasePolicyTest'",
     "bash scripts/check-apk-permissions-test.sh",

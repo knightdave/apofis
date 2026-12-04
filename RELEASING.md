@@ -46,6 +46,37 @@ The release job checks every ref before any APK signing secret is used. A tag mu
 
 After the build, `scripts/check-signing-cert.sh` requires exactly one signer whose certificate digest equals `release/signing-cert.sha256`, before the publish lock is taken.
 
+The same full check that a pull request runs (the Python suites, the emulator harness self-test, the pin path guard, lint, the unit tests with the golden verification, the release policy test and the script self-tests) also runs for every push to `main` and for every pushed tag, with a read-only token. The release job runs for pushes only and waits for that check of the same commit.
+
+## How a release is signed and published
+
+The release job's `Build` step is the only one that receives a signing secret. It decodes the keystore under `umask 077` into a private directory of the runner, runs `./gradlew assembleRelease` with the four signing variables, and removes the keystore when the step ends, after success or failure. A further step with `if: always()` removes anything left. Neither the keystore's path nor a password is written to `GITHUB_ENV`, so no later step, test or script sees one. Lint and the unit tests ran in the check job.
+
+Under the publish lock, `scripts/publish-release.sh` reads every release, page by page, and:
+
+- skips a main run (the `Skipping pre-release:` notice) or refuses a tag run when a published release already carries a versionCode as high as this run's; a draft never counts;
+- makes the release once (`gh release create`), then reads it back and verifies it;
+- when a release with this run's tag already exists, never makes, edits or deletes anything: it verifies that release instead, and the run succeeds only if it is published, of the run's channel, has its tag on the run's commit, the run's versionCode in its notes and exactly one asset `apofis-<version>.apk` with the built APK's size and SHA-256 (the asset is downloaded and hashed when the API gives no digest). So a rerun of a run that already published verifies and publishes nothing.
+
+The lock (`scripts/release-lock.sh`) is the git ref `refs/locks/publish`. It is never deleted: a holder releases it by a non-forced fast-forward to a released marker, a commit with the message `apofis publish lock released v1` whose only parent is the held lock. That update succeeds only while the ref still names the held lock, so a holder whose stale lock was taken over cannot remove the replacement's lock. A later run takes a ref that points to such a marker at once; any other commit at the ref is an active lock, taken over only when it is older than `LOCK_STALE_SECONDS` (20 minutes). A lock cannot be stale while its holder is still in its `Publish release` step, which is bounded at 15 minutes.
+
+### Recover a failed publication
+
+The publication step names the affected tag in every failure. Nothing below is done by a script: a published release is never edited or deleted automatically.
+
+- **The releases could not be read** (`the releases could not be read`): nothing was published. Run the failed jobs of the run again (`gh run rerun <run id> --failed`) once the API answers.
+- **The release was made but could not be verified** (`was created but could not be verified`): the release exists. Inspect the tag by hand: it needs exactly the asset the message names, with the size and SHA-256 the message prints. If it has, record that; if it has not, follow the next two points. A rerun of the failed jobs verifies the existing release and publishes nothing.
+- **A published release of the run is incomplete** (no asset, an unuploaded or wrongly named asset, another size or digest): for a pre-release, the owner removes the incomplete release and its `pre-N` tag by hand and reruns the failed jobs, or uploads a retained APK with the right bytes by hand. For a `vX.Y.Z` tag the tag is never deleted or moved: the owner repairs the release by hand or publishes a newer release first and marks this one as a pre-release.
+- **A draft of the run's tag is left** (`it is a draft`): an earlier attempt stopped while uploading. The owner deletes the draft by hand, then reruns the failed jobs.
+- **The published bytes differ from this run's bytes** (`this run built`): a rebuilt APK is not the published one. The published APK is left as it is. If it is wrong, publish the next release first and mark this one as a pre-release (see Rollback).
+- **Two records carry the tag**, or the release is of the wrong channel, commit or version code: the owner inspects the tag by hand. The script never decides which record is right.
+
+### The publish lock: the rollout boundary and the runs before it
+
+A run made by the workflow from before the released marker existed deletes the lock ref when it releases. If such a run was still alive while a run of the new workflow took over its lock, its deletion would remove the new holder's lock and a third run could enter. So the first new lock user starts only after every release run of the old workflow, on `main` and on tags, has finished its cleanup, and after the queued jobs are checked: the controller records both before the merge of the new workflow, and publication is held if that cannot be established. The two protocols are never mixed.
+
+**Never rerun a release run that was made before the released marker existed** (a run whose workflow file has no `needs: check`), not even to retry a transient failure: it would run the old release code against the new lock. Recover with a run of the current workflow: rerun only failed jobs of runs made by it, or push the fix as a new commit.
+
 ## Verify
 
 1. The release job is green. `gh release view v<version> --json isPrerelease,assets,body` shows `isPrerelease: false`, one asset `apofis-<version>.apk` and a `versionCode: N` line. N is greater than every `versionCode:` value in the notes of the earlier releases:
@@ -131,7 +162,7 @@ The owner chooses each normal release version; CI takes its name from the signed
 
 ## Rollback
 
-- A transient failure of a release not yet published: `gh run rerun <run id>`.
+- A transient failure of a release not yet published: `gh run rerun <run id> --failed`, for a run made by the current workflow only (see "The publish lock across workflow versions"). A rerun of a run that already published verifies the existing release and publishes nothing.
 - A failure a rerun cannot fix abandons that tag; it stays where it is. If the tested commit is unchanged, the next patch tag goes on the same SHA. If the fix lands on `main`, it is a new candidate that passes the full scenario set first.
 - A certificate mismatch is a stop for the owner. Never change `release/signing-cert.sha256` to get past it.
 - A published bad release: publish the next patch tag with a higher versionCode first, then mark the bad release as a pre-release and check that `releases/latest` names the new tag.
