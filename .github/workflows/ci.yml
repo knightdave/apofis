@@ -6,11 +6,14 @@ on:
     branches: [main]
     tags: ['v*']
 
+# Every trigger runs the same full check with a read-only token. The release job exists for pushes only
+# and waits for that check: nothing is signed or published from a commit that did not pass it.
 jobs:
   check:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
       - run: python3 -I -m unittest discover -s server/apofis-push -p 'test_*.py' -v
@@ -36,12 +39,16 @@ jobs:
       - run: bash scripts/check-apk-permissions-test.sh
       - run: scripts/release-lock-test.sh
       - run: scripts/prerelease-name-test.sh
+      # The release path itself, against a fake GitHub CLI: the workflow's signing steps, the publication and the lock.
+      - run: python3 -I scripts/release-workflow-test.py
+      - run: scripts/publish-release-test.sh
       - run: bash scripts/check-apk-permissions.sh "$ANDROID_HOME/build-tools/${{ steps.sdk.outputs.build_tools }}/aapt2" app/build/outputs/apk/debug/app-debug.apk
       # Tag guard, certificate check and tag procedure against temporary repositories, throwaway keys and a stub gh.
       - run: scripts/release-guards-test.sh "$ANDROID_HOME/build-tools/${{ steps.sdk.outputs.build_tools }}/apksigner" app/build/outputs/apk/debug/app-debug.apk
 
   release:
     if: github.event_name == 'push'
+    needs: check
     runs-on: ubuntu-latest
     # Measured 2026-12-03: 59 complete successful release jobs, runs 90 to 232; longest outside the lock 25 min.
     # Cap = 2 x 25 + 41 min lock wait + 15 min publish + 5 min release and cleanup, rounded up to 5.
@@ -96,35 +103,44 @@ jobs:
           fi
           scripts/check-server-pin.sh
 
-      - name: Check signing secrets
+      # The only step that sees a signing secret. The keystore is decoded under umask 077 into a private
+      # directory of the runner, exists for this step's assembleRelease alone, and is removed when the step
+      # ends, after success or failure. Neither its path nor a password reaches GITHUB_ENV or another step.
+      # Lint and the unit tests ran in the check job, on this same commit, without any secret.
+      - name: Build
         env:
           KEYSTORE_BASE64: ${{ secrets.APOFIS_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.APOFIS_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.APOFIS_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.APOFIS_KEY_PASSWORD }}
+          APOFIS_KEYSTORE_PASSWORD: ${{ secrets.APOFIS_KEYSTORE_PASSWORD }}
+          APOFIS_KEY_ALIAS: ${{ secrets.APOFIS_KEY_ALIAS }}
+          APOFIS_KEY_PASSWORD: ${{ secrets.APOFIS_KEY_PASSWORD }}
         run: |
+          set -eo pipefail
           missing=""
-          for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
-            [ -n "$(printenv "$v")" ] || missing="$missing APOFIS_$v"
+          for v in KEYSTORE_BASE64 APOFIS_KEYSTORE_PASSWORD APOFIS_KEY_ALIAS APOFIS_KEY_PASSWORD; do
+            [ -n "$(printenv "$v")" ] || missing="$missing APOFIS_${v#APOFIS_}"
           done
           if [ -n "$missing" ]; then
             echo "::error::Missing or empty signing secrets:$missing"
             exit 1
           fi
+          umask 077
+          private="$(mktemp -d "$RUNNER_TEMP/apofis-signing.XXXXXXXX")"
+          keystore="$private/apofis.jks"
+          trap 'rm -f "$keystore"; rmdir "$private" 2>/dev/null || true' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$keystore"
+          unset KEYSTORE_BASE64
+          export APOFIS_KEYSTORE_FILE="$keystore"
+          ./gradlew assembleRelease
 
-      - name: Decode keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.APOFIS_KEYSTORE_BASE64 }}
+      # After success, failure or cancellation, should Build's own removal not have run.
+      - name: Remove private keystore
+        if: always()
         run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/apofis.jks"
-          echo "APOFIS_KEYSTORE_FILE=$RUNNER_TEMP/apofis.jks" >> "$GITHUB_ENV"
-
-      - name: Build
-        env:
-          APOFIS_KEYSTORE_PASSWORD: ${{ secrets.APOFIS_KEYSTORE_PASSWORD }}
-          APOFIS_KEY_ALIAS: ${{ secrets.APOFIS_KEY_ALIAS }}
-          APOFIS_KEY_PASSWORD: ${{ secrets.APOFIS_KEY_PASSWORD }}
-        run: ./gradlew lintDebug testDebugUnitTest assembleRelease
+          for private in "$RUNNER_TEMP"/apofis-signing.*; do
+            [ -d "$private" ] || continue
+            rm -f "$private"/*
+            rmdir "$private"
+          done
 
       - name: Check permissions
         run: bash scripts/check-apk-permissions.sh "$ANDROID_HOME/build-tools/${{ steps.sdk.outputs.build_tools }}/aapt2" app/build/outputs/apk/release/app-release.apk
@@ -138,8 +154,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/release-lock.sh acquire
 
-      # Critical section: stale versionCode check and publication. The timeout keeps a
-      # live holder well under the lock's 20 minute stale age.
+      # The 15 minute timeout begins when publication starts. A delayed runner or
+      # remote request can outlive the 20 minute lock lease.
       - name: Publish release
         timeout-minutes: 15
         env:
