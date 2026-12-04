@@ -95,6 +95,8 @@ import xyz.rycerz.apofis.settings.Credentials
 import xyz.rycerz.apofis.settings.Preferences
 import xyz.rycerz.apofis.sync.ChatRepository
 import xyz.rycerz.apofis.sync.SendQueue
+import xyz.rycerz.apofis.sync.newSessionId
+import xyz.rycerz.apofis.sync.isProvisional
 import xyz.rycerz.apofis.sync.isBeingDeleted
 import xyz.rycerz.apofis.sync.withRepositoryLock
 
@@ -149,10 +151,11 @@ class DrawerViewModelTest {
         val api = HermesApi(server.url("/").toString(), "secret-key")
         lateinit var f: RunFollower
         val queue = SendQueue(api, db, { s, r -> f.onRunStarted(s, r) }, clock::get, {})
-        val repo = ChatRepository(api, db, clock::get, queue)
+        val open = AtomicBoolean(true)
+        val repo = ChatRepository(api, db, clock::get, queue, active = open::get)
         f = RunFollower(api, db, repo, scope, delayMs = { delay(minOf(it, 20L)) })
         follower = f
-        connected = Connected(Credentials(server.url("/").toString(), "secret-key"), api, db, repo, queue, f, AtomicBoolean(true), scope)
+        connected = Connected(Credentials(server.url("/").toString(), "secret-key"), api, db, repo, queue, f, open, scope)
     }
 
     private var scheduler: TestCoroutineScheduler? = null
@@ -161,28 +164,54 @@ class DrawerViewModelTest {
      * Room's queries and invalidation checks and the view models' Main work all run on this test's scheduler, so
      * [TestScope.advanceUntilIdle] returns only once a write has been delivered to every observer. Call first.
      */
-    private fun TestScope.onTestScheduler() {
+    private fun TestScope.onTestScheduler(query: RoomDatabase.QueryCallback? = null) {
         scheduler = testScheduler
         val onScheduler = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(onScheduler)
         db.close()
-        build(onScheduler)
+        build(onScheduler, query = query)
     }
 
     @After
     fun tearDown() {
         parks.forEach { it.release.complete(Unit) } // B2H: every park a test armed is released, whatever happened
-        assertFalse("a held response timed out", gaveUp.get())
         val scopes = created.map { it.viewModelScope.coroutineContext.job }
-        store.clear()
+        stores.forEach { it.clear() }
         scheduler?.advanceUntilIdle() // after onTestScheduler the view models end only when that scheduler runs
         runBlocking { withTimeout(60_000) { scopes.joinAll() } } // the view models' work ends before Room closes
+        followers.forEach { it.pauseAll() }
+        runBlocking { withTimeout(10_000) { graphJobs.forEach { it.cancelAndJoin() } } }
         follower.pauseAll()
         runBlocking { withTimeout(60_000) { scope.coroutineContext.job.cancelAndJoin() } }
         db.close()
         fileName?.let { ApplicationProvider.getApplicationContext<Context>().deleteDatabase(it) } // a file of this test only
         server.close()
         Dispatchers.resetMain()
+        assertFalse("a held response timed out", gaveUp.get())
+    }
+
+    private val stores = CopyOnWriteArrayList<ViewModelStore>()
+    private val graphJobs = CopyOnWriteArrayList<Job>()
+    private val followers = CopyOnWriteArrayList<RunFollower>()
+
+    private fun graph(open: AtomicBoolean = AtomicBoolean(true), afterDelete: () -> Unit = {}): Connected {
+        val api = connected.api
+        val owner = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        graphJobs += owner.coroutineContext.job
+        lateinit var f: RunFollower
+        val queue = SendQueue(api, db, { s, r -> f.onRunStarted(s, r) }, clock::get, {})
+        val repo = ChatRepository(api, db, clock::get, queue, open::get, afterDelete)
+        f = RunFollower(api, db, repo, owner, delayMs = { delay(minOf(it, 20L)) })
+        followers += f
+        return Connected(connected.credentials, api, db, repo, queue, f, open, owner, connected.composer)
+    }
+
+    private val now get() = clock.get() / 1000.0
+    private val t get() = now - 600
+    private suspend fun addBlank(started: Double = t - 60) = newSessionId().also { key ->
+        db.sessionDao().upsert(SessionEntity(key = key, currentId = key, lineageIds = "", title = null,
+            pinned = false, archived = false, startedAt = started, lastActiveAt = null, messageCount = 0,
+            preview = null, stale = false, existsOnServer = false))
     }
 
     private val saved = CopyOnWriteArrayList<String>()
@@ -217,12 +246,14 @@ class DrawerViewModelTest {
     private fun vm(
         lastChat: String? = null,
         onSelected: (String) -> Unit = { saved += it },
+        on: Connected = connected,
+        into: ViewModelStore = store,
         reads: ((Flow<Unit>, () -> Long) -> Flow<ListRead>)? = null,
     ): DrawerViewModel = ViewModelProvider.create(
-        store,
+        into.also { stores.addIfAbsent(it) },
         viewModelFactory {
             initializer {
-                DrawerViewModel(connected, lastChat = lastChat, onSelected = onSelected, now = clock::get, zone = { ZoneOffset.UTC }, reads = reads ?: connected.repo::listReads)
+                DrawerViewModel(on, lastChat = lastChat, onSelected = onSelected, now = clock::get, zone = { ZoneOffset.UTC }, reads = reads ?: on.repo::listReads)
             }
         },
     ).get(DrawerViewModel::class).also { created += it }
@@ -306,6 +337,869 @@ class DrawerViewModelTest {
         }
     }
 
+    @Test
+    fun equalStartTimesGiveTheSameBlankEveryTime() = runTest {
+        onTestScheduler()
+        val a = "apofis-a"
+        addSession(a, "Trip")
+        val x = addBlank(t)
+        val y = addBlank(t)
+        val ordered = listOf(x, y).sortedDescending()
+        assertEquals(ordered, db.sessionDao().pristineKeys())
+        val vm = vm(a)
+        advanceUntilIdle()
+        repeat(3) {
+            assertEquals("the tie goes to the larger key, every time", ordered.first(), vm.onNewChat())
+            vm.onSelect(a)
+            advanceUntilIdle()
+        }
+        assertEquals(setOf(a, x, y), keys())
+    }
+
+    @Test
+    fun aProtectedNewestIsSkippedAndReusedOnceCleared() = runTest {
+        onTestScheduler()
+        val a = "apofis-a"
+        addSession(a, "Trip")
+        val older = addBlank(t - 60)
+        val newer = addBlank(t)
+        assertEquals(listOf(newer, older), db.sessionDao().pristineKeys())
+        val vm = vm(a)
+        advanceUntilIdle()
+        connected.composer.edit(newer, "draft")
+        assertEquals("the protected newest is skipped", older, vm.onNewChat())
+        assertEquals(setOf(a, newer, older), keys())
+        connected.composer.edit(older, "other")
+        vm.onSelect(a)
+        connected.composer.edit(newer, "")
+        advanceUntilIdle()
+        assertEquals("a cleared chat is reusable again", newer, vm.onNewChat())
+        assertEquals(setOf(a, newer, older), keys())
+    }
+
+    @Test
+    fun aBusyNewestIsSkipped() = runTest {
+        onTestScheduler()
+        val a = "apofis-a"
+        addSession(a, "Trip")
+        val older = addBlank(t - 60)
+        val newer = addBlank(t)
+        assertEquals(listOf(newer, older), db.sessionDao().pristineKeys())
+        val vm = vm(a)
+        advanceUntilIdle()
+        duringStore(newer) {
+            assertEquals("a chat whose send is being stored is skipped", older, vm.onNewChat())
+            assertEquals(setOf(a, older, newer), keys())
+        }
+    }
+
+    @Test
+    fun newOnTwoGraphsAtOnceOpensOneBlank() = runTest {
+        onTestScheduler()
+        val a = "apofis-a"
+        addSession(a, "Trip")
+        val vm = vm(a)
+        advanceUntilIdle()
+        val otherSaved = CopyOnWriteArrayList<String>()
+        val other = vm(a, { otherSaved += it }, graph(), ViewModelStore())
+        advanceUntilIdle()
+        val locked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val holder = launch(Dispatchers.IO) { withRepositoryLock { locked.complete(Unit); awaitRelease(release) } }
+        try {
+            withContext(Dispatchers.Default) { withTimeout(HOLD_MS) { locked.await() } }
+            val first = async { vm.onNewChat() }
+            advanceUntilIdle()
+            val second = async { other.onNewChat() }
+            advanceUntilIdle()
+            assertEquals("setup: nothing minted while the lock is held", setOf(a), keys())
+            release.complete(Unit)
+            holder.join()
+            assertEquals("both drawers open the one blank", first.await(), second.await())
+            advanceUntilIdle()
+            assertEquals(setOf(a, first.await()), keys())
+            assertEquals(saved.last(), otherSaved.last())
+        } finally {
+            release.complete(Unit)
+            holder.join()
+        }
+    }
+
+    @Test
+    fun startupPrefersHistoryOverANewerBlank() = runTest {
+        onTestScheduler()
+        addSession("apofis-a", "Trip", active = t - 600)
+        addBlank(t)
+        val vm = vm()
+        advanceUntilIdle()
+        assertEquals("history first", "apofis-a", vm.selected.value)
+    }
+
+    @Test
+    fun startupWithNoHistoryReusesTheNewestBlank() = runTest {
+        onTestScheduler()
+        val older = addBlank(t - 60)
+        val newer = addBlank(t)
+        assertEquals(listOf(newer, older), db.sessionDao().pristineKeys())
+        val vm = vm()
+        advanceUntilIdle()
+        assertEquals(newer, vm.selected.value)
+        assertEquals(setOf(older, newer), keys())
+        assertEquals("the landing went through reuse: its start is now", now, db.sessionDao().get(newer)!!.startedAt, 0.0)
+    }
+
+    @Test
+    fun reuseChangesOnlyTheStartOfTheChosenChat() = runTest {
+        onTestScheduler()
+        val a = "apofis-a"
+        addSession(a, "Trip")
+        val seed = addBlank(t - 9 * 86_400)
+        val before = db.sessionDao().get(seed)!!
+        val vm = vm(a)
+        advanceUntilIdle()
+        assertEquals("New opened the blank", seed, vm.onNewChat())
+        assertEquals("only its start moved, to now", before.copy(startedAt = now), db.sessionDao().get(seed))
+        assertTrue(db.pendingSendDao().rows(seed).isEmpty())
+        assertTrue(db.messageDao().rows(seed).isEmpty())
+        assertFalse(seed in connected.composer.keys)
+        connected.composer.edit(seed, "x")
+        advanceUntilIdle()
+        assertTrue(seed in vm.rows.value.shown())
+        assertEquals(GroupLabel.Today, vm.rows.value.takeWhile { !(it is DrawerRow.Chat && it.key == seed) }
+            .filterIsInstance<DrawerRow.Header>().last().label)
+    }
+
+    @Test
+    fun deletingTheOpenChatReusesABlank() = runTest {
+        onTestScheduler()
+        val a = "apofis-a"
+        addSession(a, "Trip", onServer = false)
+        val seed = addBlank()
+        val before = db.sessionDao().get(seed)!!
+        val vm = vm(a)
+        advanceUntilIdle()
+        confirm(vm, a)
+        advanceUntilIdle()
+        assertEquals("the Delete landed on the blank", seed, vm.selected.value)
+        assertEquals(seed, saved.last())
+        assertEquals(setOf(seed), keys())
+        assertEquals(before.copy(startedAt = now), db.sessionDao().get(seed))
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun archivingTheOpenChatReusesABlank() = runTest {
+        onTestScheduler()
+        val a = "apofis-a"
+        addSession(a, "Trip", onServer = false)
+        val seed = addBlank()
+        val before = db.sessionDao().get(seed)!!
+        val vm = vm(a)
+        advanceUntilIdle()
+        vm.onLongPress(a)
+        vm.archive(requireNotNull(vm.prompt.value).token, true)
+        advanceUntilIdle()
+        assertEquals("the archive landed on the blank", seed, vm.selected.value)
+        assertEquals(seed, saved.last())
+        assertEquals(setOf(a, seed), keys())
+        assertEquals(before.copy(startedAt = now), db.sessionDao().get(seed))
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun aHiddenOpenChatIsReplacedByABlank() = runTest {
+        onTestScheduler()
+        val a = "apofis-a"
+        addSession(a, "Trip", onServer = false)
+        val seed = addBlank()
+        val before = db.sessionDao().get(seed)!!
+        val vm = vm(a)
+        advanceUntilIdle()
+        db.sessionDao().upsert(db.sessionDao().get(a)!!.copy(hidden = true))
+        advanceUntilIdle()
+        assertEquals("replaced by the blank", seed, vm.selected.value)
+        assertEquals(seed, saved.last())
+        assertEquals(setOf(a, seed), keys())
+        assertEquals(before.copy(startedAt = now), db.sessionDao().get(seed))
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun deletingAnotherChatKeepsTheOpenChat() = runTest {
+        onTestScheduler()
+        val a = "apofis-a"
+        addSession(a, "Trip", onServer = false)
+        addSession("apofis-d", "Background", onServer = false)
+        val seed = addBlank()
+        val before = db.sessionDao().get(seed)!!
+        val vm = vm(a)
+        advanceUntilIdle()
+        confirm(vm, "apofis-d")
+        advanceUntilIdle()
+        assertEquals("the background Delete preserves selection", a, vm.selected.value)
+        assertEquals(a, saved.last())
+        assertEquals(setOf(a, seed), keys())
+        assertEquals(before, db.sessionDao().get(seed))
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun acknowledgedServerDeleteLandsOnTheSeed() = runTest {
+        onTestScheduler()
+        val a = "apofis-a"
+        addSession(a, "Trip", onServer = true)
+        val seed = addBlank()
+        val before = db.sessionDao().get(seed)!!
+        val vm = vm(a)
+        advanceUntilIdle()
+        connected.composer.edit(a, "draft")
+        routes["DELETE /api/sessions/$a"] = deleted(a)
+        confirm(vm, a)
+        vm.prompt.await { it == null }
+        advanceUntilIdle()
+        assertEquals("the acknowledged Delete selects the seed", seed, vm.selected.value)
+        assertEquals(seed, saved.last())
+        assertEquals(setOf(seed), keys())
+        assertEquals(before.copy(startedAt = now), db.sessionDao().get(seed))
+        assertFalse(a in connected.composer.keys)
+        assertEquals(listOf("DELETE /api/sessions/$a"), calls())
+    }
+
+    private fun confirm(vm: DrawerViewModel, victim: String) {
+        vm.onDeleteRequest(victim)
+        val prompt = requireNotNull(vm.prompt.value)
+        assertEquals(victim, prompt.key)
+        vm.confirmDelete(prompt.token)
+    }
+
+    private suspend fun duringStore(key: String, block: suspend () -> Unit) {
+        val composer = connected.composer
+        composer.edit(key, "sending")
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val send = requireNotNull(composer.sendWithImages(key) { _, _ ->
+            entered.complete(Unit)
+            awaitReleaseOffTheScheduler(release)
+            stored()
+        })
+        try {
+            withContext(Dispatchers.Default) { withTimeout(HOLD_MS) { entered.await() } }
+            assertTrue(composer.isProtected(key))
+            assertTrue(db.pendingSendDao().rows(key).isEmpty())
+            block()
+        } finally {
+            release.complete(Unit)
+            withContext(Dispatchers.Default) { withTimeout(HOLD_MS) { send.join() } }
+        }
+    }
+
+
+    private suspend fun <T> heldClaim(
+        owner: DrawerViewModel, initial: String, inspect: suspend (String, Boolean) -> T,
+    ): T = kotlinx.coroutines.coroutineScope {
+        val before = keys()
+        val holding = CompletableDeferred<Pair<String, Boolean>>()
+        val proceed = CountDownLatch(1)
+        java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { thread ->
+            val call = async(thread) {
+                owner.openFreshChatIf(initial, {
+                    val fresh = runBlocking { withTimeout(HOLD_MS) { (keys() - before).single() } }
+                    holding.complete(fresh to isProvisional(fresh))
+                    proceed.hold()
+                    false
+                }) { error("lost claim filled") }
+            }
+            try {
+                val (key, held) = withContext(Dispatchers.Default) { withTimeout(HOLD_MS) { holding.await() } }
+                val result = withContext(Dispatchers.Default) { withTimeout(5_000) { inspect(key, held) } }
+                proceed.countDown()
+                assertNull(call.await())
+                assertFalse(isProvisional(key))
+                result
+            } finally {
+                proceed.countDown()
+                call.join()
+            }
+        }
+    }
+
+    private suspend fun TestScope.parkFill(
+        owner: DrawerViewModel, initial: String, draft: String?, inspect: suspend (String) -> Unit,
+    ): String {
+        val filling = CompletableDeferred<String>()
+        val release = CompletableDeferred<Unit>()
+        val share = async {
+            owner.openFreshChatIf(initial, { true }) { key ->
+                if (draft != null) connected.composer.edit(key, draft)
+                filling.complete(key)
+                awaitReleaseOffTheScheduler(release)
+                if (draft == "half") connected.composer.edit(key, "half and the rest")
+            }
+        }
+        try {
+            advanceUntilIdle()
+            assertTrue("the winning share entered fill", filling.isCompleted)
+            inspect(filling.await())
+        } finally {
+            release.complete(Unit)
+            share.join()
+        }
+        return requireNotNull(share.await()).also {
+            assertFalse(isProvisional(it))
+            assertEquals(it, owner.selected.value)
+        }
+    }
+    @Test
+    fun aHeldShareClaimIsNeverAnotherDrawersBlank() = runTest {
+        val a = "apofis-a"
+        addSession(a, "Trip")
+        val owner = vm(a)
+        val otherSaves = CopyOnWriteArrayList<String>()
+        val other = vm(a, { otherSaves += it }, graph(), ViewModelStore())
+        owner.selected.await { it == a }
+        other.selected.await { it == a }
+        val opened = heldClaim(owner, a) { fresh, holding ->
+            assertTrue("setup: the share holds it", holding)
+            other.onNewChat().also {
+                assertEquals(it, other.selected.value)
+                assertNotEquals("a held share's fresh chat was opened by another drawer", fresh, it)
+            }
+        }
+        assertEquals(setOf(a, opened), keys())
+        assertEquals(a, owner.selected.value)
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun aHeldShareClaimIsNeverANewGraphsStartupBlank() = runTest {
+        val owner = vm()
+        val e = owner.selected.await { it != null }!!
+        clock.addAndGet(1000)
+        val landed = heldClaim(owner, e) { _, _ ->
+            val startupSaves = CopyOnWriteArrayList<String>()
+            vm(onSelected = { startupSaves += it }, on = graph(), into = ViewModelStore()).selected.await { it != null }
+        }
+        assertEquals("the new graph's drawer opened the old blank, not the share's", e, landed)
+        assertEquals(setOf(e), keys())
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun aHeldShareFillIsNeverAnotherDrawersBlank() = runTest {
+        val a = "apofis-a"
+        addSession(a, "Trip")
+        val owner = vm(a)
+        owner.selected.await { it == a }
+        val otherSaves = CopyOnWriteArrayList<String>()
+        val other = vm(a, { otherSaves += it }, graph(), ViewModelStore())
+        other.selected.await { it == a }
+        var opened: String? = null
+        val k = owner.openFreshChatIf(a, { true }) { key ->
+            opened = other.onNewChat()
+            connected.composer.edit(key, "shared")
+        }!!
+        assertNotEquals(k, opened)
+        assertEquals(setOf(a, k, opened), keys())
+        assertEquals("shared", connected.composer.current(k).draft)
+    }
+
+    @Test
+    fun aSharesHeldChatIsNeverRestoredOrChosenByANewGraph() = runTest {
+        onTestScheduler()
+        val owner = vm()
+        val e = openBlank(owner, draft = false)
+        clock.addAndGet(1000)
+        parkFill(owner, e, "shared") { k ->
+            val startSaves = CopyOnWriteArrayList<String>()
+            val starting = vm(onSelected = { startSaves += it }, on = graph(), into = ViewModelStore())
+            advanceUntilIdle()
+            assertNotEquals("a new graph's fallback chose the share's chat while it fills", k, starting.selected.value)
+            val restoreSaves = CopyOnWriteArrayList<String>()
+            val restoring = vm(k, { restoreSaves += it }, graph(), ViewModelStore())
+            advanceUntilIdle()
+            assertNotEquals("a new graph restored the share's chat while it fills", k, restoring.selected.value)
+            assertEquals(setOf(e), setOf(restoring.selected.value, starting.selected.value))
+            assertEquals(setOf(e), setOf(restoreSaves.last(), startSaves.last()))
+        }
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun aTapOrActionOnAHeldChatDoesNothingUntilTheShareEnds() = runTest {
+        onTestScheduler()
+        val a = "apofis-a"
+        addSession(a, "Trip")
+        val owner = vm(a)
+        advanceUntilIdle()
+        val otherSaves = CopyOnWriteArrayList<String>()
+        val other = vm(a, { otherSaves += it }, graph(), ViewModelStore())
+        advanceUntilIdle()
+        val key = parkFill(owner, a, "half") { k ->
+            other.onSelect(k)
+            advanceUntilIdle()
+            assertEquals("a tap on a held chat changes nothing", a, other.selected.value)
+            other.onLongPress(k)
+            assertNull(other.prompt.value)
+            other.onDeleteRequest(k)
+            assertNull(other.prompt.value)
+            assertFalse(other.selectTapped(k) { true })
+            assertEquals("half", connected.composer.current(k).draft)
+            assertTrue(isProvisional(k))
+        }
+        assertEquals("half and the rest", connected.composer.current(key).draft)
+        other.onSelect(key)
+        advanceUntilIdle()
+        assertEquals(key, other.selected.value)
+        assertTrue(other.selectTapped(key) { true })
+        other.onLongPress(key)
+        val prompt = requireNotNull(other.prompt.value)
+        assertEquals(key, prompt.key)
+        other.dismiss(prompt.token)
+        assertNull(other.prompt.value)
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun aShareFromAPristineChatLeavesItReusable() = runTest {
+        onTestScheduler()
+        val vm = vm()
+        val e = openBlank(vm, false)
+        val k = vm.openFreshChatIf(e, { true }) { connected.composer.edit(it, "shared") }!!
+        assertEquals(setOf(e, k), keys())
+        assertEquals(k, vm.selected.value)
+        assertEquals(e, vm.onNewChat())
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun aShareFromADraftedChatKeepsItWhetherTheClaimWinsOrLoses() = runTest {
+        onTestScheduler()
+        val vm = vm()
+        val e = openBlank(vm, false)
+        connected.composer.edit(e, "typed")
+        assertNull(vm.openFreshChatIf(e, { false }) { error("lost claim filled") })
+        assertEquals(setOf(e), keys())
+        assertEquals("typed", connected.composer.current(e).draft)
+        val k = vm.openFreshChatIf(e, { true }) { connected.composer.edit(it, "shared") }!!
+        assertEquals(setOf(e, k), keys())
+        assertEquals("typed", connected.composer.current(e).draft)
+        assertEquals("shared", connected.composer.current(k).draft)
+    }
+
+    @Test
+    fun aFailedFillSettlesTheShareAndLeavesItsBlankReusable() = runTest {
+        onTestScheduler()
+        val a = "apofis-a"
+        addSession(a, "Trip")
+        val owner = vm(a)
+        advanceUntilIdle()
+        val failure = runCatching { owner.openFreshChatIf(a, { true }) { error("fill") } }
+        assertEquals("fill", failure.exceptionOrNull()?.message)
+        advanceUntilIdle()
+        val k = (keys() - a).single()
+        assertFalse(isProvisional(k))
+        owner.onSelect(a)
+        advanceUntilIdle()
+        assertEquals(a, owner.selected.value)
+        assertEquals(k, owner.onNewChat())
+    }
+
+    @Test
+    fun aPartialFillSettlesTheShareAndProtectsItsChat() = runTest {
+        onTestScheduler()
+        val a = "apofis-a"
+        addSession(a, "Trip")
+        val owner = vm(a)
+        advanceUntilIdle()
+        val failure = runCatching {
+            owner.openFreshChatIf(a, { true }) {
+                connected.composer.edit(it, "half")
+                error("fill")
+            }
+        }
+        assertEquals("fill", failure.exceptionOrNull()?.message)
+        advanceUntilIdle()
+        val k = (keys() - a).single()
+        assertFalse(isProvisional(k))
+        owner.onSelect(a)
+        advanceUntilIdle()
+        assertEquals(a, owner.selected.value)
+        assertEquals("half", connected.composer.current(k).draft)
+        assertNotEquals(k, owner.onNewChat())
+        assertEquals("half", connected.composer.current(k).draft)
+    }
+
+    @Test
+    fun aCancelledFillSettlesTheShare() = runTest {
+        onTestScheduler()
+        val a = "apofis-a"
+        addSession(a, "Trip")
+        val owner = vm(a)
+        advanceUntilIdle()
+        val filling = CompletableDeferred<String>()
+        val release = CompletableDeferred<Unit>()
+        val share = launch { owner.openFreshChatIf(a, { true }) { filling.complete(it); awaitReleaseOffTheScheduler(release) } }
+        try {
+            advanceUntilIdle()
+            assertTrue(filling.isCompleted)
+            share.cancelAndJoin()
+            assertEquals(filling.await(), owner.selected.value)
+            assertFalse(isProvisional(filling.await()))
+        } finally {
+            release.complete(Unit)
+            share.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun aFailedCompensationLeavesAnUnlistedBlankAndNoRetry() = runTest {
+        onTestScheduler()
+        val a = "apofis-a"
+        addSession(a, "Trip")
+        val owner = vm(a)
+        advanceUntilIdle()
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER refuse_delete BEFORE DELETE ON SessionEntity BEGIN SELECT RAISE(ABORT, 'refused'); END")
+        try {
+            var filled = false
+            val result = runCatching { owner.openFreshChatIf(a, { false }) { filled = true } }
+            assertTrue("a failed compensation is not thrown: $result", result.isSuccess)
+            assertNull(result.getOrNull())
+            assertFalse(filled)
+            advanceUntilIdle()
+            val key = (keys() - a).single()
+            assertFalse(isProvisional(key))
+            assertFalse(key in owner.rows.value.shown())
+        } finally {
+            sql.execSQL("DROP TRIGGER refuse_delete")
+        }
+        val key = (keys() - a).single()
+        assertEquals(key, owner.onNewChat())
+        assertEquals(setOf(a, key), keys())
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun aFallbackParkedAcrossStoredStillChoosesTheQueuedChat() = runTest {
+        val k = connected.repo.createLocalSession()
+        val composer = connected.composer
+        composer.edit(k, "hello")
+        assertTrue(k in composer.protectedKeys.first())
+        val g = graph()
+        val first = AtomicBoolean(true)
+        val read = CompletableDeferred<ListRead>()
+        val release = CompletableDeferred<Unit>()
+        val starting = vm(on = g, into = ViewModelStore()) { again, stamp ->
+            val parkThisCall = first.getAndSet(false)
+            val source = g.repo.listReads(again, stamp)
+            if (!parkThisCall) source else source.onEach {
+                if (read.complete(it)) awaitReleaseOffTheScheduler(release)
+            }
+        }
+        try {
+            val parked = withContext(Dispatchers.Default) { withTimeout(5_000) { read.await() } }
+            assertEquals(true, parked.pristineOf(k))
+            val send = requireNotNull(composer.sendWithImages(k) { text, _ -> connected.sendQueue.enqueue(k, text); stored() })
+            withContext(Dispatchers.Default) { withTimeout(5_000) { send.join() } }
+            assertEquals(1, db.pendingSendDao().rows(k).size)
+            assertFalse(composer.isProtected(k))
+        } finally {
+            release.complete(Unit)
+        }
+        assertEquals("the sole real history row is chosen, not a blank", k, starting.selected.await { it != null })
+        assertEquals(setOf(k), keys())
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun aLocalLandingSkipsWhitespace() = runTest {
+        onTestScheduler()
+        val vm = vm()
+        val victim = openBlank(vm)
+        val older = addBlank(t - 60)
+        val newer = addBlank(t)
+        assertEquals(listOf(victim, newer, older), db.sessionDao().pristineKeys())
+        val composer = connected.composer
+        val before = db.sessionDao().all().associateBy { it.key }
+        suspend fun checkLanding() {
+            val blocked = composer.current(newer)
+            assertEquals(" ", blocked.draft)
+            confirm(vm, victim)
+            advanceUntilIdle()
+            assertEquals("the local Delete skips the space", older, vm.selected.value)
+            assertEquals(older, saved.last())
+            assertEquals(before - victim + (older to before.getValue(older).copy(startedAt = now)),
+                db.sessionDao().all().associateBy { it.key })
+            assertEquals(blocked, composer.current(newer))
+        }
+        composer.edit(newer, " ")
+        checkLanding()
+        composer.edit(newer, "")
+        assertFalse(composer.isProtected(newer))
+        assertEquals(newer, connected.repo.reuseOrCreate { it == older })
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun aLocalLandingSkipsAStoringComposer() = runTest {
+        onTestScheduler()
+        val vm = vm()
+        val victim = openBlank(vm)
+        val older = addBlank(t - 60)
+        val newer = addBlank(t)
+        assertEquals(listOf(victim, newer, older), db.sessionDao().pristineKeys())
+        val composer = connected.composer
+        val before = db.sessionDao().all().associateBy { it.key }
+        suspend fun checkLanding() {
+            val blocked = composer.current(newer)
+            assertTrue(blocked.sending)
+            confirm(vm, victim)
+            advanceUntilIdle()
+            assertEquals("the local Delete skips the storing chat", older, vm.selected.value)
+            assertEquals(older, saved.last())
+            assertEquals(before - victim + (older to before.getValue(older).copy(startedAt = now)),
+                db.sessionDao().all().associateBy { it.key })
+            assertEquals(blocked, composer.current(newer))
+        }
+        duringStore(newer) { checkLanding() }
+        assertFalse(composer.isProtected(newer))
+        assertEquals(newer, connected.repo.reuseOrCreate { it == older })
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun aLocalLandingSkipsAnotherDrawersUndraftedShare() = runTest {
+        onTestScheduler()
+        val vm = vm()
+        val victim = openBlank(vm)
+        val seed = addBlank()
+        val anchor = "apofis-a"
+        addSession(anchor, "Anchor")
+        val otherSaves = CopyOnWriteArrayList<String>()
+        val other = vm(anchor, { otherSaves += it }, graph(), ViewModelStore())
+        advanceUntilIdle()
+        clock.addAndGet(1000)
+        val released = parkFill(other, anchor, null) { k ->
+            assertEquals(listOf(k, victim, seed), db.sessionDao().pristineKeys())
+            val before = db.sessionDao().all().associateBy { it.key }
+            assertTrue("setup: the competing share owns its key", isProvisional(k))
+            assertFalse(connected.composer.isProtected(k))
+            confirm(vm, victim)
+            advanceUntilIdle()
+            assertEquals("the held share is skipped locally", seed, vm.selected.value)
+            assertEquals(seed, saved.last())
+            assertEquals(before - victim + (seed to before.getValue(seed).copy(startedAt = now)),
+                db.sessionDao().all().associateBy { it.key })
+            assertFalse(connected.composer.isProtected(k))
+        }
+        assertEquals(released, connected.repo.reuseOrCreate { it == seed })
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun aLocalInsertAbortLeavesTheDialogAndDraftIntact() = runTest {
+        onTestScheduler()
+        val callbacks = AtomicInteger()
+        val vm = vm(on = graph { callbacks.incrementAndGet() })
+        val v = openBlank(vm)
+        val before = db.sessionDao().get(v)
+        val outcome = ReplyOutcomeEntity(v, 1, "completed", null)
+        db.replyOutcomeDao().upsert(outcome)
+        advanceUntilIdle()
+        val draft = connected.composer.current(v)
+        val saves = saved.toList()
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER refuse_insert BEFORE INSERT ON SessionEntity WHEN NOT EXISTS " +
+            "(SELECT 1 FROM SessionEntity WHERE key='$v') BEGIN SELECT RAISE(ABORT, 'b2n-fallback'); END")
+        try {
+            vm.onDeleteRequest(v)
+            val token = requireNotNull(vm.prompt.value).token
+            vm.confirmDelete(token)
+            advanceUntilIdle()
+            val failed = requireNotNull(vm.prompt.value)
+            assertEquals(token, failed.token)
+            assertFalse(failed.busy)
+            assertEquals(ActionError.FAILED, failed.error)
+            assertEquals(0, vm.busyActions())
+            assertEquals(before, db.sessionDao().get(v))
+            assertEquals(setOf(v), keys())
+            assertEquals(listOf(outcome), db.replyOutcomeDao().rows(v))
+            assertEquals(v, vm.selected.value)
+            assertEquals(saves, saved.toList())
+            assertEquals(draft, connected.composer.current(v))
+            assertEquals(0, callbacks.get())
+            assertTrue(requests.isEmpty())
+        } finally { sql.execSQL("DROP TRIGGER refuse_insert") }
+    }
+
+    @Test
+    fun aClosedGraphDoesNotPublishACommittedLocalLanding() = runTest {
+        onTestScheduler()
+        val open = AtomicBoolean(true)
+        val callbacks = AtomicInteger()
+        val first = vm(on = graph(open) {
+            callbacks.incrementAndGet()
+            open.set(false)
+        })
+        val victim = openBlank(first)
+        val before = saved.toList()
+        assertEquals(victim, before.last())
+        confirm(first, victim)
+        advanceUntilIdle()
+        assertEquals("the closed drawer keeps its last selection", victim, first.selected.value)
+        assertEquals(before, saved.toList())
+        assertEquals(1, callbacks.get())
+        val blank = keys().single()
+        assertNotEquals(victim, blank)
+        assertFalse(victim in connected.composer.keys)
+        val restartedSaves = CopyOnWriteArrayList<String>()
+        val restart = vm(victim, { restartedSaves += it }, graph(), ViewModelStore())
+        advanceUntilIdle()
+        assertEquals(blank, restart.selected.value)
+        assertEquals(blank, restartedSaves.last())
+
+        // A memory edit after commit belongs to the chosen chat even before the drawer publishes it.
+        val anchor = "apofis-local"
+        addSession(anchor, "Second victim", onServer = false)
+        val seed = addBlank()
+        // The restored blank is another real candidate. Give the second phase its own rows and graph.
+        val usedJobs = created.map { it.viewModelScope.coroutineContext.job }
+        stores.forEach { it.clear() }
+        advanceUntilIdle()
+        usedJobs.joinAll()
+        db.sessionDao().delete(blank)
+        val revision = connected.composer.current(seed).revision
+        val liveSaves = CopyOnWriteArrayList<String>()
+        val afterCommit = graph { connected.composer.edit(seed, "after commit", revision) }
+        val live = vm(anchor, { liveSaves += it }, afterCommit, ViewModelStore())
+        advanceUntilIdle()
+        confirm(live, anchor)
+        advanceUntilIdle()
+        assertEquals(seed, live.selected.value)
+        assertEquals(seed, liveSaves.last())
+        assertEquals(setOf(seed), keys())
+        assertEquals("after commit", connected.composer.current(seed).draft)
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun aWaitingNewRescansAfterLocalMint() = runTest {
+        val scans = AtomicInteger()
+        val armed = AtomicBoolean()
+        onTestScheduler(RoomDatabase.QueryCallback { sql, _ ->
+            if (armed.get() && sql.trim() == xyz.rycerz.apofis.db.BLANKS) scans.incrementAndGet()
+        })
+        val victim = "apofis-victim"
+        val anchor = "apofis-anchor"
+        addSession(victim, "Victim", onServer = false)
+        addSession(anchor, "Anchor")
+        val vm = vm(victim)
+        val otherSaved = CopyOnWriteArrayList<String>()
+        val other = vm(anchor, { otherSaved += it }, graph(), ViewModelStore())
+        advanceUntilIdle()
+        connected.composer.edit(victim, "Draft")
+        advanceUntilIdle()
+        assertTrue(db.sessionDao().pristineKeys().isEmpty())
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        routes["GET /api/sessions"] = {
+            arrived.countDown()
+            release.hold()
+            listing(anchor)(it)
+        }
+        var waiting: kotlinx.coroutines.Deferred<String>? = null
+        try {
+            vm.onOpen()
+            advanceUntilIdle()
+            assertTrue(arrived.await(5, TimeUnit.SECONDS))
+            armed.set(true)
+            val lookup = async { other.onNewChat() }
+            waiting = lookup
+            advanceUntilIdle()
+            armed.set(false)
+            assertEquals("setup: the waiting drawer finished its empty scan", 1, scans.get())
+            assertFalse(lookup.isCompleted)
+            assertEquals(setOf(victim, anchor), keys())
+            confirm(vm, victim)
+            advanceUntilIdle()
+            assertNull("local Delete finished before list release", vm.prompt.value)
+            val minted = requireNotNull(vm.selected.value)
+            val mintedRow = db.sessionDao().get(minted)!!
+            assertNotEquals(victim, minted)
+            assertEquals(minted, saved.last())
+            assertEquals(setOf(anchor, minted), keys())
+            clock.addAndGet(1000)
+            release.countDown()
+            assertEquals("the waiting drawer adopts the locally minted key", minted, lookup.await())
+            advanceUntilIdle()
+            assertEquals(minted, otherSaved.last())
+            assertEquals(mintedRow.copy(startedAt = now), db.sessionDao().get(minted))
+            assertEquals(setOf(anchor, minted), keys())
+        } finally {
+            armed.set(false)
+            release.countDown()
+            waiting?.join()
+            vm.refreshJob?.join()
+        }
+        assertEquals(listOf("GET /api/sessions"), calls())
+    }
+
+    @Test
+    fun aCancelledCommitPublishesTheReusedKey() = runTest {
+        db.close()
+        val victim = AtomicReference<String>()
+        val entered = CountDownLatch(1)
+        val writer = CountDownLatch(1)
+        build(query = RoomDatabase.QueryCallback { sql, args ->
+            if (sql == "DELETE FROM MessageEntity WHERE sessionKey = ?" && args == listOf(victim.get())) {
+                entered.countDown()
+                writer.hold()
+            }
+        })
+        val vm = vm()
+        val old = vm.selected.await { it != null }!!
+        drafted(vm, old)
+        val seed = db.sessionDao().get(addBlank())!!
+        assertEquals(listOf(old, seed.key), db.sessionDao().pristineKeys())
+        victim.set(old)
+        val locked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val emissions = CopyOnWriteArrayList<String?>()
+        withContext(Dispatchers.Default) { withTimeout(5_000) { while (saved.lastOrNull() != old) delay(5) } }
+        val watch = launch(Dispatchers.Unconfined) { vm.selected.collect { emissions += it } }
+        val holder = launch(Dispatchers.IO) { withRepositoryLock { locked.complete(Unit); awaitRelease(release) } }
+        try {
+            withContext(Dispatchers.Default) { withTimeout(5_000) { locked.await() } }
+            vm.onDeleteRequest(old)
+            val parent = vm.viewModelScope.coroutineContext.job
+            val previous = parent.children.toSet()
+            val action = try {
+                vm.confirmDelete(requireNotNull(vm.prompt.value).token)
+                assertTrue("the cascade reached the second delete", entered.await(5, TimeUnit.SECONDS))
+                actionStartedBy(parent, previous).also { it.cancel() }
+            } finally { writer.countDown() }
+            withContext(Dispatchers.Default) { withTimeout(5_000) { action.join() } }
+            assertEquals("the cancelled Delete selects the seed", seed.key, vm.selected.value)
+            assertEquals(seed.key, emissions.firstOrNull { it != old })
+            assertNull(vm.prompt.value)
+            assertEquals(0, vm.busyActions())
+            assertEquals(listOf(seed.copy(startedAt = now)), db.sessionDao().all())
+            assertFalse(old in connected.composer.keys)
+            assertFalse(isBeingDeleted(old))
+        } finally {
+            writer.countDown()
+            release.complete(Unit)
+            holder.join()
+            watch.cancelAndJoin()
+        }
+        withContext(Dispatchers.Default) { withTimeout(5_000) { while (saved.lastOrNull() != seed.key) delay(5) } }
+        assertEquals(true, withContext(Dispatchers.Default) { withTimeoutOrNull(5_000) { vm.selectTapped(seed.key) { true } } })
+        assertEquals(seed.key, vm.reopened.value?.key)
+        connected.composer.edit(seed.key, "First edit")
+        assertEquals("First edit", connected.composer.current(seed.key).draft)
+        assertTrue(requests.isEmpty())
+    }
+
     /** One settled moment of a C3 sequence (W04): the open chat, Room's chat keys and the chats the drawer listed. */
     private data class Seen(val step: String, val selected: String?, val keys: Set<String>, val shown: Set<String>)
 
@@ -341,8 +1235,8 @@ class DrawerViewModelTest {
         assertEquals(setOf(a), start.keys)
         assertEquals(setOf(a, b), first.keys)
         assertEquals(setOf(a, b), back.keys)
-        assertNotEquals("base: the second New mints another chat", b, c) // REUSE: assertEquals("the second New reuses the first blank", b, c)
-        assertEquals(setOf(a, b, c), again.keys) // REUSE: assertEquals(setOf(a, b), again.keys)
+        assertEquals("the second New reuses the first blank", b, c)
+        assertEquals(setOf(a, b), again.keys)
         // History (B2H): only the own chat is listed; the blanks New opened hold nothing, so each is a placeholder.
         assertEquals(setOf(a), start.shown)
         assertEquals(setOf(a), first.shown)
@@ -602,6 +1496,7 @@ class DrawerViewModelTest {
         setup: suspend () -> Unit,
         route: String,
         answer: (RecordedRequest) -> MockResponse,
+        seedAssertion: String? = null,
         after: suspend (old: String, next: String, vm: DrawerViewModel) -> Unit,
     ) {
         onTestScheduler()
@@ -609,6 +1504,12 @@ class DrawerViewModelTest {
         val vm = vm()
         val old = openBlank(vm)
         assertFalse(db.sessionDao().get(old)!!.let { it.existsOnServer || it.createStarted })
+        val seed = seedAssertion?.let { db.sessionDao().get(addBlank())!! }
+        val before = if (seed == null) emptyMap() else {
+            advanceUntilIdle()
+            assertEquals(listOf(old, seed.key), db.sessionDao().pristineKeys())
+            db.sessionDao().all().associateBy { it.key }
+        }
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         routes[route] = { request ->
@@ -637,6 +1538,10 @@ class DrawerViewModelTest {
             assertFalse("the selection lock is still held", vm.selectionLockHeld)
             assertFalse("a delete mark is left", isBeingDeleted(old))
             next = requireNotNull(vm.selected.value)
+            if (seed != null) {
+                assertEquals(seedAssertion, seed.key, next)
+                assertEquals(before - old + (next to seed.copy(startedAt = now)), db.sessionDao().all().associateBy { it.key })
+            }
             assertNotEquals("a distinct replacement is open", old, next)
             assertEquals("the replacement selection was saved", next, saved.lastOrNull())
             // B2H: an untouched blank is no history row. Nothing is listed here: the deleted chat is gone and its replacement holds nothing yet.
@@ -649,9 +1554,9 @@ class DrawerViewModelTest {
             assertEquals("the replacement's composer takes an edit", "Replacement draft", connected.composer.current(next).draft)
         } finally {
             release.countDown()
+            withContext(Dispatchers.Default) { withTimeout(HOLD_MS) { requireNotNull(vm.refreshJob).join() } }
         }
         // The refresh that held the repository ends on the replacement: nothing of it is undone or added.
-        withContext(Dispatchers.Default) { withTimeout(10_000) { requireNotNull(vm.refreshJob).join() } }
         advanceUntilIdle()
         assertFalse("the refresh completed successfully", vm.refreshFailed.value)
         assertNull("the Delete dialog stays closed after the refresh", vm.prompt.value)
@@ -659,12 +1564,23 @@ class DrawerViewModelTest {
         assertEquals("the replacement is still the open chat after the refresh", next, vm.selected.value)
         assertEquals("the replacement's first keystroke survives the late refresh", "Replacement draft", connected.composer.current(next).draft)
         assertTrue("the replacement, which holds a draft, is listed after the refresh", next in vm.rows.value.shown())
+        assertEquals(next, saved.last())
         after(old, next, vm)
     }
 
     @Test
     fun openDrawerDeleteCompletesWhileTheListIsHeld() = runTest {
         deleteWhileTheRefreshIsHeld({}, "GET /api/sessions", listing()) { old, next, vm ->
+            assertEquals(next, vm.selected.value)
+            assertEquals("only the replacement is stored", setOf(next), keys())
+            assertEquals("Replacement draft", connected.composer.current(next).draft)
+            assertEquals(listOf("GET /api/sessions"), calls()) // no create, no run, no DELETE
+        }
+    }
+
+    @Test
+    fun heldListDeleteReusesTheSeedBeforeRelease() = runTest {
+        deleteWhileTheRefreshIsHeld({}, "GET /api/sessions", listing(), "the held list Delete selects the seed") { old, next, vm ->
             assertEquals(next, vm.selected.value)
             assertEquals("only the replacement is stored", setOf(next), keys())
             assertEquals("Replacement draft", connected.composer.current(next).draft)
@@ -745,6 +1661,26 @@ class DrawerViewModelTest {
                 addSession("apofis-old", "Archived on the server")
                 db.sessionDao().upsert(db.sessionDao().get("apofis-old")!!.copy(archived = true))
             },
+            route = "GET /api/sessions/apofis-old",
+            answer = session("apofis-old", "Archived on the server", archived = true),
+        ) { old, next, vm ->
+            assertEquals(next, vm.selected.value)
+            assertEquals(setOf("apofis-old", next), keys())
+            assertEquals("Archived on the server", db.sessionDao().get("apofis-old")!!.title)
+            assertEquals("Replacement draft", connected.composer.current(next).draft)
+            assertEquals(listOf("GET /api/sessions", "GET /api/sessions/apofis-old"), calls())
+        }
+    }
+
+    @Test
+    fun heldDetailDeleteReusesTheSeedBeforeRelease() = runTest {
+        routes["GET /api/sessions"] = listing() // the list leaves the archived chat out: the refresh reads it by id
+        deleteWhileTheRefreshIsHeld(
+            setup = {
+                addSession("apofis-old", "Archived on the server")
+                db.sessionDao().upsert(db.sessionDao().get("apofis-old")!!.copy(archived = true))
+            },
+            seedAssertion = "the held detail Delete selects the seed",
             route = "GET /api/sessions/apofis-old",
             answer = session("apofis-old", "Archived on the server", archived = true),
         ) { old, next, vm ->
@@ -1035,16 +1971,28 @@ class DrawerViewModelTest {
         val first = openBlank(vm)
         // A share's fresh chat holds the selection lock while its draft is filled (the hold is bounded and released below).
         val parked = CompletableDeferred<Unit>()
-        val filling = async { vm.openFreshChatIf(first, { true }) { awaitReleaseOffTheScheduler(parked) } }
+        val entered = CompletableDeferred<String>()
+        val filling = async { vm.openFreshChatIf(first, { true }) { key ->
+            connected.composer.edit(key, "Filling")
+            entered.complete(key)
+            awaitReleaseOffTheScheduler(parked)
+        } }
         var token = 0L // the Delete dialog's, confirmed again below once it is idle
         try {
             advanceUntilIdle()
             val old = requireNotNull(vm.selected.value) // the fresh chat: open, and never sent
+            assertTrue(entered.isCompleted)
+            assertEquals(entered.await(), old)
+            assertEquals(old, saved.last())
+            assertTrue(first in vm.rows.value.shown())
             assertNotEquals(first, old)
-            connected.composer.edit(old, "A draft")
+            val before = db.sessionDao().all().associateBy { it.key }
+            val saves = saved.toList()
             advanceUntilIdle()
-            vm.onDeleteRequest(old)
-            token = requireNotNull(vm.prompt.value).token
+            vm.onDeleteRequest(first)
+            val prompt = requireNotNull(vm.prompt.value)
+            assertEquals(first, prompt.key)
+            token = prompt.token
             val parent = vm.viewModelScope.coroutineContext.job
             val observers = parent.children.toSet()
             vm.confirmDelete(token)
@@ -1055,22 +2003,36 @@ class DrawerViewModelTest {
             assertTrue(action.isActive)
             action.cancel()
             advanceUntilIdle()
-            assertTrue(action.isCompleted)
+            action.join()
+            assertEquals(token, vm.prompt.value?.token)
+            assertEquals(before, db.sessionDao().all().associateBy { it.key })
+            assertEquals("A draft", connected.composer.current(first).draft)
+            assertEquals("Filling", connected.composer.current(old).draft)
+            assertEquals(saves, saved.toList())
+            assertEquals(old, vm.selected.value)
             assertFalse("a cancelled action left its Delete dialog busy", requireNotNull(vm.prompt.value).busy)
             assertEquals(0, vm.busyActions())
         } finally {
-            parked.complete(Unit) // on every exit: the share's fill never outlives the test
+            parked.complete(Unit)
+            filling.join()
         }
         filling.await()
         val old = requireNotNull(vm.selected.value) // the fresh chat: still open, and never sent
         assertEquals(setOf(first, old), keys())
         assertEquals(old, vm.selected.value)
+        vm.onSelect(first)
+        advanceUntilIdle()
+        assertEquals(first, saved.last())
+        assertEquals(token, vm.prompt.value?.token)
         vm.confirmDelete(token) // the same dialog, idle again
         advanceUntilIdle()
         assertNull(vm.prompt.value)
         val next = requireNotNull(vm.selected.value)
+        assertNotEquals(first, next)
         assertNotEquals(old, next)
-        assertEquals(setOf(first, next), keys())
+        assertEquals(setOf(old, next), keys())
+        assertEquals(next, saved.last())
+        assertEquals("Filling", connected.composer.current(old).draft)
         assertTrue(requests.isEmpty())
     }
 
@@ -1314,6 +2276,47 @@ class DrawerViewModelTest {
     }
 
     @Test
+    fun aQueuedSendRefusalPreservesTheSeedUntilOrdinaryLanding() = runTest {
+        val vm = vm()
+        val old = vm.selected.await { it != null }!!
+        connected.sendQueue.enqueue(old, "hello") // stored before the Delete: the send's row commits first
+        assertEquals(1, db.pendingSendDao().rows(old).size)
+        drafted(vm, old)
+        val seed = db.sessionDao().get(addBlank())!!
+        val victim = db.sessionDao().get(old)!!
+        val pending = db.pendingSendDao().rows(old)
+        val locked = CompletableDeferred<Unit>()
+        val held = CompletableDeferred<Unit>()
+        val lock = launch(Dispatchers.IO) { withRepositoryLock { locked.complete(Unit); awaitRelease(held) } }
+        try {
+            withContext(Dispatchers.Default) { withTimeout(5_000) { locked.await() } } // held as a refresh holds it: a delete that needs the repository waits for it
+            vm.onDeleteRequest(old)
+            vm.confirmDelete(requireNotNull(vm.prompt.value).token)
+            withContext(Dispatchers.Default) { delay(300) } // a named negative wait
+            assertTrue("the Delete dialog is still open: the delete waits for the repository", vm.prompt.value != null)
+            assertTrue("... and is busy", vm.prompt.value!!.busy)
+            assertEquals(victim, db.sessionDao().get(old))
+            assertEquals(seed, db.sessionDao().get(seed.key))
+            assertEquals(pending, db.pendingSendDao().rows(old))
+            assertEquals(old, saved.last())
+            assertEquals(1, db.pendingSendDao().rows(old).size)
+            assertEquals(old, vm.selected.value)
+        } finally {
+            held.complete(Unit)
+            lock.join()
+        }
+        vm.prompt.await { it == null }
+        val next = vm.selected.await { it != old }!!
+        assertEquals("the ordinary path selects the preserved seed", seed.key, next)
+        assertEquals(seed.copy(startedAt = now), db.sessionDao().get(next))
+        withContext(Dispatchers.Default) { withTimeout(5_000) { while (saved.lastOrNull() != next) delay(5) } }
+        assertNull(db.sessionDao().get(old))
+        assertEquals("the queued send went with its chat", 0, db.pendingSendDao().rows(old).size)
+        assertEquals(setOf(next), keys())
+        assertTrue("nothing was sent, created or deleted on the server", requests.isEmpty())
+    }
+
+    @Test
     fun aCreateStartedChatIsDeletedOnlyAfterItsServerDelete() = runTest {
         val vm = vm()
         val old = vm.selected.await { it != null }!!
@@ -1407,8 +2410,10 @@ class DrawerViewModelTest {
     private fun restart() {
         val name = requireNotNull(fileName) { "restart needs a file-backed database" }
         val scopes = created.map { it.viewModelScope.coroutineContext.job }
-        store.clear()
+        stores.forEach { it.clear() }
         runBlocking { withTimeout(60_000) { scopes.joinAll() } }
+        followers.forEach { it.pauseAll() }
+        runBlocking { withTimeout(10_000) { graphJobs.forEach { it.cancelAndJoin() } } }
         follower.pauseAll()
         db.close()
         build(file = name)
@@ -1455,12 +2460,42 @@ class DrawerViewModelTest {
         vm.prompt.await { it == null }
         val next = vm.selected.await { it != old }!!
         // The process died between the database commit and the preference write: the stored key is the deleted chat's.
+        stored(prefs, next)
         prefs.lastChat = old
         restart()
+        assertEquals(old, prefs.lastChat)
         val again = vm(lastChat = prefs.lastChat, onSelected = { prefs.lastChat = it })
-        assertEquals("a stored key that names a chat gone opens the newest chat, the replacement", next, again.selected.await { it != null })
+        assertEquals("a stale key restores listed history", "apofis-a", again.selected.await { it != null })
         assertEquals("no second replacement was made", setOf("apofis-a", next), keys())
+        stored(prefs, "apofis-a")
+    }
+
+    @Test
+    fun aStaleKeyWithoutHistoryRestampsTheSurvivingBlank() = runTest {
+        restartable("restart-blank.db")
+        val prefs = Preferences(ApplicationProvider.getApplicationContext())
+        prefs.lastChat = null
+        val vm = vm(onSelected = { prefs.lastChat = it })
+        val old = vm.selected.await { it != null }!! // an empty phone: a fresh blank is open
+        stored(prefs, old)
+        drafted(vm, old)
+        vm.onDeleteRequest(old)
+        vm.confirmDelete(requireNotNull(vm.prompt.value).token)
+        vm.prompt.await { it == null }
+        val next = vm.selected.await { it != old }!!
+        // The process died between the database commit and the preference write: the stored key is the deleted chat's.
+        val before = db.sessionDao().get(next)!!
+        clock.addAndGet(1000)
         stored(prefs, next)
+        prefs.lastChat = old
+        restart()
+        assertEquals(old, prefs.lastChat)
+        val again = vm(lastChat = prefs.lastChat, onSelected = { prefs.lastChat = it })
+        assertEquals(next, again.selected.await { it != null })
+        assertEquals("no second replacement was made", setOf(next), keys())
+        assertEquals("the surviving startup blank starts now", before.copy(startedAt = now), db.sessionDao().get(next))
+        stored(prefs, next)
+        assertTrue(requests.isEmpty())
     }
 
     @Test

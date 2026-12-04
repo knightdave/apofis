@@ -59,6 +59,37 @@ private val deleting: MutableSet<String> = java.util.concurrent.ConcurrentHashMa
 /** For the send pipeline, under the repository lock: true while a delete of [sessionKey] is in progress. */
 internal fun isBeingDeleted(sessionKey: String): Boolean = sessionKey in deleting
 
+internal data class Holds(val keys: Set<String> = emptySet(), val generation: Long = 0)
+
+// Fresh chats a share step is still deciding (insert, claim, fill, or the compensation of a lost claim): no destination
+// lookup of any drawer, of any graph, may open one (B2N). In memory and process-wide, like [deleting]; replaced whole,
+// under [holdsLock], so a reader sees one consistent value.
+@Volatile private var holds = Holds()
+private val holdsLock = Any()
+
+/**
+ * The drawer's share step, before its insert: holds [key] for this caller alone. False, with nothing changed, when [key]
+ * is already held: registration is ownership, not `+=`, so a loser can never release a winner's hold (review 3 I01).
+ */
+internal fun tryHoldProvisional(key: String): Boolean = synchronized(holdsLock) {
+    if (key in holds.keys) return false
+    holds = Holds(holds.keys + key, holds.generation + 1)
+    true
+}
+
+/** Ends a hold this caller acquired with [tryHoldProvisional]; its owner calls it on every outcome of the share step. */
+internal fun settleProvisional(key: String): Unit = synchronized(holdsLock) {
+    if (key in holds.keys) holds = Holds(holds.keys - key, holds.generation + 1)
+}
+
+/** True while a share step holds [key]. */
+internal fun isProvisional(key: String): Boolean = key in holds.keys
+
+/** The holds now: a lookup takes them before its authoritative read and compares the generation after it (review 3 I01). */
+internal fun provisionalHolds(): Holds = holds
+
+private val destinations = Mutex()
+
 /** For the send pipeline: runs [block] under the repository lock (taken after SendQueue's own lock, never before). */
 internal suspend fun <T> withRepositoryLock(block: suspend () -> T): T = lock.withLock { block() }
 
@@ -352,10 +383,18 @@ class ChatRepository(
         }
     }
 
-    suspend fun createLocalSession(): String = lock.withLock {
+    suspend fun createLocalSession(): String = createLocalSession(newSessionId())
+
+    internal suspend fun createLocalSession(id: String): String = lock.withLock {
         ensureOpen()
-        newSessionId().also { sessionDao.upsert(freshSession(it)) }
+        sessionDao.upsert(freshSession(id))
+        id
     }
+
+    suspend fun reuseOrCreate(skip: (String) -> Boolean): String = createLocalSession()
+
+    internal suspend fun deleteNeverSentAndLand(key: String, skip: (String) -> Boolean): String? =
+        newSessionId().takeIf { deleteNeverSent(key, replacement = it) }
 
     /** The row of a new ordinary chat: nothing sent, nothing chosen, not on the server. */
     private fun freshSession(id: String) = SessionEntity(
