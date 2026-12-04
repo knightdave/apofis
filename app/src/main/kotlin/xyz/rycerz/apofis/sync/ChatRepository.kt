@@ -480,7 +480,8 @@ class ChatRepository(
 
     /**
      * Marks [sessionKey] as being deleted: from now until [endDelete] the send queue starts no run for it (queued sends
-     * stay queued). Taken under the lock, so a run start in progress finishes first and its run is visible afterwards.
+     * stay queued). Both mark transitions take the repository lock before the decision mutex, ordering them with
+     * run starts and local blank selection.
      */
     suspend fun beginDelete(sessionKey: String) = lock.withLock {
         decision.withLock {
@@ -495,8 +496,8 @@ class ChatRepository(
     }
 
     /**
-     * The Delete of a chat that was never sent to the server: [delete] without the lock, so without waiting for any
-     * request in flight, in one short Room transaction. [sessionKey] goes with everything of it (`SessionDao.delete`)
+     * Deletes a never-sent chat under the decision mutex in one short Room transaction. The repository lock can
+     * remain held by an unrelated request throughout. [sessionKey] goes with everything of it (`SessionDao.delete`)
      * when its row, read in that transaction, is still a never-created chat holding nothing: neither
      * [SessionEntity.existsOnServer] nor [SessionEntity.createStarted], no message, pending send or run. With
      * [replacement], a fresh ordinary chat (the row [createLocalSession] makes) is inserted in the same transaction, so
@@ -508,7 +509,8 @@ class ChatRepository(
      * false, with nothing changed, when its row is gone or is not such a chat: the caller then takes the server-first
      * [delete].
      *
-     * Nothing else is ordered by the lock here, so the transaction itself is what orders this against the other writers
+     * The decision mutex guards blank selection and the generation update after a committed replacement.
+     * The Room transaction orders deletion against the other writers
      * of the row and of its pending sends, each of which reads inside a transaction or writes one row (SQLite runs one
      * writer at a time). A send being stored ([SendQueue.store]) is committed before and is a pending row seen here, or
      * its transaction finds the chat gone and stores nothing. A chat being created on the server has
