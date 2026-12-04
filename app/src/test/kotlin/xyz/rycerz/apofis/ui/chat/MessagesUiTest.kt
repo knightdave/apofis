@@ -1,5 +1,14 @@
 package xyz.rycerz.apofis.ui.chat
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Bundle
+import android.text.Spanned
+import android.text.style.ClickableSpan
+import android.view.View
+import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.platform.LocalView
 import android.os.Looper
 import android.view.ViewConfiguration
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,9 +33,12 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
@@ -53,14 +65,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.hapticfeedback.HapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.LayoutInfo
 import androidx.compose.ui.layout.findRootCoordinates
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.UriHandler
@@ -72,7 +81,6 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performScrollToKey
-import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontFamily
 import xyz.rycerz.apofis.ui.markdown.BlockKind
@@ -114,7 +122,7 @@ import xyz.rycerz.apofis.ui.markdown.MAX_CLIP_CHARS
 import xyz.rycerz.apofis.ui.theme.ApofisTheme
 import xyz.rycerz.apofis.ui.text.graphemeCut
 
-/** Action rows, the user bubble collapse, the Select view and the long press that opens it. */
+/** Action rows, bounded text, the paged readers and conversation gestures. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [37], qualifiers = "w360dp-h760dp-xhdpi")
@@ -142,18 +150,16 @@ class MessagesUiTest {
     @Composable
     private fun List(
         items: List<ChatItem>,
-        onSelect: (String) -> Unit = {},
         current: (() -> List<ChatItem>)? = null,
         live: LiveReply? = null,
         onLink: (String) -> Unit = {},
         listState: LazyListState = rememberLazyListState(),
-        acceptSelect: ((String) -> Boolean)? = null,
         actions: ChatActions = object : ChatActions {},
         onCancel: (UserMessage) -> Unit = {},
     ) = MessageList(
         items, live, emptyMap(), answering = false, actions = actions, onCancel = onCancel, onStep = {},
         listState = listState, contentPadding = PaddingValues(), zone = ZoneOffset.UTC, today = FIXED_TODAY,
-        onSelect = onSelect, current = current, onLink = onLink, acceptSelect = acceptSelect,
+        current = current, onLink = onLink,
     )
 
     private fun state(items: List<ChatItem>, live: LiveReply? = null) =
@@ -172,7 +178,7 @@ class MessagesUiTest {
         items = listOf(reply("r1", "Hello there"))
         rule.waitForIdle()
         assertEquals(1, count("Copy"))
-        assertEquals(1, count("Select text"))
+        assertEquals("selection belongs to the text, not a footer action", 0, count("Select text"))
         items = listOf(reply("r1", " \n\t "))
         rule.waitForIdle()
         assertEquals("a blank reply has nothing to copy", 0, count("Copy"))
@@ -187,14 +193,12 @@ class MessagesUiTest {
     @Test
     fun storedBubbleWithoutKeyHasActions() {
         val clipboard = FakeClipboard()
-        var selected: String? = null
         val message = UserMessage("u1", "first\r\nsecond", false, FIXED_NOW, SendState.SENT, idempotencyKey = null)
-        rule.setContent { Themed(clipboard = clipboard) { List(listOf(message), onSelect = { selected = it }) } }
+        rule.setContent { Themed(clipboard = clipboard) { List(listOf(message)) } }
         rule.onNodeWithContentDescription("Copy").performClick()
         rule.waitForIdle()
         assertEquals(listOf<String?>("first\nsecond"), clipboard.writes)
-        rule.onNodeWithContentDescription("Select text").performClick()
-        assertEquals("u1", selected)
+        assertEquals(0, count("Select text"))
     }
 
     @Test
@@ -229,9 +233,8 @@ class MessagesUiTest {
     fun actionsRunOnceAndReadTheTranscriptWhenTapped() {
         rule.mainClock.autoAdvance = false
         val clipboard = FakeClipboard()
-        val selected = ArrayList<String>()
         var items by mutableStateOf<List<ChatItem>>(listOf(reply("r1", "Hello")))
-        rule.setContent { Themed(clipboard = clipboard) { List(items, onSelect = { selected += it }) } }
+        rule.setContent { Themed(clipboard = clipboard) { List(items) } }
         rule.mainClock.advanceTimeByFrame()
         val copy = rule.onNodeWithContentDescription("Copy")
         copy.performClick()
@@ -253,12 +256,7 @@ class MessagesUiTest {
         copy.performClick()
         rule.mainClock.advanceTimeBy(5 * frame)
         assertEquals("Hello, edited", clipboard.writes.last())
-        rule.onNodeWithContentDescription("Select text").performClick()
-        rule.onNodeWithContentDescription("Select text").performClick()
-        assertEquals("a double tap selects once", listOf("r1"), selected)
-        later()
-        rule.onNodeWithContentDescription("Select text").performClick()
-        assertEquals(2, selected.size)
+        assertEquals("no separate Select action", 0, count("Select text"))
     }
 
     @Test
@@ -271,10 +269,19 @@ class MessagesUiTest {
         rule.onNodeWithText("Too large to copy").assertExists()
     }
 
-    private fun bubbleText(): String = rule.onAllNodes(hasAnyAncestor(hasTestTag("user:u1")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true)
-        .fetchSemanticsNodes().map(::text).maxBy { it.length }
+    private fun pageText(): String = text(rule.onNodeWithTag("user:u1/text.page", useUnmergedTree = true).fetchSemanticsNode())
+
+    private fun collapsedText(content: String): String = text(rule.onNode(
+        hasAnyAncestor(hasTestTag("user:u1")) and hasText(content.take(5), substring = true),
+        useUnmergedTree = true,
+    ).fetchSemanticsNode())
 
     private fun text(node: SemanticsNode) = node.config[SemanticsProperties.Text].joinToString("", transform = AnnotatedString::text)
+
+    private fun nextPart() {
+        rule.onNodeWithContentDescription("Next part").performScrollTo().performClick()
+        rule.waitForIdle()
+    }
 
     @Test
     fun longUserMessageCollapses() {
@@ -282,8 +289,8 @@ class MessagesUiTest {
         rule.setContent { Themed { List(listOf(UserMessage("u1", text, false, FIXED_NOW))) } }
         rule.onNodeWithText("Show more").performClick()
         rule.onNodeWithText("Show less").assertExists()
-        assertEquals(text, bubbleText())
-        rule.onNodeWithText("Show less").performClick()
+        assertEquals(text, pageText())
+        rule.onNodeWithText("Show less").performScrollTo().performClick()
         rule.onNodeWithText("Show more").assertExists()
     }
 
@@ -293,46 +300,48 @@ class MessagesUiTest {
         rule.setContent { Themed { List(listOf(UserMessage("u1", nine, false, FIXED_NOW))) } }
         rule.waitForIdle()
         assertEquals(0, rule.onAllNodes(hasText("Show more")).fetchSemanticsNodes().size)
-        assertEquals(nine, bubbleText())
+        assertEquals(nine, collapsedText(nine))
     }
 
     @Test
     fun hugeUserMessageIsNotLaidOutWholeWhenCollapsedOrExpanded() {
         var message by mutableStateOf(UserMessage("u1", "", false, FIXED_NOW))
-        val selected = ArrayList<String>()
-        rule.setContent { Themed { List(listOf(message), onSelect = { selected += it }) } }
+        rule.setContent { Themed { List(listOf(message)) } }
+        val cluster = "x".repeat(PAGE_CHARS - 1) + "👩‍💻"
         val inputs = listOf(
             "w".repeat(100_000), "line\n".repeat(10_000), "😀".repeat(50_000), "start" + "\n".repeat(50_000) + "end",
             "title\n" + "w".repeat(10_000), // expanding must not rewind to the early line break
+            cluster + "tail",
         )
         for ((n, text) in inputs.withIndex()) {
             // Unsent too: the full message is reachable from any bubble.
             message = UserMessage("u1", text, false, FIXED_NOW, if (n % 2 == 0) SendState.SENT else SendState.FAILED, idempotencyKey = "k")
             rule.waitForIdle()
-            val shown = bubbleText()
+            val shown = collapsedText(text)
             assertTrue("collapsed shows a bounded prefix: ${shown.length}", shown.length <= COLLAPSED_MAX_CHARS + GRAPHEME_SLACK)
             assertTrue(text.startsWith(shown))
             rule.onNodeWithText("Show more").performClick()
             rule.waitForIdle()
-            val page = bubbleText()
+            val page = pageText()
             assertTrue("expanded shows one bounded piece: ${page.length}", page.length <= PAGE_CHARS + GRAPHEME_SLACK)
             assertTrue("expanding never shows less than before", page.startsWith(shown))
             assertTrue(text.startsWith(page) && page.length < text.length)
-            assertEquals("no second Show more", 0, rule.onAllNodes(hasText("Show more")).fetchSemanticsNodes().size)
-            rule.onNodeWithText("Show full message").performClick()
-            assertEquals("the reader, not a row action", "full:u1", selected.removeLast())
-            rule.onNodeWithText("Show less").performClick()
+            if (n == inputs.lastIndex) assertEquals(cluster, page)
+            assertEquals("paging stays inside the bubble", 0, rule.onAllNodes(isDialog()).fetchSemanticsNodes().size)
+            rule.onNodeWithContentDescription("Next part").performScrollTo().assertIsDisplayed()
+            rule.onNodeWithText("Show less").performScrollTo().performClick()
             rule.waitForIdle()
         }
     }
 
     @Test
     @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun theFullMessageControlHasItsOwnLabelInPolish() {
+    fun thePagerControlsHavePolishLabels() {
         val message = UserMessage("u1", "w".repeat(20_000), false, FIXED_NOW)
         rule.setContent { Themed { List(listOf(message)) } }
         rule.onNodeWithText("Pokaż więcej").performClick()
-        rule.onNodeWithText("Pokaż całą wiadomość").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Następna część").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Poprzednia część").assertIsDisplayed()
         rule.onNodeWithText("Pokaż mniej").assertIsDisplayed()
     }
 
@@ -360,29 +369,6 @@ class MessagesUiTest {
         rule.onNodeWithContentDescription("Copy").performClick()
         rule.waitForIdle()
         assertEquals(listOf<String?>("a\nb\nc\u202E\uD800"), clipboard.writes)
-    }
-
-    @Test
-    fun selectOpensFullScreenText() {
-        var state by mutableStateOf(state(listOf(reply("r1", "Pick some of these words"))))
-        rule.setContent { Themed { ChatScreen(state, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY) } }
-        fun inDialog(text: String) = rule.onAllNodes(hasText(text) and hasAnyAncestor(isDialog())).fetchSemanticsNodes().size
-        rule.onNodeWithContentDescription("Select text").performClick()
-        rule.onNodeWithText("Select text").assertExists()
-        assertEquals(1, inDialog("Pick some of these words"))
-        rule.onNodeWithContentDescription("Back").performClick()
-        assertEquals(0, rule.onAllNodes(isDialog()).fetchSemanticsNodes().size)
-
-        // The view follows its key: a refresh that removes the message closes it.
-        later()
-        rule.onNodeWithContentDescription("Select text").performClick()
-        assertEquals(1, rule.onAllNodes(isDialog()).fetchSemanticsNodes().size)
-        state = state(listOf(reply("r2", "Something else")))
-        rule.waitForIdle()
-        assertEquals(0, rule.onAllNodes(isDialog()).fetchSemanticsNodes().size)
-        state = state(listOf(reply("r1", "Pick some of these words")))
-        rule.waitForIdle()
-        assertEquals("closed for good, not hidden until the key comes back", 0, rule.onAllNodes(isDialog()).fetchSemanticsNodes().size)
     }
 
     // ---- fix round 1
@@ -588,46 +574,54 @@ class MessagesUiTest {
         assertTrue("nothing restored: only the pieces at the top found ($found)", found in 1..2)
     }
 
-    @Test
-    fun aRestoredSelectViewOnAShortenedMessageShowsItWhole() {
-        val tester = StateRestorationTester(rule)
-        val long = (0 until 12).joinToString("") { "piece$it ".padEnd(PAGE_CHARS, '.') }
-        var state by mutableStateOf(state(listOf(reply("r1", long))))
-        tester.setContent { Themed { ChatScreen(state, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY) } }
-        rule.onNodeWithContentDescription("Select text").performClick()
-        val list = rule.onNode(hasScrollToIndexAction() and hasAnyAncestor(isDialog()))
-        for (i in 0..7) {
-            list.performScrollToIndex(i)
-            rule.waitForIdle()
+    private fun assertShortenedUserRow(expected: String, previousPagePrefix: String) {
+        val inRow = hasAnyAncestor(hasTestTag("user:u1"))
+        val body = rule.onNode(inRow and hasText(expected), useUnmergedTree = true)
+        body.assertIsDisplayed()
+        assertEquals(expected, text(body.fetchSemanticsNode()))
+        rule.onNode(inRow and hasText(previousPagePrefix, substring = true), useUnmergedTree = true).assertDoesNotExist()
+        rule.onNode(inRow and hasText("Part ", substring = true), useUnmergedTree = true).assertDoesNotExist()
+        for (button in listOf("Previous part", "Next part")) {
+            rule.onNode(inRow and hasContentDescription(button), useUnmergedTree = true).assertDoesNotExist()
         }
-        state = ChatUiState("s", "Chat", StatusLine.IDLE, emptyList(), ComposerMode.SEND_DISABLED, "", loaded = false)
-        tester.emulateSavedInstanceStateRestore()
-        rule.waitForIdle()
-        state = state(listOf(reply("r1", "word")))
-        rule.waitForIdle()
-        rule.onNode(hasText("word") and hasAnyAncestor(isDialog())).assertIsDisplayed()
-        val items = rule.onNode(hasScrollToIndexAction() and hasAnyAncestor(isDialog())).fetchSemanticsNode().config[SemanticsProperties.CollectionInfo].rowCount
-        assertEquals(1, items)
+        rule.onNode(isDialog()).assertDoesNotExist()
+        rule.onNodeWithTag("chat.key:s").assertIsDisplayed()
+        rule.onNodeWithTag(FIELD_TAG).performClick().assertIsFocused()
     }
 
     @Test
-    fun aSelectViewSavedDeepAndRestoredOntoAShorterBodyWithoutLoadingShowsItWhole() {
+    fun aRestoredUserPageOnAShortenedBodyShowsItWhole() {
         val tester = StateRestorationTester(rule)
         val long = (0 until 12).joinToString("") { "piece$it ".padEnd(PAGE_CHARS, '.') }
-        var state by mutableStateOf(state(listOf(reply("r1", long))))
+        var state by mutableStateOf(state(listOf(UserMessage("u1", long, false, FIXED_NOW))))
         tester.setContent { Themed { ChatScreen(state, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY) } }
-        rule.onNodeWithContentDescription("Select text").performClick()
-        val list = rule.onNode(hasScrollToIndexAction() and hasAnyAncestor(isDialog()))
-        for (i in 0..7) {
-            list.performScrollToIndex(i)
-            rule.waitForIdle()
-        }
-        // Saved while the deep view is still mounted; the retained owner already holds the shorter body on restore.
-        state = state(listOf(reply("r1", "word")))
+        rule.onNodeWithText("Show more").performClick()
+        repeat(7) { nextPart() }
+        rule.onNodeWithText("Part 8").assertIsDisplayed()
+        val deepText = pageText().take(24)
+        state = ChatUiState("s", "Chat", StatusLine.IDLE, emptyList(), ComposerMode.SEND_DISABLED, "", loaded = false)
         tester.emulateSavedInstanceStateRestore()
         rule.waitForIdle()
-        rule.onNode(hasText("word") and hasAnyAncestor(isDialog())).assertIsDisplayed()
-        assertEquals(1, rule.onNode(hasScrollToIndexAction() and hasAnyAncestor(isDialog())).fetchSemanticsNode().config[SemanticsProperties.CollectionInfo].rowCount)
+        state = state(listOf(UserMessage("u1", "word", false, FIXED_NOW)))
+        rule.waitForIdle()
+        assertShortenedUserRow("word", deepText)
+    }
+
+    @Test
+    fun aUserPageSavedDeepAndRestoredOntoAShortenedBodyWithoutLoadingShowsItWhole() {
+        val tester = StateRestorationTester(rule)
+        val long = (0 until 12).joinToString("") { "piece$it ".padEnd(PAGE_CHARS, '.') }
+        var state by mutableStateOf(state(listOf(UserMessage("u1", long, false, FIXED_NOW))))
+        tester.setContent { Themed { ChatScreen(state, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY) } }
+        rule.onNodeWithText("Show more").performClick()
+        repeat(7) { nextPart() }
+        rule.onNodeWithText("Part 8").assertIsDisplayed()
+        val deepText = pageText().take(24)
+        // Saved while the deep page is still mounted; the retained owner already holds the shorter body on restore.
+        state = state(listOf(UserMessage("u1", "word", false, FIXED_NOW)))
+        tester.emulateSavedInstanceStateRestore()
+        rule.waitForIdle()
+        assertShortenedUserRow("word", deepText)
     }
 
     @Test
@@ -674,19 +668,21 @@ class MessagesUiTest {
     }
 
     @Test
-    fun aRestoredSelectViewWaitsForTheTranscript() {
+    fun aRestoredUserPageWaitsForTheTranscript() {
         val tester = StateRestorationTester(rule)
-        var state by mutableStateOf(state(listOf(reply("r1", "Pick these words"))))
+        var state by mutableStateOf(state(listOf(UserMessage("u1", "w".repeat(20_000), false, FIXED_NOW))))
         tester.setContent { Themed { ChatScreen(state, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY) } }
-        rule.onNodeWithContentDescription("Select text").performClick()
-        assertEquals(1, rule.onAllNodes(isDialog()).fetchSemanticsNodes().size)
+        rule.onNodeWithText("Show more").performClick()
+        nextPart()
+        rule.onNodeWithText("Part 2").assertIsDisplayed()
+        val deepText = pageText().take(24)
         state = ChatUiState("s", "Chat", StatusLine.IDLE, emptyList(), ComposerMode.SEND_DISABLED, "", loaded = false)
         tester.emulateSavedInstanceStateRestore()
         rule.waitForIdle()
-        assertEquals("loading: nothing shown yet", 0, rule.onAllNodes(isDialog()).fetchSemanticsNodes().size)
-        state = state(listOf(reply("r1", "Edited\r\nwords")))
+        assertEquals("loading: no user row is shown yet", 0, rule.onAllNodes(hasTestTag("user:u1")).fetchSemanticsNodes().size)
+        state = state(listOf(UserMessage("u1", "Edited words", false, FIXED_NOW)))
         rule.waitForIdle()
-        assertEquals(1, rule.onAllNodes(hasText("Edited\nwords") and hasAnyAncestor(isDialog())).fetchSemanticsNodes().size)
+        assertShortenedUserRow("Edited words", deepText)
     }
 
     @Test
@@ -755,14 +751,13 @@ class MessagesUiTest {
     }
 
     @Test
-    fun aMismatchedSendKeepsTheFooterCopyAndSelectOff() {
+    fun aMismatchedSendKeepsTheFooterCopyOff() {
         rule.mainClock.autoAdvance = false
         val clipboard = FakeClipboard()
-        val selected = ArrayList<String>()
         val shown = listOf<ChatItem>(UserMessage("u1", "ask", false, FIXED_NOW - 70), reply("r2", "partial"))
         val skew = shown + UserMessage("p123", "ask", false, FIXED_NOW, SendState.SENT, "k", runId = "A")
         var now = shown
-        rule.setContent { Themed(clipboard = clipboard) { List(shown, onSelect = { selected += it }, current = { now }) } }
+        rule.setContent { Themed(clipboard = clipboard) { List(shown, current = { now }) } }
         rule.mainClock.advanceTimeByFrame()
         now = skew // the marked bubble arrives before the next frame
         val replyCopy = rule.onAllNodes(hasContentDescription("Copy")).let { all -> all[all.fetchSemanticsNodes().withIndex().first { it.value.boundsInRoot.left < 100f }.index] }
@@ -781,20 +776,17 @@ class MessagesUiTest {
     fun eligibilityIsCheckedAgainAtActionTime() {
         rule.mainClock.autoAdvance = false
         val clipboard = FakeClipboard()
-        val selected = ArrayList<String>()
         val r1 = reply("r1", "Earlier answer")
         val asked = UserMessage("u2", "Next?", false, FIXED_NOW)
         val r3 = reply("r3", "Stored so far")
         val drawn = listOf<ChatItem>(r1, asked, r3)
         var now = drawn
-        rule.setContent { Themed(clipboard = clipboard) { List(drawn, onSelect = { selected += it }, current = { now }) } }
+        rule.setContent { Themed(clipboard = clipboard) { List(drawn, current = { now }) } }
         rule.mainClock.advanceTimeByFrame()
         now = listOf(r1, asked.copy(runId = "A"), r3) // a run for that turn is pending again before the next frame
         bottomMost("Copy").performClick()
-        bottomMost("Select text").performClick()
         rule.mainClock.advanceTimeBy(5 * frame)
         assertTrue(clipboard.writes.isEmpty())
-        assertTrue(selected.isEmpty())
         assertNull("while a run is unsettled no reply qualifies", actionable(now, "r1"))
     }
 
@@ -802,44 +794,25 @@ class MessagesUiTest {
     fun aSentMessageThatFailedBeforeTheRedrawHasNoActions() {
         rule.mainClock.autoAdvance = false
         val clipboard = FakeClipboard()
-        val selected = ArrayList<String>()
         val sent = UserMessage("p1", "Remember the milk", false, FIXED_NOW, SendState.SENT, idempotencyKey = "k")
         var now = listOf<ChatItem>(sent)
-        rule.setContent { Themed(clipboard = clipboard) { List(listOf(sent), onSelect = { selected += it }, current = { now }) } }
+        rule.setContent { Themed(clipboard = clipboard) { List(listOf(sent), current = { now }) } }
         rule.mainClock.advanceTimeByFrame()
         now = listOf(sent.copy(state = SendState.FAILED)) // same key and body, an unconfirmed finish
         rule.onNodeWithContentDescription("Copy").performClick()
-        rule.onNodeWithContentDescription("Select text").performClick()
         rule.mainClock.advanceTimeBy(5 * frame)
         assertTrue(clipboard.writes.isEmpty())
-        assertTrue(selected.isEmpty())
-        assertNull(actionable(now, "p1"))
-        assertEquals("the full-message reader still opens it", "Remember the milk", actionable(now, "p1", fullMessage = true))
+        assertNull("a failed send has no whole-message Copy action", actionable(now, "p1"))
     }
 
     @Test
-    fun theFullMessageReaderOpensAFailedMessage() {
+    fun aFailedMessagePagesInline() {
         val failed = UserMessage("p1", "w".repeat(20_000), false, FIXED_NOW, SendState.FAILED, idempotencyKey = "k")
         rule.setContent { Themed { ChatScreen(state(listOf(failed)), object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY) } }
         rule.onNodeWithText("Show more").performClick()
-        rule.onNodeWithText("Show full message").performClick()
-        rule.waitForIdle()
-        assertEquals(1, rule.onAllNodes(isDialog()).fetchSemanticsNodes().size)
-        rule.onNode(hasText("Select text") and hasAnyAncestor(isDialog())).assertIsDisplayed()
-    }
-
-    @Test
-    fun anOpenSelectViewClosesWhenItsReplyBecomesPartOfAPendingTurn() {
-        val r1 = reply("r1", "Earlier answer")
-        val asked = UserMessage("u2", "Next?", false, FIXED_NOW)
-        val r3 = reply("r3", "Stored so far")
-        var state by mutableStateOf(state(listOf(r1, asked, r3)))
-        rule.setContent { Themed { ChatScreen(state, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY) } }
-        bottomMost("Select text").performClick()
-        assertEquals(1, rule.onAllNodes(isDialog()).fetchSemanticsNodes().size)
-        state = state(listOf(r1, asked.copy(runId = "A"), r3), LiveReply("A", "running", "", emptyList(), null, Connection.POLLING))
-        rule.waitForIdle()
-        assertEquals(0, rule.onAllNodes(isDialog()).fetchSemanticsNodes().size)
+        rule.onNodeWithContentDescription("Next part").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Part 1").assertIsDisplayed()
+        assertEquals("the failed message stays in the conversation", 0, rule.onAllNodes(isDialog()).fetchSemanticsNodes().size)
     }
 
     @Test
@@ -854,10 +827,9 @@ class MessagesUiTest {
         }
         fun check() {
             val copy = rule.onNodeWithContentDescription("Kopiuj").fetchSemanticsNode().boundsInRoot
-            val select = rule.onNodeWithContentDescription("Zaznacz tekst").fetchSemanticsNode().boundsInRoot
             val min = 48 * 2f // 48 dp at xhdpi
-            for (b in listOf(copy, select)) assertTrue("target $b", b.width >= min && b.height >= min)
-            assertTrue("Copy before Select, apart: $copy $select", copy.right <= select.left)
+            assertTrue("Copy keeps its target: $copy", copy.width >= min && copy.height >= min)
+            assertEquals(0, rule.onAllNodes(hasContentDescription("Zaznacz tekst")).fetchSemanticsNodes().size)
         }
         check()
         rule.onNodeWithContentDescription("Kopiuj").performClick()
@@ -872,7 +844,7 @@ class MessagesUiTest {
         val message = UserMessage("u1", "word ".repeat(30).trim(), false, FIXED_NOW)
         rule.setContent {
             Themed {
-                Box(Modifier.width(width)) { UserBubble(message, onRetry = {}, onCancel = {}, actions = RowActions({ listOf(message) }, {})) }
+                Box(Modifier.width(width)) { UserBubble(message, onRetry = {}, onCancel = {}, actions = RowActions({ listOf(message) })) }
             }
         }
         rule.onNodeWithText("Show more").assertExists()
@@ -882,13 +854,13 @@ class MessagesUiTest {
     }
 
     /**
-     * The footer draws Copy and Select by the tap check's own bounded rule: a long whitespace prefix with a text tail has
+     * The footer draws Copy by the tap check's own bounded rule: a long whitespace prefix with a text tail has
      * the row (without walking the prefix), and a body over the page cap counts as text unread, exactly as [actionable].
      */
     @Test
     fun theFooterDrawsActionsByTheTapChecksBoundedRule() {
         var reply by mutableStateOf(AssistantReply("r1", emptyList(), " ".repeat(1_000_000) + "x", 0.0))
-        rule.setContent { Themed { ReplyFooter(reply, null, emptyMap(), answering = false, object : ChatActions {}, RowActions({ listOf(reply) }, {})) } }
+        rule.setContent { Themed { ReplyFooter(reply, null, emptyMap(), answering = false, object : ChatActions {}, RowActions({ listOf(reply) })) } }
         for (text in listOf(" ".repeat(1_000_000) + "x", " ".repeat(PAGE_CHARS + 1), "  ", "ok")) {
             reply = reply.copy(text = text)
             rule.waitForIdle()
@@ -897,7 +869,7 @@ class MessagesUiTest {
         }
     }
 
-    // ---- Milestone 6, P10b: the long press on reply text and sent bubbles (path S1), in the real list and screen.
+    // ---- links, scrolling and drawer gestures in the real list and screen.
     //
     // Every gesture is a real pointer injected at the root, at the centre of a character that is measured in the text's own
     // layout and carried to that root, and that lies on visible text clear of the top bar, the bottom area and the floating
@@ -905,7 +877,7 @@ class MessagesUiTest {
     // a step of the test clock. A negative result counts only with its arrival witnessed (a receiver above the list saw the
     // down and the up) or with a same-kind control that does select.
 
-    /** Feedback of every kind, counted: an accepted long press gives exactly the platform's long-press pulse. */
+    /** App feedback, counted separately from Compose's native text-selection feedback. */
     private class Pulses : Haptics {
         var light = 0
         var selection = 0
@@ -933,32 +905,20 @@ class MessagesUiTest {
     }
 
     private val pulses = Pulses()
-    private val builtIn = ArrayList<HapticFeedbackType>()
-    private val selects = ArrayList<String>() // the Select requests the list made, by key
     private val links = ArrayList<String>() // the addresses the list asked to open
     private val seen = ArrayList<Seen>()
     private var timeout = 0L
-    private var slop = 0f
 
     private val anchorText = "> see [site](https://example.org) and https://example.org/x now\n>\n> ![tile](https://example.org/a.png)"
     private val anchorRow = "reply:r1/b0/c0"
     private val named = "https://example.org"
     private val bare = "https://example.org/x"
 
-    /** [Themed] with counted feedback: the app's [Haptics] and Compose's own long-press feedback, which must stay silent. */
+    /** [Themed] with the app's [Haptics] counted. */
     @Composable
     private fun Pressed(clipboard: Clipboard = FakeClipboard(), content: @Composable () -> Unit) = Themed(clipboard = clipboard) {
-        val feedback = remember {
-            object : HapticFeedback {
-                override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
-                    builtIn += hapticFeedbackType
-                }
-            }
-        }
-        val view = LocalViewConfiguration.current
-        timeout = view.longPressTimeoutMillis
-        slop = view.touchSlop
-        CompositionLocalProvider(LocalHaptics provides pulses, LocalHapticFeedback provides feedback, content = content)
+        timeout = LocalViewConfiguration.current.longPressTimeoutMillis
+        CompositionLocalProvider(LocalHaptics provides pulses, content = content)
     }
 
     /** Records every change that reaches this node, whatever the content did with it. */
@@ -996,22 +956,10 @@ class MessagesUiTest {
         settle()
     }
 
-    /**
-     * The finger comes up on the window it went down on. The Select page that an accepted hold opens is a window of its
-     * own with its own root, so then the chat's window is found by a node of the chat (the bottom area) and not by [onRoot].
-     */
+    /** The finger comes up on the window it went down on. */
     private fun lift() {
         val chat = if (rule.onAllNodes(isRoot()).fetchSemanticsNodes().size == 1) rule.onRoot() else rule.onNodeWithTag("chat.bottom", useUnmergedTree = true)
         chat.performTouchInput { up() }
-    }
-
-    /** Down at [p], held [ms] past the long-press timeout on the test clock, then up. */
-    private fun hold(p: Offset, ms: Long = 50) {
-        seen.clear()
-        touch { down(p) }
-        rule.mainClock.advanceTimeBy(timeout + ms, ignoreFrameDuration = true)
-        lift()
-        settle()
     }
 
     /** The last gesture reached the list, its down first and its up last: only then is a negative result evidence. */
@@ -1043,14 +991,6 @@ class MessagesUiTest {
 
     /** The point lies on the visible part of its text and is unobstructed. */
     private fun assertUnobstructed(point: Offset, visible: Rect) = assertTrue("$point is not on the visible text $visible, or is under the chrome", visible.contains(point) && unobstructed(point))
-
-    /** The centre of [node] (a control or a tile, not text), required to lie on the screen. */
-    private fun centreOf(node: SemanticsNode): Offset {
-        val point = node.boundsInRoot.center
-        val root = rule.onRoot().fetchSemanticsNode().boundsInRoot
-        assertTrue("$point is not on the screen $root", root.contains(point) && unobstructed(point))
-        return point
-    }
 
     /**
      * The centre of the character [at] characters into [label], in the text under [tag] that holds [label], in the root
@@ -1101,7 +1041,7 @@ class MessagesUiTest {
     }
 
     /**
-     * A glyph of some reply text that is on screen now, with the key of its reply: nothing is scrolled, so a list that is
+     * A glyph of some reply text that is on screen now, with the tag of its row: nothing is scrolled, so a list that is
      * moving stays moving. The point is on a visible, unobstructed, non-blank character, the one nearest the screen's centre.
      */
     private fun replyGlyphNow(): Pair<String, Offset> {
@@ -1114,7 +1054,7 @@ class MessagesUiTest {
             shown.indices.filter { !shown[it].isWhitespace() }
                 .map { text.localToRoot(layout.getBoundingBox(it).center) }
                 .filter { visible.contains(it) && unobstructed(it) }
-                .map { row.removePrefix("reply:").substringBefore("/b") to it }
+                .map { row to it }
         }
         assertTrue("no reply text is on screen", points.isNotEmpty())
         return points.minBy { (it.second - root.center).getDistance() }
@@ -1146,8 +1086,6 @@ class MessagesUiTest {
 
     private fun dialogs() = rule.onAllNodes(isDialog()).fetchSemanticsNodes().size
 
-    private fun inDialog(text: String) = rule.onAllNodes(hasText(text) and hasAnyAncestor(isDialog())).fetchSemanticsNodes().size
-
     /** The text rows of [items] as the list builds them. */
     private fun textRows(items: List<ChatItem>) = ChatRows(ZoneOffset.UTC).rows(items).filterIsInstance<TextRow>()
 
@@ -1158,166 +1096,6 @@ class MessagesUiTest {
         val chunk = row.chunk as DisplayChunk.Blocks
         assertEquals(listOf("Quote"), chunk.blocks.map { it.javaClass.simpleName })
         assertEquals(listOf("Paragraph", "Image"), (chunk.blocks.single() as MdBlock.Quote).blocks.map { it.javaClass.simpleName })
-    }
-
-    @Test
-    fun longPressOnReplyProseOpensSelect() {
-        mount { List(listOf(reply("r1", "Pick some of these words")), onSelect = { selects += it }) }
-        val p = glyph("reply:r1/b0/c0", "some", 1)
-        tap(p)
-        arrived("a click on prose")
-        assertEquals("a click on prose selects nothing", emptyList<String>(), selects)
-        assertEquals(listOf(0, 0, 0), pulses.counts())
-        hold(p) // the same glyph held: the control that a missed press cannot pass
-        assertEquals(listOf("r1"), selects)
-        assertEquals("one long-press pulse: no light, no selection", listOf(0, 0, 1), pulses.counts())
-        assertEquals("Compose's own long-press feedback stays off", emptyList<HapticFeedbackType>(), builtIn)
-    }
-
-    @Test
-    fun longPressReachesHeadingsAndQuotes() {
-        val items = listOf(reply("r1", "# Title\n\n> quoted\n\nend"))
-        assertEquals(listOf("r1/b0/c0", "r1/b1/c0", "r1/b2/c0"), textRows(items).map { it.key })
-        mount { List(items, onSelect = { selects += it }) }
-        hold(glyph("reply:r1/b0/c0", "Title", 2))
-        assertEquals("the heading", listOf("r1"), selects)
-        later()
-        hold(glyph("reply:r1/b1/c0", "quoted", 2))
-        assertEquals("the quote text", listOf("r1", "r1"), selects)
-        assertEquals(listOf(0, 0, 2), pulses.counts())
-    }
-
-    @Test
-    fun longPressReachesListBodiesAndContinuations() {
-        val items = listOf(reply("r1", "- item one\n- " + "word ".repeat(800)))
-        val rows = textRows(items)
-        // The cut item is the second: c0 holds the first item, c1 is the piece that draws the bullet, c2 a continuation.
-        fun item(i: Int) = ((rows[i].chunk as DisplayChunk.Blocks).blocks.single() as MdBlock.ListBlock).items.single()
-        assertTrue("c0 is the first item", rows[0].key == "r1/b0/c0")
-        assertTrue("c1 is piece 0, which draws the bullet", rows[1].key == "r1/b0/c1" && !item(1).continued)
-        assertTrue("c2 is a continuation", rows[2].key == "r1/b0/c2" && item(2).continued)
-        mount { List(items, onSelect = { selects += it }) }
-        hold(glyph("reply:r1/b0/c0", "one", 1))
-        assertEquals("the item body", listOf("r1"), selects)
-        later()
-        hold(visibleGlyph("reply:r1/b0/c2", "word"))
-        assertEquals("a word of the continuation", listOf("r1", "r1"), selects)
-        assertEquals(listOf(0, 0, 2), pulses.counts())
-    }
-
-    @Test
-    fun longPressOnLiteralTextOpensSelect() {
-        // 101 columns are one over the table budget: a finished reply keeps this table as literal text.
-        val table = "|" + "h|".repeat(101) + "\n|" + "-|".repeat(101) + "\n|a|" + "c|".repeat(100)
-        val items = listOf(reply("r1", table))
-        val row = textRows(items).single()
-        assertEquals(BlockKind.TABLE, row.kind)
-        assertTrue("a literal chunk: ${row.chunk}", row.chunk is DisplayChunk.Literal)
-        mount { List(items, onSelect = { selects += it }) }
-        hold(glyph("reply:r1/b0/c0", "|a|", 1))
-        assertEquals(listOf("r1"), selects)
-        assertEquals(listOf(0, 0, 1), pulses.counts())
-    }
-
-    @Test
-    fun longPressOnALinkOpensSelectNotTheLink() {
-        val items = listOf(reply("r1", anchorText))
-        assertAnchor(items)
-        mount { List(items, onSelect = { selects += it }, onLink = { links += it }) }
-        val glyphs = listOf(named to glyph(anchorRow, "site"), bare to glyph(anchorRow, "example.org/x"))
-        for ((url, p) in glyphs) {
-            val before = links.size
-            tap(p)
-            arrived("a tap on $url")
-            assertEquals("a tap opens $url once", listOf(url), links.drop(before))
-        }
-        assertEquals(listOf(named, bare), links)
-        assertEquals("a tap selects nothing", emptyList<String>(), selects)
-        assertEquals(listOf(0, 0, 0), pulses.counts())
-        for ((url, p) in glyphs) {
-            hold(p)
-            assertEquals("a hold on $url opens no link, while down or on release", listOf(named, bare), links)
-            later() // the next hold is a Select again, past the double-tap window
-        }
-        assertEquals("both holds select", listOf("r1", "r1"), selects)
-        assertEquals(listOf(0, 0, 2), pulses.counts())
-    }
-
-    @Test
-    fun onlySentBubbleTextTakesALongPress() {
-        val items = listOf<ChatItem>(
-            UserMessage("u1", "Sent words here", false, FIXED_NOW, SendState.SENT, idempotencyKey = "k1"),
-            UserMessage("p2", "Queued words here", false, FIXED_NOW, SendState.QUEUED, idempotencyKey = "k2"),
-            UserMessage("p3", "Sending words here", false, FIXED_NOW, SendState.SENDING, idempotencyKey = "k3"),
-            UserMessage("p4", "Failed words here", false, FIXED_NOW, SendState.FAILED, idempotencyKey = "k4"),
-        )
-        val retried = ArrayList<String>()
-        val cancelled = ArrayList<String>()
-        mount {
-            List(
-                items, onSelect = { selects += it },
-                actions = object : ChatActions { override fun onRetry(idempotencyKey: String) { retried += idempotencyKey } },
-                onCancel = { cancelled += it.key },
-            )
-        }
-        val points = listOf("u1", "p2", "p3", "p4").associateWith { glyph("user:$it", "words", 2) }
-        hold(points.getValue("u1"))
-        assertEquals("a sent bubble: its message key, not the full-message key", listOf("u1"), selects)
-        assertEquals("one pulse", listOf(0, 0, 1), pulses.counts())
-        later()
-        // The press covers the whole tinted bubble, not only the text's own box: a point inside the bubble's left padding.
-        val box = textsOf("user:u1").single().first.layoutInfo.coordinates.boundsInRoot()
-        val rim = Offset(box.left - with(rule.density) { 6.dp.toPx() }, box.center.y)
-        hold(rim)
-        assertEquals("a hold on the bubble's padding", listOf("u1", "u1"), selects)
-        assertEquals(listOf(0, 0, 2), pulses.counts())
-        later()
-        // Beside the bubble, inside its row: 8 dp outside the tinted edge (the padding is 12 dp), still within the box that
-        // holds the bubble (75 percent of the row). The press belongs to the bubble, not to the box around it.
-        val padding = with(rule.density) { 12.dp.toPx() }
-        val beside = Offset(box.left - padding - with(rule.density) { 8.dp.toPx() }, box.center.y)
-        val row = boundsOf("user:u1")!!
-        assertTrue("the point is in the bubble's row and outside the tinted bubble: $beside, row $row, bubble edge ${box.left - padding}", row.contains(beside) && beside.x < box.left - padding)
-        hold(beside)
-        arrived("the hold beside the bubble")
-        assertEquals("a hold beside the bubble selects nothing", listOf("u1", "u1"), selects)
-        assertEquals("and gives no feedback", listOf(0, 0, 2), pulses.counts())
-        for (key in listOf("p2", "p3", "p4")) {
-            hold(points.getValue(key))
-            arrived("a hold on the unsent bubble $key")
-            assertEquals("$key takes no long press", listOf("u1", "u1"), selects)
-            assertEquals("$key gives no feedback", listOf(0, 0, 2), pulses.counts())
-        }
-        // The press is a pointer handler only: no bubble text gains a click, a long click or a custom action.
-        for (key in listOf("u1", "p2", "p3", "p4")) {
-            val text = textsOf("user:$key").single { "words" in it.second.layoutInput.text.text }.first
-            assertTrue("$key: no click action", SemanticsActions.OnClick !in text.config)
-            assertTrue("$key: no long click action", SemanticsActions.OnLongClick !in text.config)
-            assertTrue("$key: no custom action", SemanticsActions.CustomActions !in text.config)
-        }
-        // What the unsent bubbles had before keeps working.
-        rule.onNodeWithText("Retry").performClick()
-        assertEquals(listOf("k4"), retried)
-        rule.onNodeWithContentDescription("Cancel sending").performClick()
-        rule.onNodeWithContentDescription("Remove message").performClick()
-        assertEquals(listOf("p2", "p4"), cancelled)
-    }
-
-    @Test
-    fun aSentMessageThatFailedBeforeTheRedrawRefusesTheLongPress() {
-        val sent = UserMessage("p1", "Remember the milk", false, FIXED_NOW, SendState.SENT, idempotencyKey = "k")
-        var now = listOf<ChatItem>(sent)
-        mount { List(listOf(sent), onSelect = { selects += it }, current = { now }) }
-        val p = glyph("user:p1", "milk", 2)
-        now = listOf(sent.copy(state = SendState.FAILED)) // the same key and body, an unconfirmed finish, before the next frame
-        hold(p)
-        arrived("the hold on the failed message")
-        assertEquals("a message that failed since it was drawn takes no long press", emptyList<String>(), selects)
-        assertEquals(listOf(0, 0, 0), pulses.counts())
-        now = listOf(sent) // the control: the same hold on the same glyph, once it counts as sent again
-        hold(p)
-        assertEquals(listOf("p1"), selects)
-        assertEquals(listOf(0, 0, 1), pulses.counts())
     }
 
     // ---- the real screen
@@ -1332,11 +1110,11 @@ class MessagesUiTest {
     private var disposals = 0
 
     /** [ChatScreen] under a receiver and a recording link opener; [auto] picks the clock (the rule's own, or stepped by hand). */
-    private fun mountScreen(first: ChatUiState, auto: Boolean = true) {
+    private fun mountScreen(first: ChatUiState, auto: Boolean = true, clipboard: Clipboard = FakeClipboard()) {
         screenState = first
         rule.mainClock.autoAdvance = auto
         rule.setContent {
-            Pressed {
+            Pressed(clipboard) {
                 CompositionLocalProvider(LocalUriHandler provides handler) {
                     key(generation) {
                         DisposableEffect(Unit) {
@@ -1363,215 +1141,11 @@ class MessagesUiTest {
         assertEquals("and the old one is gone", mounts - 1, disposals)
     }
 
-    private fun tapSelect() {
-        rule.onNodeWithContentDescription("Select text").performClick()
-        settle()
-    }
-
-    private fun back() {
-        rule.onNodeWithContentDescription("Back").performClick()
-        settle()
-        assertEquals("the page is gone", 0, dialogs())
-    }
-
-    @Test
-    fun longPressOpensTheSelectPageForThatReply() {
-        val items = listOf(reply("r1", anchorText))
-        assertAnchor(items)
-        mountScreen(state(items))
-        hold(glyph(anchorRow, "see", 1))
-        assertEquals("one Select page", 1, dialogs())
-        assertEquals("with the raw text of that reply", 1, inDialog(anchorText))
-        assertEquals(listOf(0, 0, 1), pulses.counts())
-        assertEquals("Compose's own long-press feedback stays off", emptyList<HapticFeedbackType>(), builtIn)
-        assertEquals(emptyList<String>(), handler.opened)
-    }
-
-    @Test
-    fun aCoveredChatRefusesTheLongPressAndSpendsNothing() {
-        val items = listOf(reply("r1", anchorText))
-        assertAnchor(items)
-        mountScreen(state(items))
-        // (1) The drawer covers the chat while a hold is down, with no recomposition: nothing opens and nothing pulses; at
-        // once, with the chat uncovered, the same hold works (the refused one spent nothing).
-        seen.clear()
-        touch { down(glyph(anchorRow, "see", 1)) }
-        covered = true
-        rule.mainClock.advanceTimeBy(timeout + 50, ignoreFrameDuration = true)
-        lift()
-        settle()
-        arrived("the covered hold")
-        assertEquals("covered: no page", 0, dialogs())
-        assertEquals("covered: no feedback of any kind", listOf(0, 0, 0), pulses.counts())
-        covered = false
-        hold(glyph(anchorRow, "see", 1))
-        assertEquals("uncovered, at once: one page", 1, dialogs())
-        assertEquals(1, inDialog(anchorText))
-        assertEquals(listOf(0, 0, 1), pulses.counts())
-        back()
-        later()
-        // (2) Across paths: a covered hold, then the footer Select at once.
-        covered = true
-        hold(glyph(anchorRow, "see", 1))
-        arrived("the covered hold, second time")
-        assertEquals(0, dialogs())
-        assertEquals("a refused hold gives no second pulse", listOf(0, 0, 1), pulses.counts())
-        covered = false
-        tapSelect()
-        assertEquals("the footer Select at once: one page", 1, dialogs())
-        back()
-        later()
-        // (3) The footer Select while covered, then a hold at once.
-        covered = true
-        tapSelect()
-        assertEquals("covered: the footer opens nothing", 0, dialogs())
-        covered = false
-        hold(glyph(anchorRow, "see", 1))
-        assertEquals("the hold at once: one page", 1, dialogs())
-        assertEquals(listOf(0, 0, 2), pulses.counts())
-    }
-
-    @Test
-    fun longPressDoesNothingWhileARunIsLiveOrUnsettled() {
-        val r1 = reply("r1", anchorText)
-        assertAnchor(listOf(r1))
-        val asked = UserMessage("u2", "Next?", false, FIXED_NOW, runId = "A") // its pending send is not settled yet
-        val streaming = LiveReply("A", "running", "streamed live words", emptyList(), null, Connection.LIVE)
-        val polling = LiveReply("A", "running", "", emptyList(), null, Connection.POLLING)
-        mountScreen(state(listOf(r1, asked), streaming))
-        hold(glyph("reply:live/b0/c0", "live", 1)) // the live reply's own text takes the press and refuses it
-        arrived("the hold on the live text")
-        assertEquals("the live text selects nothing", 0, dialogs())
-        assertEquals(listOf(0, 0, 0), pulses.counts())
-        screenState = state(listOf(r1, asked, reply("r3", "Half of the")), polling)
-        settle()
-        hold(glyph(anchorRow, "see", 1))
-        arrived("the hold while the run is live")
-        assertEquals("live: no page", 0, dialogs())
-        assertEquals(listOf(0, 0, 0), pulses.counts())
-        // The run's end reaches the screen before the transcript that settled it: still unsettled.
-        screenState = state(listOf(r1, asked, reply("r3", "Half of the")))
-        settle()
-        hold(glyph(anchorRow, "see", 1))
-        arrived("the hold while the send is unsettled")
-        assertEquals("unsettled: no page", 0, dialogs())
-        assertEquals(listOf(0, 0, 0), pulses.counts())
-        // The final transcript: the send settled and the final body stored. The same hold, on the same row, now selects.
-        screenState = state(listOf(r1, asked.copy(runId = null), reply("r3", "Half of the answer, now whole.")))
-        settle()
-        hold(glyph(anchorRow, "see", 1))
-        assertEquals("settled: one page", 1, dialogs())
-        assertEquals(1, inDialog(anchorText))
-        assertEquals(listOf(0, 0, 1), pulses.counts())
-    }
-
-    @Test
-    fun longPressChecksEligibilityAtActionTime() {
-        val r1 = reply("r1", anchorText)
-        assertAnchor(listOf(r1))
-        val asked = UserMessage("u2", "Next?", false, FIXED_NOW)
-        val r3 = reply("r3", "Stored so far")
-        val drawn = listOf<ChatItem>(r1, asked, r3)
-        var now = drawn // the owner's state, changed without a new frame
-        mount { List(drawn, onSelect = { selects += it }, current = { now }, onLink = { links += it }) }
-        val see = glyph(anchorRow, "see", 1)
-        seen.clear()
-        touch { down(see) }
-        now = listOf(r1, asked.copy(runId = "A"), r3) // a run for that turn is pending again before the next frame
-        rule.mainClock.advanceTimeBy(timeout + 50, ignoreFrameDuration = true)
-        touch { up() }
-        settle()
-        arrived("the hold while the run is pending")
-        assertEquals("while a run is unsettled no reply takes the press", emptyList<String>(), selects)
-        assertEquals(listOf(0, 0, 0), pulses.counts())
-        // A refused press reports it, and the hold is left to the platform: on a link glyph the release opens the link once,
-        // as with no detector. A press that wrongly said yes would consume the release and nothing would open.
-        hold(glyph(anchorRow, "site"))
-        arrived("the refused hold on the named link")
-        assertEquals("a refused hold on the named link: the release opens it once, as with no detector", listOf(named), links)
-        assertEquals("and nothing is selected", emptyList<String>(), selects)
-        assertEquals(listOf(0, 0, 0), pulses.counts())
-        now = drawn
-        hold(see) // at once: the refused holds spent nothing
-        assertEquals(listOf("r1"), selects)
-        assertEquals(listOf(0, 0, 1), pulses.counts())
-    }
-
-    @Test
-    fun aLongPressThenASelectTapLaunchOnce() {
-        val items = listOf(reply("r1", anchorText))
-        assertAnchor(items)
-        mount { List(items, onSelect = { selects += it }) }
-        hold(glyph(anchorRow, "see", 1))
-        assertEquals(listOf("r1"), selects)
-        rule.onNodeWithContentDescription("Select text").performClick() // at once: inside the hold's double-tap window
-        settle()
-        assertEquals("a Select tap right after an accepted hold launches nothing more", listOf("r1"), selects)
-        later()
-        rule.onNodeWithContentDescription("Select text").performClick()
-        settle()
-        assertEquals("past the window it launches again", listOf("r1", "r1"), selects)
-        assertEquals("the footer has no pulse", listOf(0, 0, 1), pulses.counts())
-    }
-
-    @Test
-    fun holdingALinkOnTheScreenOpensSelectOnceAndNoBrowser() {
-        val items = listOf(reply("r1", anchorText))
-        assertAnchor(items)
-        mountScreen(state(items))
-        val clicks = rule.onAllNodes(hasClickAction() and hasAnyAncestor(hasTestTag(anchorRow)), useUnmergedTree = true).fetchSemanticsNodes()
-        assertEquals("both links and the image tile are clickable nodes of the anchor row", 3, clicks.size)
-        for ((i, link) in listOf(named to "site", bare to "example.org/x").withIndex()) {
-            if (i > 0) later() // the second Select is past the first one's double-tap window
-            holdLinkOnTheScreen(anchorRow, link.second, anchorText, link.first)
-        }
-        assertEquals(listOf(named, bare), handler.opened)
-        assertEquals(2, pulses.longPress)
-    }
-
-    /**
-     * The hold on a link on the real screen, in Astra's sequence: down at the freshly measured glyph of [label] in the row
-     * [tag], held past the timeout; with the finger still down the page is up once with [raw] once in it, one pulse is
-     * counted and the browser has not been asked; the up on the chat's own window adds no page, pulse or opener call; Back;
-     * a fresh short tap on a freshly measured glyph opens [url] once.
-     */
-    private fun holdLinkOnTheScreen(tag: String, label: String, raw: String, url: String) {
-        val before = pulses.longPress
-        val opened = handler.opened.size
-        val centre = glyph(tag, label)
-        seen.clear()
-        touch { down(centre) }
-        rule.mainClock.advanceTimeBy(timeout + 50, ignoreFrameDuration = true)
-        rule.waitForIdle() // the screen recomposes with the finger still down
-        // Before any up: the page is up, once, and nothing else happened.
-        assertEquals("$label: one page while the finger is down", 1, dialogs())
-        assertEquals("$label: the raw reply text once in it", 1, inDialog(raw))
-        assertEquals("$label: one pulse", before + 1, pulses.longPress)
-        assertEquals("$label: no browser while down", opened, handler.opened.size)
-        // The release of that same gesture, on its original window (the page is a window of its own now).
-        rule.onNodeWithTag(tag, useUnmergedTree = true).performTouchInput {
-            advanceEventTime(timeout + 50)
-            up()
-        }
-        rule.waitForIdle()
-        assertTrue("$label: the up reached the chat", seen.isNotEmpty() && !seen.last().pressed)
-        assertEquals("$label: still one page after the release", 1, dialogs())
-        assertEquals(1, inDialog(raw))
-        assertEquals("$label: the release adds no pulse", before + 1, pulses.longPress)
-        assertEquals("$label: the release opens no browser", opened, handler.opened.size)
-        back()
-        // A fresh short tap on a freshly measured glyph opens that address once.
-        tap(glyph(tag, label))
-        assertEquals("$label: a fresh tap opens $url once", listOf(url), handler.opened.drop(opened))
-        assertEquals("the tap selects nothing", 0, dialogs())
-    }
-
     // ---- the first gesture on a surface: no warm-up, no retry
     //
     // Changes of a mounted text that happen with no finger down, as found so far, each with its first gesture proved in
-    // this section: a stored reply gains a bare link when the chat settles; a bubble that was sending is sent and its text
-    // gains the press; a short paragraph gains an inline code span (a drawing modifier after the press, the same row and
-    // chunk class); a lazy slot is reused by another row (the press, the key and the links are then that row's). These are
+    // this section: a stored reply gains a bare link when the chat settles; a short paragraph gains an inline code span;
+    // a lazy slot is reused by another row. These are
     // the ones found, not a proof that there are no others.
 
     @Test
@@ -1624,34 +1198,7 @@ class MessagesUiTest {
             assertEquals("the first tap after the change opens the new link exactly once, auto=$auto", listOf(bare), handler.opened.drop(before))
             assertEquals(0, dialogs())
         }
-        // A hold on the new link, in Astra's sequence: the page is up while the finger is down, the release on the original
-        // window opens nothing, Back, the glyph measured again, a fresh tap opens the address once more.
-        holdLinkOnTheScreen(row, "example.org/x", text, bare)
-        assertEquals("the two first taps and the one after the hold", listOf(bare, bare, bare), handler.opened)
-        assertEquals("the hold on the new link gave one long-press pulse and no other feedback", listOf(0, 0, 1), pulses.counts())
-    }
-
-    @Test
-    fun aBubbleThatBecomesSentTakesItsFirstHold() {
-        // A change of a mounted text's gesture setup that the list makes with no finger down: a bubble that was sending is
-        // sent, and its text gains the press.
-        var one by mutableStateOf(UserMessage("p1", "First sending words", false, FIXED_NOW, SendState.SENDING, idempotencyKey = "k1"))
-        var two by mutableStateOf(UserMessage("p2", "Second sending words", false, FIXED_NOW, SendState.SENDING, idempotencyKey = "k2"))
-        mount { List(listOf(one, two), onSelect = { selects += it }, current = { listOf(one, two) }) }
-        hold(glyph("user:p1", "words", 2))
-        arrived("a hold on the bubble that is still sending")
-        assertEquals(emptyList<String>(), selects)
-        one = one.copy(state = SendState.SENT)
-        settle()
-        hold(glyph("user:p1", "words", 2))
-        assertEquals("the first hold after it was sent, on the stepped clock", listOf("p1"), selects)
-        later()
-        rule.mainClock.autoAdvance = true // the same on the rule's own clock
-        two = two.copy(state = SendState.SENT)
-        settle()
-        hold(glyph("user:p2", "words", 2))
-        assertEquals("the first hold after it was sent, on the rule's clock", listOf("p1", "p2"), selects)
-        assertEquals(listOf(0, 0, 2), pulses.counts())
+        assertEquals("the first taps on both clock modes", listOf(bare, bare), handler.opened)
     }
 
     /** A mounted paragraph as the test can see it: the layout objects of its row and text (identity), and what its text holds. */
@@ -1680,7 +1227,9 @@ class MessagesUiTest {
                 textNode = node.layoutInfo,
                 shown = text.text,
                 code = text.spanStyles.filter { it.item.fontFamily == FontFamily.Monospace }.map { text.text.substring(it.start, it.end) },
-                links = text.getLinkAnnotations(0, text.length).map { (it.item as LinkAnnotation.Clickable).tag },
+                links = node.config[SemanticsProperties.Text].single().let { accessible ->
+                    accessible.getLinkAnnotations(0, accessible.length).map { (it.item as LinkAnnotation.Clickable).tag }
+                },
                 clicks = clickNodes(row).size,
             )
         }
@@ -1725,6 +1274,38 @@ class MessagesUiTest {
     private fun hostedBy(prefix: String, hosted: MutableMap<LayoutInfo, MutableList<String>>) =
         textsUnder(prefix).forEach { (row, node) -> hosted.getOrPut(node.layoutInfo) { ArrayList() }.let { if (row !in it) it += row } }
 
+    private fun scrollToReusedReply(target: Int) {
+        val tag = "reply:r$target/b0/c0"
+        // Towards the oldest reply, one reply at a time, by the semantics scroll action: no finger on anything.
+        val hosted = IdentityHashMap<LayoutInfo, MutableList<String>>()
+        hostedBy("reply:", hosted)
+        for (k in 13 downTo target) {
+            scrollTo("reply:r$k/b0/c0")
+            hostedBy("reply:", hosted)
+        }
+        val text = textsOf(tag).single()
+        val shown = hosted.getValue(text.first.layoutInfo)
+        assertTrue("the text node of reply $target showed ${shown.first()} first: a reused slot (it showed $shown)", shown.size > 1 && shown.first() != tag)
+        assertEquals("the row shows its own link and no other", 1, clickNodes(tag).size)
+    }
+
+    @Test
+    fun firstHoldOnAReusedLinkCopiesItsCurrentLabel() {
+        val clipboard = FakeClipboard()
+        val replies = (1..14).map { reply("r$it", "Read [label$it](https://example.org/$it) here") }
+        mountScreen(state(replies), clipboard = clipboard)
+        scrollToReusedReply(2)
+        val tag = "reply:r2/b0/c0"
+        val point = glyph(tag, "label2")
+        touch { longClick(point) }
+        settle()
+        rule.onNodeWithTag(tag, useUnmergedTree = true).performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.C) } }
+        settle()
+        assertEquals("label2", clipboard.writes.last())
+        assertTrue(handler.opened.isEmpty())
+        assertEquals(0, dialogs())
+    }
+
     @Test
     fun theFirstTapOnALinkInAReusedListSlotOpensItsOwnAddress() {
         val replies = (1..14).map { reply("r$it", "Reply $it: see [site $it](https://example.org/$it) for the details") }
@@ -1734,60 +1315,15 @@ class MessagesUiTest {
         for (auto in listOf(true, false)) {
             rule.mainClock.autoAdvance = auto
             remount()
-            // Towards the oldest reply, one reply at a time, by the semantics scroll action: no finger on anything.
-            val hosted = IdentityHashMap<LayoutInfo, MutableList<String>>()
-            hostedBy("reply:", hosted)
-            for (k in 13 downTo target) {
-                scrollTo(row(k))
-                hostedBy("reply:", hosted)
-            }
-            val text = textsOf(row(target)).single { "see" in it.second.layoutInput.text.text }
-            val shown = hosted.getValue(text.first.layoutInfo)
-            assertTrue("the text node of reply $target showed ${shown.first()} first: a reused slot (it showed $shown), auto=$auto", shown.size > 1 && shown.first() != row(target))
-            assertEquals("the row shows its own link and no other, auto=$auto", 1, clickNodes(row(target)).size)
+            scrollToReusedReply(target)
             assertFirstTapOpens(row(target), "site $target", "https://example.org/$target", "a reused slot, auto=$auto")
-            // Then one hold on the same row: one Select page for that reply, and no opener call.
-            val opened = handler.opened.size
-            val pulsed = pulses.longPress
-            hold(glyph(row(target), "site $target"))
-            assertEquals("a hold in the reused slot: one Select page, auto=$auto", 1, dialogs())
-            assertEquals("for reply $target, its raw text once, auto=$auto", 1, inDialog(replies[target - 1].text))
-            assertEquals("and no opener call, auto=$auto", opened, handler.opened.size)
-            assertEquals("one pulse, auto=$auto", pulsed + 1, pulses.longPress)
-            back()
             // The control: the first tap on the newest reply of a fresh surface that was never scrolled.
             remount()
             assertFirstTapOpens(row(14), "site 14", "https://example.org/14", "a fresh surface, auto=$auto")
         }
     }
 
-    @Test
-    fun theFirstHoldOnAReusedBubbleSelectsItsOwnMessage() {
-        val sent = (1..14).map { UserMessage("u$it", "Question $it about the details", false, FIXED_NOW) }
-        val target = 2
-        mountScreen(state(sent))
-        for (auto in listOf(true, false)) {
-            rule.mainClock.autoAdvance = auto
-            remount()
-            val hosted = IdentityHashMap<LayoutInfo, MutableList<String>>()
-            hostedBy("user:", hosted)
-            for (k in 13 downTo target) {
-                scrollTo("user:u$k")
-                hostedBy("user:", hosted)
-            }
-            val text = textsOf("user:u$target").single { "about" in it.second.layoutInput.text.text }
-            val shown = hosted.getValue(text.first.layoutInfo)
-            assertTrue("the text node of bubble $target showed ${shown.first()} first: a reused slot (it showed $shown), auto=$auto", shown.size > 1 && shown.first() != "user:u$target")
-            val pulsed = pulses.longPress
-            hold(glyph("user:u$target", "about", 2)) // the first gesture on this surface
-            assertEquals("the first hold on the reused bubble: one Select page, auto=$auto", 1, dialogs())
-            assertEquals("for its own message, auto=$auto", 1, inDialog(sent[target - 1].text))
-            assertEquals("one pulse, auto=$auto", pulsed + 1, pulses.longPress)
-            back()
-        }
-    }
-
-    // ---- what takes no press, and what must keep working under it
+    // ---- scrolling, drawer gestures and block actions
 
     private fun advance(ms: Long) = rule.mainClock.advanceTimeBy(ms, ignoreFrameDuration = true)
 
@@ -1796,186 +1332,14 @@ class MessagesUiTest {
     private fun SemanticsNode.below(): List<SemanticsNode> = children.flatMap { listOf(it) + it.below() }
 
     @Test
-    fun codeTableAndTilesTakeNoLongPress() {
-        val code = reply("r2", "```\ncode line one\n```")
-        val table = reply("r3", "| h1 | h2 |\n|---|---|\n| cell one | cell two |")
-        val tasks = reply("r4", "- [x] done task\n- plain\n- ![t](https://example.org/a.png)")
-        val ordered = reply("r5", "10. ten\n11. ![t](https://example.org/b.png)")
-        val items = listOf(reply("r1", anchorText), code, table, tasks, ordered)
-        assertAnchor(items.take(1))
-        val rows = textRows(items).associateBy { it.key }
-        assertEquals(setOf("r1/b0/c0", "r2/b0/c0", "r3/b0/c0", "r4/b0/c0", "r5/b0/c0"), rows.keys)
-        assertEquals(BlockKind.CODE, rows.getValue("r2/b0/c0").kind)
-        assertTrue("a parsed table: ${rows.getValue("r3/b0/c0").chunk}", rows.getValue("r3/b0/c0").chunk is DisplayChunk.TableSlice)
-        for (key in listOf("r4/b0/c0", "r5/b0/c0")) assertTrue("a list is blocks", rows.getValue(key).chunk is DisplayChunk.Blocks)
-
-        // The same rows with no provider: the control for what a hold does to a tile.
-        var bareSurface by mutableStateOf(false)
-        mount {
-            if (bareSurface) {
-                Column { for (key in listOf("r1/b0/c0", "r4/b0/c0", "r5/b0/c0")) Box(Modifier.testTag("bare:$key")) { TextBlock(rows.getValue(key), onLink = { links += it }) } }
-            } else {
-                List(items, onSelect = { selects += it }, onLink = { links += it })
-            }
-        }
-        fun tile(tag: String, alt: String) = rule.onNode(hasClickAction() and hasText(alt) and hasAnyAncestor(hasTestTag(tag)))
-        fun tileCentre(tag: String, alt: String) = tile(tag, alt).also { scrollTo(tag) }.fetchSemanticsNode().let(::centreOf)
-        fun nothingSelected(what: String) {
-            arrived(what)
-            assertEquals("$what: nothing selected", emptyList<String>(), selects)
-            assertEquals("$what: no feedback", listOf(0, 0, 0), pulses.counts())
-        }
-
-        hold(glyph("reply:r2/b0/c0", "line", 1))
-        nothingSelected("the code text")
-        hold(glyph("reply:r3/b0/c0", "cell one", 2))
-        nothingSelected("a parsed table cell")
-        scrollTo("reply:r4/b0/c0")
-        val dot = textsOf("reply:r4/b0/c0").first { it.second.layoutInput.text.text == "•" }
-        hold(dot.first.layoutInfo.coordinates.localToRoot(dot.second.getBoundingBox(0).center))
-        nothingSelected("the bullet marker")
-        val box = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.ToggleableState) and hasAnyAncestor(hasTestTag("reply:r4/b0/c0"))).fetchSemanticsNode()
-        val inBox = box.boundsInRoot.topLeft + with(rule.density) { Offset(8.dp.toPx(), 10.dp.toPx()) }
-        assertTrue("the point is inside the task row ${box.boundsInRoot}", box.boundsInRoot.contains(inBox))
-        hold(inBox)
-        nothingSelected("the task box")
-        hold(glyph("reply:r5/b0/c0", "10.", 1))
-        nothingSelected("the ordered marker")
-
-        // A hold on a tile opens its link on release, with the provider and without it, and selects nothing.
-        val tiles = listOf(Triple("reply:r1/b0/c0", "tile", "r1/b0/c0"), Triple("reply:r4/b0/c0", "t", "r4/b0/c0"), Triple("reply:r5/b0/c0", "t", "r5/b0/c0"))
-        val withProvider = tiles.map { (tag, alt, _) ->
-            val before = links.size
-            hold(tileCentre(tag, alt))
-            nothingSelected("the tile $alt of $tag")
-            links.drop(before)
-        }
-        assertEquals("a hold on each tile opens its address on release", listOf(listOf("https://example.org/a.png"), listOf("https://example.org/a.png"), listOf("https://example.org/b.png")), withProvider)
-        links.clear()
-        bareSurface = true
-        settle()
-        val without = tiles.map { (_, alt, key) ->
-            val before = links.size
-            hold(centreOf(rule.onNode(hasClickAction() and hasText(alt) and hasAnyAncestor(hasTestTag("bare:$key"))).fetchSemanticsNode()))
-            links.drop(before)
-        }
-        assertEquals("the same holds with no provider", withProvider, without)
-    }
-
-    @Test
-    fun longPressOnFooterControlsIsNotStolen() {
-        val clipboard = FakeClipboard()
-        val items = listOf(reply("r1", anchorText))
-        assertAnchor(items)
-        mount(clipboard) { List(items, onSelect = { selects += it }) }
-        fun centre(description: String) = centreOf(rule.onNodeWithContentDescription(description).fetchSemanticsNode())
-        hold(centre("Copy"))
-        arrived("a hold on Copy")
-        advance(5 * frame)
-        assertTrue("at most one write: ${clipboard.writes}", clipboard.writes.size <= 1)
-        assertEquals("a hold on Copy selects nothing", emptyList<String>(), selects)
-        assertEquals("and gives no long-press pulse", listOf(0, 0, 0), pulses.counts())
-        later()
-        val writes = clipboard.writes.size
-        tap(centre("Copy")) // the control: a plain tap at the same point writes
-        advance(5 * frame)
-        assertEquals("a tap on Copy writes once", writes + 1, clipboard.writes.size)
-        hold(centre("Select text"))
-        assertEquals("a hold on Select is its tap", listOf("r1"), selects)
-        assertEquals("and no long-press pulse", listOf(0, 0, 0), pulses.counts())
-    }
-
-    @Test
-    fun aSecondPointerCancelsTheLongPress() {
-        val items = listOf(reply("r1", anchorText))
-        assertAnchor(items)
-        mount { List(items, onSelect = { selects += it }) }
-        val a = glyph(anchorRow, "see", 1)
-        val b = glyph(anchorRow, "now", 1)
-        hold(a) // the control: this glyph held alone presses once
-        assertEquals(listOf("r1"), selects)
-        assertEquals(listOf(0, 0, 1), pulses.counts())
-        selects.clear()
-        later()
-        seen.clear()
-        touch { down(0, a) }
-        advance(100)
-        touch { down(1, b) }
-        advance(2 * timeout)
-        touch { up(1); up(0) }
-        settle()
-        assertEquals("both fingers reached the list", 2, seen.map { it.id }.distinct().size)
-        assertEquals("a second finger cancels the press", emptyList<String>(), selects)
-        assertEquals("and no second pulse", listOf(0, 0, 1), pulses.counts())
-    }
-
-    @Test
-    fun aSlopCrossingDragThenAHoldNeverSelects() {
-        val items = listOf(reply("r1", anchorText))
-        assertAnchor(items)
-        mount { List(items, onSelect = { selects += it }) }
-        val p = glyph(anchorRow, "see", 1)
-        hold(p) // the control
-        assertEquals(listOf("r1"), selects)
-        selects.clear()
-        later()
-        seen.clear()
-        touch { down(p) }
-        advance(100)
-        touch { moveBy(Offset(2 * slop, 0f)) }
-        advance(2 * timeout)
-        touch { up() }
-        settle()
-        arrived("the drag and hold")
-        assertTrue("the drag arrived: down, move, up", seen.size >= 3)
-        assertEquals("a drag past the slop, then a long hold, selects nothing", emptyList<String>(), selects)
-        assertEquals(listOf(0, 0, 1), pulses.counts())
-    }
-
-    @Test
-    fun aHoldInTheGapBetweenTwoShortParagraphsSelectsNothing() {
-        // Two one-line paragraphs of one quote. Each is shorter than the minimum touch target, and Compose hands a contact
-        // just outside such a node to its pointer handler: the gap between the two is not empty ground for a press.
-        val items = listOf(reply("r1", "> first\n>\n> second"))
-        val chunk = textRows(items).single().chunk as DisplayChunk.Blocks
-        assertEquals("one row: a quote of two paragraphs", listOf("Paragraph", "Paragraph"), (chunk.blocks.single() as MdBlock.Quote).blocks.map { it.javaClass.simpleName })
-        mount { List(items, onSelect = { selects += it }) }
-        val tag = "reply:r1/b0/c0"
-        scrollTo(tag)
-        val boxes = textsOf(tag).associate { it.second.layoutInput.text.text to it.first.layoutInfo.coordinates.boundsInRoot() }
-        assertEquals("the two intended text nodes", setOf("first", "second"), boxes.keys)
-        val first = boxes.getValue("first")
-        val second = boxes.getValue("second")
-        val minimum = with(rule.density) { 48.dp.toPx() }
-        assertTrue("two texts, one under the other, with a gap: $first $second", first.bottom + 1f < second.top)
-        // One pixel below the first text and one pixel above the second: each is in the middle of its text box, outside it, and
-        // inside that text's reach, so each is a near hit of one of the two nodes (the top, the bottom of the rectangle).
-        val gaps = listOf(
-            Triple(Offset(first.center.x, first.bottom + 1f), first, first.bottom),
-            Triple(Offset(second.center.x, second.top - 1f), second, second.top),
-        )
-        for ((gap, owner, edge) in gaps) {
-            assertTrue("the point is strictly between the boxes and in neither: $gap", first.bottom < gap.y && gap.y < second.top && !first.contains(gap) && !second.contains(gap))
-            assertTrue("the text is shorter than the minimum touch target, which reaches the point: ${owner.height}", owner.height < minimum && kotlin.math.abs(gap.y - edge) <= (minimum - owner.height) / 2)
-            assertTrue("the point is unobstructed: $gap", unobstructed(gap))
-            hold(gap)
-            arrived("the hold at $gap")
-            assertEquals("a hold at $gap between $first and $second (the list saw ${trace()}) selects nothing", emptyList<String>(), selects)
-            assertEquals("and gives no feedback", listOf(0, 0, 0), pulses.counts())
-        }
-        hold(glyph(tag, "first")) // the control: a hold inside the adjacent paragraph selects
-        assertEquals(listOf("r1"), selects)
-        assertEquals(listOf(0, 0, 1), pulses.counts())
-    }
-
-    @Test
-    fun aTouchThatStopsAFlingSelectsNothing() {
+    fun aTouchThatStopsAFlingKeepsTheListStill() {
         // The owner flings the list and touches it to stop it, then keeps the finger still: that touch means "stop".
         val items = (1..30).map { reply("r$it", "Reply $it has a few words to fill a line or two of the chat") }
+        val clipboard = FakeClipboard()
         lateinit var listState: LazyListState
-        mount {
+        mount(clipboard) {
             listState = rememberLazyListState()
-            List(items, onSelect = { selects += it }, listState = listState)
+            List(items, listState = listState)
         }
         fun position() = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
         val screen = rule.onRoot().fetchSemanticsNode().boundsInRoot
@@ -1985,7 +1349,7 @@ class MessagesUiTest {
         val moving = position()
         rule.mainClock.advanceTimeByFrame()
         assertTrue("a fling is in progress and the list moves: $moving -> ${position()}", listState.isScrollInProgress && position() != moving)
-        val (key, p) = replyGlyphNow()
+        val (row, p) = replyGlyphNow()
         seen.clear()
         touch { down(p) } // the touch that stops it
         rule.mainClock.advanceTimeByFrame()
@@ -1995,36 +1359,33 @@ class MessagesUiTest {
         settle()
         arrived("the touch that stops the fling")
         assertEquals("the touch stopped the fling: the list stood still while the finger held it", stopped, position())
-        assertEquals("a touch that stops a fling and holds still selects nothing (on $key at $p, the list saw ${trace()})", emptyList<String>(), selects)
-        assertEquals(listOf(0, 0, 0), pulses.counts())
-        hold(glyph("reply:$key/b0/c0", "has", 1)) // the control: the same text, the list at rest
-        assertEquals(listOf(key), selects)
-        assertEquals(listOf(0, 0, 1), pulses.counts())
+        rule.onNodeWithTag(row, useUnmergedTree = true).performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.C) } }
+        settle()
+        assertTrue("stopping the fling selected nothing", clipboard.writes.isEmpty())
     }
 
     @Test
-    fun aDragOnReplyTextScrollsAndNeverSelects() {
-        // The outcome of a drag that starts on reply text. Measured, not a property of the library: a detector that consumed
-        // every change from the down left this test green (the drawer test went red); a detector with no slop and no
-        // consumption cancellation selects in the held-still part and fails both this test and the drawer test.
+    fun aDragOnReplyTextScrolls() {
+        // A vertical drag on reply text belongs to the list, also when the finger later rests.
         val items = listOf(reply("r1", anchorText)) + (2..12).map { reply("r$it", "Reply $it has a few words to fill a line or two of the chat") }
         assertAnchor(items.take(1))
         lateinit var listState: LazyListState
         mount {
             listState = rememberLazyListState()
-            List(items, onSelect = { selects += it }, listState = listState)
+            List(items, listState = listState, onLink = { links += it })
         }
-        val p = glyph(anchorRow, "see", 1) // the oldest reply, scrolled in
-        val before = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
-        seen.clear()
-        drag(p, Offset(0f, -50f)) // 300 px up in six steps, then the finger stays still for two timeouts: a press could fire in that time
-        settle()
-        arrived("the drag")
-        val after = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
-        // The list is reversed: a swipe up moves the newer rows into view, towards index 0.
-        assertTrue("the list scrolled towards the newer rows: $before -> $after", after.first < before.first || (after.first == before.first && after.second < before.second))
-        assertEquals("a drag selects nothing", emptyList<String>(), selects)
-        assertEquals(listOf(0, 0, 0), pulses.counts())
+        for (word in listOf("see", "site")) {
+            val p = glyph(anchorRow, word, 1) // the oldest reply, scrolled in
+            val before = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+            seen.clear()
+            drag(p, Offset(0f, -50f)) // 300 px up in six steps, then the finger stays still for two timeouts: a press could fire in that time
+            settle()
+            arrived("the drag")
+            val after = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+            // The list is reversed: a swipe up moves the newer rows into view, towards index 0.
+            assertTrue("the list scrolled towards the newer rows: $before -> $after", after.first < before.first || (after.first == before.first && after.second < before.second))
+            assertTrue("scrolling from $word opened no link", links.isEmpty())
+        }
     }
 
     @Test
@@ -2034,7 +1395,7 @@ class MessagesUiTest {
         lateinit var drawer: PushDrawerState
         mount {
             drawer = rememberPushDrawerState()
-            PushDrawer(drawer, drawerContent = { Text("Drawer") }) { area -> Box(area) { List(items, onSelect = { selects += it }) } }
+            PushDrawer(drawer, drawerContent = { Text("Drawer") }) { area -> Box(area) { List(items) } }
         }
         val p = glyph(anchorRow, "see", 1)
         assertFalse(drawer.covered)
@@ -2046,8 +1407,7 @@ class MessagesUiTest {
         arrived("the sideways drag")
         advance(5 * frame)
         assertTrue("a sideways drag from reply text opens the drawer", drawer.covered)
-        assertEquals("and selects nothing", emptyList<String>(), selects)
-        assertEquals("the drawer's own tick, once; no long-press pulse", listOf(0, 1, 0), pulses.counts())
+        assertEquals("the drawer's own tick, once", listOf(0, 1, 0), pulses.counts())
     }
 
     @Test
@@ -2059,18 +1419,11 @@ class MessagesUiTest {
         val rows = textRows(items)
         assertEquals(listOf(BlockKind.CODE, BlockKind.TABLE), rows.map { it.kind })
         assertTrue(rows[1].chunk is DisplayChunk.TableSlice)
-        mount(clipboard) { List(items, onSelect = { selects += it }) }
+        mount(clipboard) { List(items) }
         fun scrolled(tag: String) = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
             .fetchSemanticsNodes().single().config[SemanticsProperties.HorizontalScrollAxisRange].value()
         val codeTag = "reply:r1/b0/c0"
         val tableTag = "reply:r1/b1/c0"
-        hold(visibleGlyph(codeTag, "answer"))
-        arrived("the hold on code")
-        assertEquals("a hold on code selects nothing", emptyList<String>(), selects)
-        hold(visibleGlyph(tableTag, "alpha1"))
-        arrived("the hold on a table cell")
-        assertEquals("a hold on a table cell selects nothing", emptyList<String>(), selects)
-        assertEquals(listOf(0, 0, 0), pulses.counts())
         for ((tag, label) in listOf(codeTag to "answer", tableTag to "alpha1")) {
             val p = visibleGlyph(tag, label)
             assertTrue("$tag starts unscrolled", scrolled(tag) == 0f)
@@ -2081,8 +1434,6 @@ class MessagesUiTest {
             advance(10 * frame)
             assertTrue("$tag scrolled sideways: ${scrolled(tag)}", scrolled(tag) > 0)
         }
-        assertEquals("a drag selects nothing", emptyList<String>(), selects)
-        assertEquals(listOf(0, 0, 0), pulses.counts())
         scrollTo(codeTag)
         rule.onNodeWithContentDescription("Copy code").performClick()
         settle()
@@ -2097,16 +1448,184 @@ class MessagesUiTest {
     }
 
     @Test
-    fun replyTextHasNoNewSemanticsActions() {
+    fun providerUsesLeafLocalBoundaryAndCopiesAcrossNativeLeaves() {
+        lateinit var host: View
+        lateinit var stock: androidx.compose.foundation.text.selection.SelectionState
+        mount {
+            host = LocalView.current
+            ConversationSelection {
+                stock = requireNotNull(LocalSelectableBody.current)
+                Column {
+                    for (word in listOf("before", "after")) {
+                        val layout = rememberExcerptLayout(word)
+                        Text(word, Modifier.testTag(word).accessibleExcerpt(layout), onTextLayout = { layout.result = it })
+                    }
+                }
+            }
+        }
+        val manager = host.context.getSystemService(AccessibilityManager::class.java)
+        shadowOf(manager).setEnabled(true)
+        shadowOf(manager).setTouchExplorationEnabled(true)
+        settle()
+        val provider = requireNotNull(host.accessibilityNodeProvider)
+        fun id(tag: String) = rule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().id
+        val first = id("before")
+        val second = id("after")
+        fun range(id: Int) = requireNotNull(provider.createAccessibilityNodeInfo(id)).let {
+            it.textSelectionStart to it.textSelectionEnd
+        }
+        rule.runOnIdle {
+            assertTrue(provider.performAction(second, AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 3)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 0)
+            }))
+        }
+        settle()
+        rule.runOnIdle {
+            assertEquals(3 to 0, range(second))
+            assertEquals(-1 to -1, range(first))
+            assertEquals(listOf("aft"), stock.selectedTexts.map { it.text })
+            stock.select(androidx.compose.ui.text.TextRange(2, 9))
+        }
+        settle()
+        rule.runOnIdle {
+            assertEquals(2 to 6, range(first))
+            assertEquals(0 to 3, range(second))
+            assertTrue(provider.performAction(second, AccessibilityNodeInfo.ACTION_COPY, null))
+            val clip = host.context.getSystemService(ClipboardManager::class.java).primaryClip
+            assertEquals("fore\naft", clip?.getItemAt(0)?.text?.toString())
+        }
+        settle()
+        rule.runOnIdle { assertFalse(provider.performAction(first, AccessibilityNodeInfo.ACTION_COPY, null)) }
+    }
+
+    @Test
+    fun replyTextHasNativeSelectionWithoutCustomGestures() {
         val items = listOf(reply("r1", anchorText))
         assertAnchor(items)
-        mount { List(items, onSelect = { selects += it }, onLink = { links += it }) }
+        lateinit var host: View
+        val chat = state(items).copy(draft = "keep this draft")
+        val keyboardClipboard = FakeClipboard()
+        mount(keyboardClipboard) {
+            host = LocalView.current
+            CompositionLocalProvider(LocalUriHandler provides handler) {
+                ChatScreen(chat, screenActions, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY)
+            }
+        }
+        val manager = host.context.getSystemService(AccessibilityManager::class.java)
+        shadowOf(manager).setEnabled(true)
+        shadowOf(manager).setTouchExplorationEnabled(true)
+        settle()
         scrollTo(anchorRow)
         val paragraph = textsOf(anchorRow).single { "see" in it.second.layoutInput.text.text }.first
-        val all = listOf(paragraph) + paragraph.below()
+        val row = rule.onNodeWithTag(anchorRow, useUnmergedTree = true).fetchSemanticsNode()
+        val all = row.below()
         assertTrue("the paragraph has no click action", SemanticsActions.OnClick !in paragraph.config)
         assertEquals("no long click anywhere in the paragraph", emptyList<SemanticsNode>(), all.filter { SemanticsActions.OnLongClick in it.config })
         assertEquals("no custom action", emptyList<SemanticsNode>(), all.filter { SemanticsActions.CustomActions in it.config })
-        assertEquals("only the two links' click actions", 2, all.count { SemanticsActions.OnClick in it.config })
+        assertEquals("two links and an image tile", 3, all.count { SemanticsActions.OnClick in it.config })
+        val provider = requireNotNull(host.accessibilityNodeProvider)
+        fun info(id: Int) = requireNotNull(provider.createAccessibilityNodeInfo(id)) { "missing Android node $id" }
+        fun hasAction(node: AccessibilityNodeInfo, id: Int) = node.actionList.any { it.id == id }
+        // Direct provider snapshots have no service connection for getChild(). The upper
+        // 32 bits of each framework child ID identify the virtual child, as in ChromeLayoutTest.
+        val childId = AccessibilityNodeInfo::class.java.getDeclaredMethod("getChildId", Int::class.java).apply { isAccessible = true }
+        fun subtree(id: Int): List<Int> {
+            val node = info(id)
+            return listOf(id) + (0 until node.childCount).flatMap {
+                subtree(((childId.invoke(node, it) as Long) shr 32).toInt())
+            }
+        }
+        fun setRange(start: Int, end: Int) = provider.performAction(paragraph.id, AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+        })
+
+        val targets = clickNodes(anchorRow)
+        val expected = "see site and $bare now"
+        val clipboard = host.context.getSystemService(ClipboardManager::class.java)
+        rule.runOnIdle {
+            assertTrue("the row is reachable from the Android host", row.id in subtree(View.NO_ID))
+            val descendants = subtree(row.id)
+            assertTrue("the paragraph is reachable inside its row", paragraph.id in descendants)
+            val clickable = descendants.filter { info(it).let { node -> node.isVisibleToUser && hasAction(node, AccessibilityNodeInfo.ACTION_CLICK) } }
+            assertEquals("Android exposes exactly both link targets and the image tile", targets.map { it.id }.sorted(), clickable.sorted())
+            val node = info(paragraph.id)
+            assertTrue(node.isVisibleToUser)
+            assertEquals(expected, node.text.toString())
+            val linked = node.text as Spanned
+            val labels = linked.getSpans(0, linked.length, ClickableSpan::class.java).sortedBy { linked.getSpanStart(it) }
+                .map { linked.subSequence(linked.getSpanStart(it), linked.getSpanEnd(it)).toString() }
+            assertEquals(listOf("site", bare), labels)
+            for ((label, uri) in listOf("site" to named, bare to bare, "tile" to "https://example.org/a.png")) {
+                val target = targets.single {
+                    if (label == "tile") it.config.getOrNull(SemanticsProperties.ContentDescription).isNullOrEmpty()
+                    else it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf(label)
+                }
+                val button = info(target.id)
+                assertTrue("$label is accessible", button.isVisibleToUser && hasAction(button, AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(provider.performAction(target.id, AccessibilityNodeInfo.ACTION_CLICK, null))
+                assertEquals(uri, handler.opened.last())
+            }
+            assertEquals(listOf(named, bare, "https://example.org/a.png"), handler.opened)
+            clipboard.setPrimaryClip(ClipData.newPlainText(null, "before selection"))
+            assertTrue(hasAction(node, AccessibilityNodeInfo.ACTION_SET_SELECTION))
+            assertTrue("set the reading cursor", setRange(4, 4))
+        }
+        settle()
+        rule.runOnIdle {
+            val cursor = info(paragraph.id)
+            assertEquals(4 to 4, cursor.textSelectionStart to cursor.textSelectionEnd)
+            assertFalse(hasAction(cursor, AccessibilityNodeInfo.ACTION_COPY))
+            assertTrue("select an interior excerpt", setRange(4, 12))
+        }
+        settle()
+        rule.runOnIdle {
+            val selected = info(paragraph.id)
+            assertEquals("Android reports the requested range", 4 to 12, selected.textSelectionStart to selected.textSelectionEnd)
+            assertTrue(hasAction(selected, AccessibilityNodeInfo.ACTION_COPY))
+            assertTrue(provider.performAction(paragraph.id, AccessibilityNodeInfo.ACTION_COPY, null))
+            assertEquals("site and", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+        }
+        settle()
+        rule.runOnIdle {
+            assertFalse(hasAction(info(paragraph.id), AccessibilityNodeInfo.ACTION_COPY))
+            assertFalse(provider.performAction(paragraph.id, AccessibilityNodeInfo.ACTION_COPY, null))
+        }
+        rule.runOnIdle {
+            assertTrue("set a new service range for native keyboard Copy", setRange(12, 4))
+        }
+        settle()
+        rule.runOnIdle {
+            val reversed = info(paragraph.id)
+            assertEquals(12 to 4, reversed.textSelectionStart to reversed.textSelectionEnd)
+        }
+        rule.onNodeWithTag(anchorRow, useUnmergedTree = true).performKeyInput {
+            withKeyDown(Key.CtrlLeft) { pressKey(Key.C) }
+        }
+        settle()
+        assertTrue("keyboard copied the service range", keyboardClipboard.writes.isNotEmpty())
+        assertTrue(keyboardClipboard.writes.all { it == "site and" })
+        rule.runOnIdle { assertTrue(setRange(-1, -1)) }
+        settle()
+        val point = glyph(anchorRow, "site")
+        touch { longClick(point) }
+        settle()
+        rule.runOnIdle {
+            val touched = info(paragraph.id)
+            assertEquals("Android sees the word under the finger", 4 to 8, touched.textSelectionStart to touched.textSelectionEnd)
+            assertTrue(hasAction(touched, AccessibilityNodeInfo.ACTION_COPY))
+            assertTrue(provider.performAction(paragraph.id, AccessibilityNodeInfo.ACTION_COPY, null))
+            assertEquals("site", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+            assertEquals(listOf(named, bare, "https://example.org/a.png"), handler.opened)
+        }
+        settle()
+        rule.runOnIdle {
+            assertFalse(hasAction(info(paragraph.id), AccessibilityNodeInfo.ACTION_COPY))
+            assertFalse(provider.performAction(paragraph.id, AccessibilityNodeInfo.ACTION_COPY, null))
+        }
+        rule.onNode(isDialog()).assertDoesNotExist()
+        rule.onNodeWithTag("chat.key:s").assertIsDisplayed()
+        rule.onNodeWithText("keep this draft").assertIsDisplayed()
     }
 }

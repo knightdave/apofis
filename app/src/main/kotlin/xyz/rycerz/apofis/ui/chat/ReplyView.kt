@@ -115,13 +115,16 @@ internal fun TextBlock(row: TextRow, onLink: (String) -> Unit = {}, tableScroll:
                 CopyButton(R.string.code_copy, source)
             }
         }
+        val layout = rememberExcerptLayout(text.text)
         Text(
             text,
             Modifier
+                .accessibleExcerpt(layout)
                 .sidewaysScroll(rememberScrollState(), LocalDensity.current)
                 .padding(start = 12.dp, end = 12.dp, top = if (row.first) 8.dp else 0.dp, bottom = if (row.joinBelow) 0.dp else 8.dp),
             style = scaled(ChatText.code),
             color = if (tokens != null) syntax[Tone.CODE.ordinal] else onSurface,
+            onTextLayout = { layout.result = it },
             softWrap = false,
         )
     }
@@ -139,7 +142,7 @@ internal fun CodeSurface(modifier: Modifier = Modifier, content: @Composable () 
 }
 
 /**
- * Under a reply: the live indicators, the pending request, the outcome notice and Copy and Select ([MessageActionRow]),
+ * Under a reply: the live indicators, the pending request, the outcome notice and whole-message Copy ([MessageActionRow]),
  * shown only while the chat has no live or unsettled run ([active], see [unsettled]). A CHANGED note shows inside the
  * block of the request that replaced the answered one, and only while that request is drawn (GONE notes: [GoneRow]).
  */

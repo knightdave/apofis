@@ -104,8 +104,6 @@ import androidx.compose.runtime.SideEffect
 import xyz.rycerz.apofis.chat.SendState
 import xyz.rycerz.apofis.api.ApprovalChoice
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import xyz.rycerz.apofis.chat.Command
 import xyz.rycerz.apofis.chat.ChatItem
 import kotlin.math.ceil
@@ -146,19 +144,18 @@ fun ChatScreen(
     zone: ZoneId = ZoneId.systemDefault(),
     today: LocalDate = LocalDate.now(zone),
     listState: LazyListState = rememberLazyListState(),
-    currentState: (() -> ChatUiState)? = null, // the owner's state now, for Copy and Select at action time
+    currentState: (() -> ChatUiState)? = null, // the owner's state now, for Copy at action time
     enterToSend: Boolean = false, // Return sends (the setting); off, it starts a new line
     dragArea: Modifier = Modifier, // where a horizontal drag may start (the push drawer): the top bar and the transcript, never the composer
     covered: Boolean = false, // the drawer covers the chat and owns Back (for composition)
     coveredNow: () -> Boolean = { covered }, // the same, read live when an action fires: every action is dropped while true
-    chatFontScale: Float = 1f, // the chat text size setting: the message list and the Select view only
+    chatFontScale: Float = 1f, // the chat text size setting: the conversation transcript
 ) {
     val scope = rememberCoroutineScope()
     var detail by remember { mutableStateOf<StepSubject?>(null) } // the tool step shown in the sheet, fixed when opened
     val steps = remember { StepIndex() }
     val uriHandler = LocalUriHandler.current
     var linkFailed by remember { mutableStateOf(false) } // shown until the next send or the next link that opens
-    var selectKey by rememberSaveable { mutableStateOf<String?>(null) } // the Select view's item; never its text
     var viewer by rememberSaveable(stateSaver = ViewerImageSaver) { mutableStateOf<ViewerImage?>(null) } // the open image
     // The request sits at the bottom; a same-id request with a new generation is a new request and is revealed again.
     val pending = state.live?.pending?.let { RequestRef(it.requestId, it.executionGeneration) }
@@ -213,6 +210,9 @@ fun ChatScreen(
     val passGate: (() -> Unit) -> Unit = remember { gate::pass } // one instance: a new one would recompose the bar
     val openImage: (ViewerImage) -> Unit = remember { { image -> gate.pass { viewer = image } } } // one instance, as above
     val overlays = LocalOverlays.current ?: remember { Overlays() } // the windows over this chat (AppNav provides one)
+    val selection = remember(state.sessionKey) { ActiveConversationSelection { !coveredRead.value() } }
+    val selected = selection.takeIf { it.hasSelection }
+    BackHandler(enabled = selected != null && !covered) { selected?.clear() }
     val gated = remember { CoveredActions({ actionsNow.value }, gate) }
     // The photo picker, registered here (not in the cached bottom slot, whose lambdas are rebuilt). Its result goes to the
     // actions current when it arrives: this chat's view model, on the connection current then.
@@ -468,17 +468,7 @@ fun ChatScreen(
                                             drawRect(surface, Offset(0f, edge), Size(size.width, size.height - edge))
                                         },
                                     onLink = { url -> gate.pass { linkFailed = runCatching { objects.value.uri.openUri(url) }.isFailure } },
-                                    onSelect = { key -> gate.pass { selectKey = key } },
                                     current = current.value?.let { now -> { now().items } },
-                                    // Taken only while the chat is uncovered, no Select is open (a second finger never swaps the page or pulses again)
-                                    // and the dialog would show that key: the state read now, as the dialog reads it.
-                                    acceptSelect = { key ->
-                                        gate.passOr(false) {
-                                            val now = current.value?.invoke() ?: latest.value
-                                            @Suppress("UNCHECKED_CAST") val stored = (now.items as? Joined<ChatItem>)?.head ?: now.items
-                                            if (selectKey != null || actionable(stored, key, running = now.live != null) == null) false else { selectKey = key; true }
-                                        }
-                                    },
                                     onRevealGrew = follow::onGrew, // the follower read through the objects holder above
                                 )
                             }
@@ -557,10 +547,10 @@ fun ChatScreen(
     // Controls inside the layout (the bar slots' buttons, the approval's More) reach the same gate.
     // The coordinator from the screen's own actions: the gated wrapper keeps the interface's null, and it is not an action.
     CompositionLocalProvider(
-        LocalChatGate provides passGate, LocalImageOpen provides openImage, LocalOverlays provides overlays, LocalAttachments provides actions.attachments,
+        LocalConversationSelection provides selection, LocalChatGate provides passGate, LocalImageOpen provides openImage, LocalOverlays provides overlays, LocalAttachments provides actions.attachments,
     ) {
         SubcomposeLayout(
-            modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).testTag("chat.key:${state.sessionKey}").semantics { isTraversalGroup = true }, // the end-to-end tests read the open chat's key here
+            modifier.dismissSelectionOnTap(selected.takeUnless { covered }).fillMaxSize().background(MaterialTheme.colorScheme.surface).testTag("chat.key:${state.sessionKey}").semantics { isTraversalGroup = true }, // the end-to-end tests read the open chat's key here
             policy,
         )
     }
@@ -625,21 +615,6 @@ fun ChatScreen(
         found?.let {
             OverChat(overlays)
             ToolDetailSheet(it.step, it.live, onDismiss = { detail = null })
-        }
-    }
-    selectKey?.let { key ->
-        // Only the stored part is searched (a live merge appends just the live reply, which has no Select), once per
-        // transcript change, not per streamed token. Closes once the key no longer resolves.
-        @Suppress("UNCHECKED_CAST") val stored = (state.items as? Joined<ChatItem>)?.head ?: state.items
-        val running = state.live != null
-        val text = remember(stored, key, running) { actionable(stored, key.removePrefix(FULL), fullMessage = key.startsWith(FULL), running = running) } // as Copy and Select do
-        // A restored view waits for the transcript to load; once loaded, a miss closes it for good.
-        LaunchedEffect(text == null, state.loaded) { if (text == null && state.loaded) selectKey = null }
-        if (text != null) {
-            OverChat(overlays)
-            Dialog(onDismissRequest = { selectKey = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-                CompositionLocalProvider(LocalChatFontScale provides chatFontScale) { SelectTextScreen(text, onBack = { selectKey = null }) }
-            }
         }
     }
     viewer?.let { image ->

@@ -46,7 +46,7 @@ import xyz.rycerz.apofis.ui.theme.ApofisTheme
 
 /**
  * The chat screen's own launchers under the drawer gate ([ChatGateTest] covers the view model's actions): opening a
- * tool step's sheet, Select, a link, the scroll button, Retry and Connection from a failed load or rejected key, and a
+ * tool step's sheet, a link, the scroll button, Retry and Connection from a failed load or rejected key, and a
  * long approval command's reader. While the drawer covers the chat ([ChatScreen]'s live `coveredNow`), each tap
  * opens, scrolls or fires nothing, also a press that began before the drawer came out; uncovered, each works once.
  */
@@ -110,13 +110,6 @@ class ChatLaunchersGateTest {
     private val link = hasClickAction() and hasAnyAncestor(SemanticsMatcher("in r1's text") { it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("reply:r1/") == true })
     private val button = hasContentDescription("Scroll to the latest message")
 
-    /** r1's Select: the lowest one on screen (the newest row of the reversed list). */
-    private fun tapSelect() {
-        val id = rule.onAllNodes(hasContentDescription("Select text") and hasClickAction()).fetchSemanticsNodes().maxBy { it.boundsInRoot.top }.id
-        rule.onNode(SemanticsMatcher("node $id") { it.id == id }).performClick()
-        frames(5)
-    }
-
     private fun tap(m: SemanticsMatcher, unmerged: Boolean = false) {
         rule.onNode(m, useUnmergedTree = unmerged).performClick()
         frames(5)
@@ -140,7 +133,6 @@ class ChatLaunchersGateTest {
         // Covered: nothing opens, scrolls or fires.
         covered = true
         tap(step)
-        tapSelect()
         tap(link, unmerged = true)
         assertEquals("a window opened under the drawer", 0, windows())
         assertTrue(opened.isEmpty())
@@ -167,10 +159,6 @@ class ChatLaunchersGateTest {
         assertEquals(0, list.firstVisibleItemScrollOffset)
         tap(link, unmerged = true)
         assertEquals(listOf("https://example.com/docs"), opened)
-        tapSelect()
-        assertTrue("Select opened", shown(hasTestTag("select.piece:0")))
-        tap(hasContentDescription("Back"))
-        assertEquals(0, windows())
         tap(step)
         assertEquals("the tool sheet opened", 1, windows())
         assertTrue(shown(hasTestTag("sheet.result") or hasAnyAncestor(hasTestTag("sheet.result"))))
