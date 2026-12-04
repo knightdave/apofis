@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -65,8 +66,13 @@ class ChatDeleteTest {
             override fun dispatch(request: RecordedRequest) = answers.poll() ?: MockResponse.Builder().code(500).build()
         }
         server.start()
+        buildRepository()
+    }
+
+    private fun buildRepository(queryContext: CoroutineContext? = null) {
         db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java)
             .allowMainThreadQueries()
+            .apply { if (queryContext != null) setQueryCoroutineContext(queryContext) }
             .build()
         repo = ChatRepository(
             HermesApi(server.url("/").toString(), "secret-key"), db, now = { 1_000L },
@@ -429,13 +435,11 @@ class ChatDeleteTest {
     /** A dispatcher that runs nothing until the test takes one queued task: a caller parks between two of its steps. */
     private class Steps : CoroutineDispatcher() {
         private val tasks = ArrayDeque<Runnable>()
-        val queued: Int get() = synchronized(tasks) { tasks.size }
+        val queued: Int get() = tasks.size
         override fun dispatch(context: CoroutineContext, block: Runnable) {
-            synchronized(tasks) { tasks.addLast(block) }
+            tasks.addLast(block)
         }
-        fun runOne() {
-            synchronized(tasks) { tasks.removeFirstOrNull() }?.run()
-        }
+        fun runOne() = tasks.removeFirst().run()
     }
 
     /**
@@ -463,42 +467,43 @@ class ChatDeleteTest {
     private suspend fun TestScope.readBeforeTheDeleteIsNotWrittenBack(name: String, tasks: Int, writer: suspend () -> Unit) {
         neverSent(title = "t")
         val steps = Steps()
-        val change = async(Dispatchers.Default) { withContext(steps) { writer() } }
-        // Runs the writer's queued tasks until it has ended; bounded, on a real dispatcher.
-        suspend fun finish() = withContext(Dispatchers.Default) {
-            withTimeout(60_000) {
-                while (!change.isCompleted) {
-                    if (steps.queued > 0) steps.runOne() else delay(5)
-                }
-            }
+        val change = async(steps) { writer() }
+        fun stepWriter() {
+            assertEquals("$name: the writer waits with exactly one task queued", 1, steps.queued)
+            steps.runOne()
+            // Room uses this test's scheduler. A fast read cannot finish before runOne() yields and
+            // collapse two writer steps into one. Drain Room, not the parked writer continuation.
+            testScheduler.runCurrent()
         }
         try {
-            repeat(tasks) {
-                withContext(Dispatchers.Default) { withTimeout(60_000) { while (steps.queued == 0) delay(5) } }
-                steps.runOne()
-            }
-            withContext(Dispatchers.Default) { withTimeout(60_000) { while (steps.queued < 1) delay(5) } }
-            val parked = steps.queued
-            val gone = repo.deleteNeverSent(KEY)
-            finish()
-            assertEquals("$name: the writer waits with exactly one task queued", 1, parked)
-            assertTrue("the local delete ran", gone)
-            assertNull("$name wrote the deleted chat back", db.sessionDao().get(KEY))
-            assertEquals(0, server.requestCount)
+            repeat(tasks) { stepWriter() }
+            assertEquals("$name: the writer is parked before deletion", 1, steps.queued)
+            assertTrue("the local delete ran", repo.deleteNeverSent(KEY))
         } finally {
-            finish() // a failed assertion must not leave the writer parked on its dispatcher
+            while (steps.queued > 0) stepWriter()
         }
+        assertTrue("$name: the writer finished", change.isCompleted)
+        change.await()
+        assertNull("$name wrote the deleted chat back", db.sessionDao().get(KEY))
+        assertEquals(0, server.requestCount)
+    }
+
+    private fun TestScope.scheduleRoomBetweenWriterSteps() {
+        db.close()
+        buildRepository(StandardTestDispatcher(testScheduler))
     }
 
     /** The rename at both step counts: the delete lands before its transaction begins, and after one has committed. */
     @Test
     fun aRenameReadBeforeTheLocalDeleteIsNotWrittenBackAfterIt() = runTest {
+        scheduleRoomBetweenWriterSteps()
         readBeforeTheDeleteIsNotWrittenBack("a rename whose transaction has not begun", 1) { repo.rename(KEY, "renamed") }
         readBeforeTheDeleteIsNotWrittenBack("a rename whose transaction has committed", 2) { repo.rename(KEY, "renamed") }
     }
 
     @Test
     fun aChoiceChangeReadBeforeTheLocalDeleteIsNotWrittenBackAfterIt() = runTest {
+        scheduleRoomBetweenWriterSteps()
         readBeforeTheDeleteIsNotWrittenBack("a choice change", 1) { repo.setChoice(KEY, ChatModel(model = "m")) }
     }
 
