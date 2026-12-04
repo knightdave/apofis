@@ -626,6 +626,38 @@ class BlankChatsTest {
         assertTrue(requests.isEmpty())
     }
 
+    /**
+     * The local Delete of a never-sent chat that is not the open one (`deleteNeverSent(key)`: no replacement, no landing) is the
+     * cascade alone. Its last check is a landing's: a graph that closed while the cascade ran gets the closed exception, and the
+     * rows the cascade had already deleted return with the rollback (the second review's Minor 3, ruled intended).
+     */
+    @Test
+    fun aGraphClosingDuringAnUnselectedDeleteRollsBackTheCascade() = runTest {
+        val v = victim()
+        val before = state(v)
+        val cascaded = AtomicBoolean()
+        val closed = AtomicBoolean()
+        query = { sql, args ->
+            if (sql == "DELETE FROM MessageEntity WHERE sessionKey = ?" && args == listOf(v)) cascaded.set(true)
+            // The callback runs before its statement: by then the row is deleted and the outcome is the cascade's last table.
+            if (cascaded.get() && sql == "DELETE FROM ReplyOutcomeEntity WHERE sessionKey = ?" && args == listOf(v)) {
+                closed.set(true)
+                open.set(false)
+            }
+        }
+        try {
+            val result = runCatching { repo.deleteNeverSent(v) }
+            assertTrue("setup: the graph closed while the cascade ran", closed.get())
+            val failure = result.exceptionOrNull()
+            assertTrue("a closure during the cascade rolls the unselected delete back", failure is IllegalStateException && failure.message == "closed")
+            assertEquals(before, state(v))
+            assertEquals(0, callbacks.get())
+        } finally {
+            open.set(true)
+        }
+        assertTrue(requests.isEmpty())
+    }
+
     private suspend fun markTransition(initiallyMarked: Boolean) = coroutineScope {
         val v = victim()
         val older = seed(t - 60)
