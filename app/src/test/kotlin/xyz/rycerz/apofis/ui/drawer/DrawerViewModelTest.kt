@@ -881,15 +881,27 @@ class DrawerViewModelTest {
 
     @Test
     fun aFallbackParkedAcrossStoredStillChoosesTheQueuedChat() = runTest {
+        parkedFallback(draftedBeforeRead = true)
+    }
+
+    @Test
+    fun aFallbackParkedAcrossAnEditAndStoreStillChoosesTheQueuedChat() = runTest {
+        parkedFallback(draftedBeforeRead = false)
+    }
+
+    private suspend fun parkedFallback(draftedBeforeRead: Boolean) {
         val k = connected.repo.createLocalSession()
         val composer = connected.composer
-        composer.edit(k, "hello")
-        assertTrue(k in composer.protectedKeys.first())
+        val owner = vm(k, onSelected = {})
+        assertEquals(k, owner.selected.await { it != null })
+        if (draftedBeforeRead) composer.edit(k, "hello")
+        assertEquals(draftedBeforeRead, k in composer.protectedKeys.first())
         val g = graph()
         val first = AtomicBoolean(true)
         val read = CompletableDeferred<ListRead>()
         val release = CompletableDeferred<Unit>()
-        val starting = vm(on = g, into = ViewModelStore()) { again, stamp ->
+        val savedKey = CompletableDeferred<String>()
+        val starting = vm(onSelected = { savedKey.complete(it) }, on = g, into = ViewModelStore()) { again, stamp ->
             val parkThisCall = first.getAndSet(false)
             val source = g.repo.listReads(again, stamp)
             if (!parkThisCall) source else source.onEach {
@@ -899,6 +911,8 @@ class DrawerViewModelTest {
         try {
             val parked = withContext(Dispatchers.Default) { withTimeout(5_000) { read.await() } }
             assertEquals(true, parked.pristineOf(k))
+            if (!draftedBeforeRead) composer.edit(k, "hello")
+            assertTrue(composer.isProtected(k))
             val send = requireNotNull(composer.sendWithImages(k) { text, _ -> connected.sendQueue.enqueue(k, text); stored() })
             withContext(Dispatchers.Default) { withTimeout(5_000) { send.join() } }
             assertEquals(1, db.pendingSendDao().rows(k).size)
@@ -907,7 +921,36 @@ class DrawerViewModelTest {
             release.complete(Unit)
         }
         assertEquals("the sole real history row is chosen, not a blank", k, starting.selected.await { it != null })
+        assertEquals(k, withContext(Dispatchers.Default) { withTimeout(5_000) { savedKey.await() } })
         assertEquals(setOf(k), keys())
+        assertEquals(listOf("hello"), db.pendingSendDao().rows(k).map { it.text })
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun ordinaryNewRollsBackWhenTheGraphClosesAtInsert() = runTest {
+        val open = AtomicBoolean(true)
+        val armed = AtomicBoolean()
+        onTestScheduler(RoomDatabase.QueryCallback { sql, _ ->
+            if (sql.trim().startsWith("INSERT OR ABORT INTO `SessionEntity`", ignoreCase = true) &&
+                armed.compareAndSet(true, false)) open.set(false)
+        })
+        val original = "apofis-a"
+        addSession(original, "Trip")
+        val drawer = vm(original, on = graph(open))
+        advanceUntilIdle()
+        assertEquals(original, saved.last())
+        assertTrue(db.sessionDao().pristineKeys().isEmpty())
+        val saves = saved.toList()
+        val before = db.sessionDao().all().associateBy { it.key }
+        armed.set(true)
+        val failure = runCatching { drawer.onNewChat() }.exceptionOrNull()
+        advanceUntilIdle()
+        assertFalse("ordinary New reached the session insert", open.get())
+        assertTrue(failure is IllegalStateException && failure.message == "closed")
+        assertEquals("closure at insert rolls the ordinary mint back", before, db.sessionDao().all().associateBy { it.key })
+        assertEquals(original, drawer.selected.value)
+        assertEquals(saves, saved.toList())
         assertTrue(requests.isEmpty())
     }
 
