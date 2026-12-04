@@ -42,10 +42,12 @@ import java.time.ZoneOffset
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,8 +67,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
+import mockwebserver3.MockResponseBody
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+import okio.BufferedSink
+import okio.ByteString.Companion.encodeUtf8
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -121,10 +126,11 @@ private fun digest(i: Int) = "%064x".format(i)
 /**
  * A clarify question answered through the composer (Task 8b): a real [ChatViewModel] over an in-memory database, a real
  * queue and follower, and a stand-in server (the Hermes API server's own toolset has no clarify tool). The status read
- * shows [pendingJson]; [show] changes it and makes the follower read it again (a `clarify.request` event, after which
- * the stream ends and the follower reconnects to wait for the next frame the test releases). Hosted cases drive the chat
- * screen on the test's main clock, which also times injected input and the answer guard; it moves only where a test
- * ticks it or draws a bounded number of frames, never while a test waits for another thread.
+ * shows [pendingJson]; [show] serves a `clarify.request` event carrying the change, which the status read lists from the
+ * moment it is served (the stream then ends and the follower reconnects to wait for the next frame the test releases);
+ * [gated] holds a stream's end. Hosted cases drive the chat screen on the test's main clock, which also times injected
+ * input and the answer guard; it moves only where a test ticks it or draws a bounded number of frames, never while a
+ * test waits for another thread.
  */
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -147,7 +153,18 @@ class ClarifyComposerTest {
     private val timedOut = AtomicBoolean(false) // sticky: set only by a wait that really ran out, never by a release
 
     @Volatile private var pendingJson = "" // what the status read lists as pending_controls
-    private val frames = LinkedBlockingQueue<String>() // the next event stream's frames
+    /** One event-stream response: [body] after the opening comment. [pending], when set, is what the status read lists from the
+     *  moment the response is served; with [eof] the stream's end waits for that gate. [servedBy]: the request that served it. */
+    private class Frame(val body: String, val pending: String? = null, val eof: CountDownLatch? = null) {
+        @Volatile var servedBy = 0
+    }
+    private val frames = LinkedBlockingQueue<Frame>()
+    private val attaches = AtomicInteger() // event-stream requests so far
+    @Volatile private var waiting = 0 // the event-stream request now waiting for a frame; 0: none
+    /** Receipts, in order: the request id each status read listed ("" for none) and whether a gated stream was open then. */
+    private val statusReads = CopyOnWriteArrayList<Pair<String, Boolean>>()
+    private val openStreams = AtomicInteger()
+    private val eofs = CopyOnWriteArrayList<CountDownLatch>()
     private val seq = AtomicLong(0)
 
     /** How the server answers the next clarify POST; by default it takes the answer for the question posted, which goes. */
@@ -181,8 +198,9 @@ class ClarifyComposerTest {
     @After
     fun tearDown() {
         // Releases what still waits: a completed hold and a frame are answers, not timeouts.
+        eofs.forEach { it.countDown() }
         holds.forEach { it.complete { MockResponse.Builder().code(500).build() } }
-        repeat(4) { frames.put("id: ${seq.incrementAndGet()}\ndata: {\"event\":\"run.completed\",\"seq\":${seq.get()}}\n\n") }
+        repeat(4) { frames.put(Frame("id: ${seq.incrementAndGet()}\ndata: {\"event\":\"run.completed\",\"seq\":${seq.get()}}\n\n")) }
         val jobs = chats.map { it.viewModelScope.coroutineContext.job }
         stores.forEach { it.clear() }
         runBlocking { withTimeout(60_000) { jobs.joinAll() } }
@@ -223,13 +241,20 @@ class ClarifyComposerTest {
     private suspend fun run(pending: String = "") {
         pendingJson = pending
         routes["GET /v1/runs/$RUN"] = {
-            response(200, """{"object":"hermes.run","run_id":"$RUN","status":"running","session_id":"$KEY","admission_id":"adm_1","execution_generation":3,"output":"","pending_controls":[$pendingJson]}""")
+            val p = pendingJson
+            statusReads += (Regex("\"prompt_id\":\"([^\"]*)\"").find(p)?.groupValues?.get(1) ?: "") to (openStreams.get() > 0)
+            response(200, """{"object":"hermes.run","run_id":"$RUN","status":"running","session_id":"$KEY","admission_id":"adm_1","execution_generation":3,"output":"","pending_controls":[$p]}""")
         }
         routes["GET /v1/runs/$RUN/events"] = {
-            // Waits for the frame the test releases. Watchdog: after 60 s the route answers an empty stream (the follower
-            // reconnects) and the test is marked failed, asserted at teardown.
-            val next = frames.poll(60, TimeUnit.SECONDS) ?: "".also { timedOut.set(true) }
-            MockResponse.Builder().body(": open\n\n$next").addHeader("Content-Type", "text/event-stream").build()
+            val n = attaches.incrementAndGet()
+            waiting = n
+            // Watchdog: after 60 s an empty stream (the follower reconnects) and the test is marked failed, asserted at teardown.
+            val next = frames.poll(60, TimeUnit.SECONDS) ?: Frame("").also { timedOut.set(true) }
+            next.servedBy = n
+            waiting = 0
+            next.pending?.let { pendingJson = it } // a state changes only with the response that carries it
+            val head = ": open\n\n${next.body}"
+            next.eof?.let { gated(head, it) } ?: MockResponse.Builder().body(head).addHeader("Content-Type", "text/event-stream").build()
         }
         follower.resumeAll()
         db.activeRunDao().upsert(ActiveRunEntity(RUN, KEY, null, "running", 1L))
@@ -237,11 +262,10 @@ class ClarifyComposerTest {
         show(pending) // the follower reads the status on a control event
     }
 
-    /** The status read lists [pending] from now on, and the follower reads it again. */
+    /** The status read lists [pending] once its `clarify.request` event is served; the follower reads it on that event. */
     private fun show(pending: String) {
-        pendingJson = pending
         val n = seq.incrementAndGet()
-        frames.put("id: $n\ndata: {\"event\":\"clarify.request\",\"seq\":$n}\n\n")
+        frames.put(Frame("id: $n\ndata: {\"event\":\"clarify.request\",\"seq\":$n}\n\n", pending))
     }
 
     /**
@@ -252,6 +276,25 @@ class ClarifyComposerTest {
         val f = CompletableFuture<() -> MockResponse>().also { holds += it }
         onClarify = { runCatching { f.get(60, TimeUnit.SECONDS) }.getOrElse { if (it is TimeoutException) timedOut.set(true); { MockResponse.Builder().code(500).build() } }() }
         return f
+    }
+
+    /** An event stream that sends [head] at once and its end only when [eof] opens (watchdog: 10 s, then it ends and the test is marked failed). */
+    private fun gated(head: String, eof: CountDownLatch): MockResponse {
+        val first = head.encodeUtf8()
+        val last = ": end\n\n".encodeUtf8()
+        openStreams.incrementAndGet()
+        return MockResponse.Builder().addHeader("Content-Type", "text/event-stream").body(object : MockResponseBody {
+            override val contentLength = (first.size + last.size).toLong()
+            override fun writeTo(sink: BufferedSink) {
+                try {
+                    sink.write(first).flush()
+                    if (!eof.await(10, TimeUnit.SECONDS)) timedOut.set(true)
+                } finally {
+                    openStreams.decrementAndGet()
+                }
+                sink.write(last).flush()
+            }
+        }).build()
     }
 
     private fun posts(path: String) = requests.filter { it.method == "POST" && it.target.endsWith(path) }
@@ -827,6 +870,38 @@ class ClarifyComposerTest {
         assertEquals(Answer(RUN, "q_a", 3, ""), composer().answer)
         assertEquals(readsBefore, reads())
         assertTrue(posts("/clarify").isEmpty())
+    }
+
+    /** T2: a question published by its event reaches the view model through the event's own status read; the stream's end waits until then. */
+    @Test
+    fun questionArrivesWithItsEventNotWithAReconnect() = runBlocking<Unit> {
+        val vm = answering()
+        val eof = CountDownLatch(1).also { eofs += it }
+        val n = seq.addAndGet(2) - 1
+        try {
+            // The event, then a marker the follower applies only after it has handled the event, its status read included.
+            frames.put(Frame("id: $n\ndata: {\"event\":\"clarify.request\",\"seq\":$n}\n\n" +
+                "id: ${n + 1}\ndata: {\"event\":\"message.delta\",\"delta\":\"MARK\",\"seq\":${n + 1}}\n\n", clarify("q_b"), eof))
+            withContext(Dispatchers.Default) { withTimeout(60_000) { follower.live(KEY).first { it?.text?.endsWith("MARK") == true } } }
+            assertEquals("the event's own status read delivered q_b", "q_b", follower.live(KEY).value?.pending?.requestId)
+            assertEquals("one read listed q_b, while the event's stream was open", listOf("q_b" to true), statusReads.filter { it.first == "q_b" })
+            vm.await { it.answer?.requestId == "q_b" }
+            assertEquals("the stream had not ended", 1L, eof.count)
+        } finally {
+            eof.countDown()
+        }
+    }
+
+    /** T2: a drop with no control event still delivers a change, through the reconnect's status read. */
+    @Test
+    fun questionArrivesByReconnectWithoutAnEvent() = runBlocking<Unit> {
+        val vm = answering()
+        val drop = Frame("", clarify("q_b")) // ends with no event; the status lists q_b from its serve on
+        frames.put(drop)
+        until { drop.servedBy != 0 && waiting > drop.servedBy } // attached again: the reconnect's read before it was applied
+        assertEquals("the reconnect's status read delivered q_b", "q_b", follower.live(KEY).value?.pending?.requestId)
+        assertEquals("one read listed q_b, with no stream open", listOf("q_b" to false), statusReads.filter { it.first == "q_b" })
+        vm.await { it.answer?.requestId == "q_b" }
     }
 
     /** Lens L1: /steer typed as the answer stores only its text, steer-only, with none of the set-aside photos. */
