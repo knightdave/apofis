@@ -566,12 +566,18 @@ class BlankChatsTest {
         val armed = AtomicBoolean()
         val parked = CountDownLatch(1)
         val resume = CountDownLatch(1)
-        query = { sql, args ->
-            if (sql == "SELECT * FROM PendingSendEntity WHERE sessionKey = ? ORDER BY createdAt" && args == listOf(v)) {
-                armed.set(true)
-            }
-        }
+        val markerRan = CountDownLatch(1)
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { caller ->
+            query = { sql, args ->
+                if (sql == "SELECT * FROM PendingSendEntity WHERE sessionKey = ? ORDER BY createdAt" && args == listOf(v)) {
+                    // The marker can run only once the serial caller has suspended in this transaction.
+                    caller.executor.execute {
+                        armed.set(true)
+                        markerRan.countDown()
+                    }
+                    check(markerRan.await(10, TimeUnit.SECONDS)) { "admission marker timed out" }
+                }
+            }
             val parking = object : CoroutineDispatcher() {
                 override fun dispatch(context: CoroutineContext, block: Runnable) {
                     val stop = armed.compareAndSet(true, false)
@@ -589,14 +595,17 @@ class BlankChatsTest {
                 assertTrue("Delete caller parked after the admission read", parked.await(4, TimeUnit.SECONDS))
                 query = { _, _ -> }
                 val send = withContext(Dispatchers.IO) { withTimeout(3_000) { runCatching { queue.enqueue(v, "late") } } }
-                val stored = send.getOrNull()?.let { db.pendingSendDao().get(it) }
+                val stored = send.getOrNull()?.let { id ->
+                    withContext(Dispatchers.IO) { withTimeout(3_000) { db.pendingSendDao().get(id) } }.also {
+                        assertEquals(id, it?.idempotencyKey)
+                        assertEquals("late", it?.text)
+                    }
+                }
                 resume.countDown()
-                val landed = delete.await()
+                val landed = withContext(Dispatchers.Default) { withTimeout(4_000) { delete.await() } }
                 if (send.isSuccess) {
                     assertNull("a committed intervening send survives local admission", landed)
                     assertNotNull(db.sessionDao().get(v))
-                    assertEquals(send.getOrThrow(), stored?.idempotencyKey)
-                    assertEquals("late", stored?.text)
                     assertEquals(listOf(stored), db.pendingSendDao().rows(v))
                     assertEquals(0, callbacks.get())
                 } else {
@@ -608,6 +617,8 @@ class BlankChatsTest {
                     assertEquals(1, callbacks.get())
                 }
             } finally {
+                query = { _, _ -> }
+                markerRan.countDown()
                 resume.countDown()
                 delete.joinBounded()
             }
