@@ -124,6 +124,13 @@ interface SessionDao {
     @Upsert
     suspend fun upsertAll(rows: List<SessionEntity>)
 
+    /**
+     * A new chat's row, the replacement `ChatRepository.deleteNeverSent` inserts: a key that is taken aborts the
+     * statement, so the surrounding transaction rolls back; it never replaces that chat.
+     */
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertNew(row: SessionEntity)
+
     @Query(
         "SELECT `key` FROM SessionEntity WHERE existsOnServer = 1 " +
             "AND `key` NOT IN (SELECT sessionKey FROM PendingSendEntity) " +
