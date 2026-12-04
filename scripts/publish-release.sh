@@ -11,9 +11,10 @@
 # the tag and the list do not tell), with a release the run verifies that release. A release whose tag is gone
 # and a tag run without its tag are refused too; a tag run needs its tag on this run's commit. Only then is the
 # run skipped as stale, or its release made once and read back. What supersedes a run is positive evidence only:
-# another release that is published (not a draft, with a publication time) and carries its code in its pre-N
-# name or in exactly one canonical versionCode line. A mention in a sentence is no evidence (such a release
-# supersedes nothing); a padded or signed number, two lines or notes that are not text refuse the run.
+# another release that is published (not a draft, with a real RFC 3339 publication time and known offset) and
+# carries its code in its pre-N name or in exactly one canonical versionCode line. A mention in a sentence is no
+# evidence (such a release supersedes nothing); a padded or signed number, two lines or notes that are not text
+# refuse the run.
 # A release that already carries this run's tag is never made again and never changed. It is
 # verified as this run's release: a record of that tag, published, of the run's channel, its tag on the run's
 # commit, exactly one canonical versionCode line with the run's code, and exactly one asset with the built
@@ -23,9 +24,10 @@
 # releases and then the tag are read again, and only what that read proves is advised. Anything else fails the
 # run, names the tag, prints what this run built and gives one recovery line by what is known: removal is
 # advised in two states only, both proven by what the run read (a pre-release of the run proven incomplete, and
-# a draft release proven to be the run's own); no tag is ever advised deleted, moved or made again, and where
-# a rerun could not publish the owner is told so. Draft status alone decides nothing: a record that conflicts
-# with this run (the commit of its tag, its channel, its version code) is never advised removed, draft or not.
+# a draft release proven to be the run's own); outside the narrow incomplete pre-release exception no tag is
+# advised deleted, moved or made again, a stable tag never is, and where a rerun could not publish the owner is
+# told so. Draft status alone decides nothing: a record that conflicts with this run (the commit of its tag, its
+# channel, its version code), an unknown time or state, or conflicting byte evidence is never advised removed.
 # No release is ever edited or deleted. RELEASING.md, "Recover a failed publication", says what the owner does.
 set -eu
 [ $# -eq 1 ] || { echo "usage: $0 <apk>" >&2; exit 2; }
@@ -39,6 +41,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timedelta, timezone
 
 PER_PAGE = 100
 MAX_PAGES = 50
@@ -50,6 +53,9 @@ RELEASE_TAG = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
 COMMIT_ID = re.compile(r"[0-9a-f]{40}")
 STATUS_LINE = re.compile(r"\AHTTP/\d(?:\.\d)? (\d{3})(?: [^\n]*)?(?:\n|\Z)")
 VERSION_LINE = re.compile(r"versionCode: ([1-9][0-9]*)")
+PUBLICATION_TIME = re.compile(
+    r"\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})"
+    r"(?:Z|([+-])([0-9]{2}):([0-9]{2}))\Z")
 COUNTS = {2: "two", 3: "three", 4: "four"}
 # The kinds of recovery, by what is known of the release when the run fails (RELEASING.md, "Recover a failed
 # publication"): a draft proven to be this run's own; a published APK of other bytes; a release proven incomplete
@@ -57,6 +63,7 @@ COUNTS = {2: "two", 3: "three", 4: "four"}
 # nothing of the tag; a tag that is not this run's to publish under (on another commit); anything else.
 DRAFT, DIFFERENT, INCOMPLETE, ORPHAN, OTHER, NOTHING, FOREIGN = (
     "draft", "different", "incomplete", "orphan", "other", "nothing", "foreign")
+UNCERTAIN = "uncertain"
 # What a record says that is not this run's: the commit of its tag, its channel, its version code line. A conflict
 # is never outweighed, by a draft status least of all.
 OWNER, CHANNEL, CODE = "owner", "channel", "code"
@@ -96,7 +103,7 @@ def version_lines(body):
     """
     codes, others = [], []
     for line in (body or "").split("\n"):
-        text = line.rstrip("\r")
+        text = line[:-1] if line.endswith("\r") else line
         if not text.lstrip(" \t").startswith("versionCode:"):
             continue
         matched = VERSION_LINE.fullmatch(text)
@@ -105,6 +112,42 @@ def version_lines(body):
         else:
             others.append(text)
     return codes, others
+
+
+def usable_publication_time(value):
+    """Whether value is a real RFC 3339 service timestamp with a known offset.
+
+    The service's usual Z form and explicit numeric offsets are accepted. The date and time are constructed so
+    impossible days and times fail. RFC 3339's -00:00 means an unknown local offset and is not positive evidence.
+    """
+    if not isinstance(value, str):
+        return False
+    matched = PUBLICATION_TIME.fullmatch(value)
+    if matched is None:
+        return False
+    try:
+        if matched.group(7) is None:
+            zone = timezone.utc
+        else:
+            sign, hours, minutes = matched.group(7), int(matched.group(8)), int(matched.group(9))
+            if sign == "-" and hours == 0 and minutes == 0:
+                return False
+            offset = timedelta(hours=hours, minutes=minutes)
+            zone = timezone(offset if sign == "+" else -offset)
+        datetime(*(int(matched.group(index)) for index in range(1, 7)), tzinfo=zone)
+    except (OverflowError, ValueError):
+        return False
+    return True
+
+
+def decimal_text(value):
+    """An unsigned decimal's canonical comparison form, without converting it to an integer."""
+    return value.lstrip("0") or "0"
+
+
+def decimal_key(value):
+    canonical = decimal_text(value)
+    return len(canonical), canonical
 
 
 def gh(*args, what, verb="read"):
@@ -157,13 +200,17 @@ def kind_of(kinds):
     A conflict with this run (the commit of the tag, the channel, the version code) is never outweighed: the record
     is not this run's to remove, whatever else it says, and a draft is no exception. A draft whose only other problems
     are the presence of its asset is this run's own incomplete attempt; a draft with other bytes is not. Other
-    published bytes come next. A release whose only problems are its asset's presence is incomplete. Anything else
-    is for the owner to inspect.
+    is for the owner to inspect. Unknown publication or asset state dominates, as does conflicting byte evidence
+    on an asset that would otherwise be incomplete: neither can authorize removal or a manual upload.
     """
     if kinds & CONFLICTS:
         return FOREIGN if kinds & CONFLICTS == {OWNER} else OTHER
+    if UNCERTAIN in kinds:
+        return OTHER
     if DRAFT in kinds:
         return DRAFT if kinds <= {DRAFT, INCOMPLETE} else OTHER
+    if INCOMPLETE in kinds and DIFFERENT in kinds:
+        return OTHER
     if DIFFERENT in kinds:
         return DIFFERENT
     return INCOMPLETE if kinds == {INCOMPLETE} else OTHER
@@ -183,7 +230,6 @@ class Publication:
         if problems:
             stop("the inputs of this run do not describe a release:", problems
                  + ["Nothing was published.", "Recovery: %s (%s)." % (RECOVERY, self.tag)])
-        self.code = int(self.code_text)
         self.prerelease = self.kind == "branch"
         self.asset_name = "apofis-%s.apk" % self.name
         self.apk = apk
@@ -225,9 +271,10 @@ class Publication:
 
         Removal is advised in two states only, both proven by what this run read: a pre-release of the run proven
         incomplete (its release and its tag), and a draft release proven to be this run's own (the draft release
-        alone). No tag is ever advised deleted, moved or made again, and where a rerun could not publish (the tag is
-        not this run's to publish under, or it exists without a release) the owner is told so. made_by_run says that
-        the tag was made by this run's own failed creation.
+        alone). Outside that one incomplete pre-release exception no tag is advised deleted, moved or made again,
+        a stable tag never is, and where a rerun could not publish (the tag is not this run's to publish under,
+        or it exists without a release) the owner is told so. made_by_run says that the tag was made by this run's
+        own failed creation.
         """
         tag, where = self.tag, RECOVERY
         kept = "no tag is deleted or moved or made again"
@@ -325,14 +372,19 @@ class Publication:
                 continue
             if record.get("draft") is not False:
                 raise CannotTell("the release %s is neither a draft nor published (draft is %s)" % (tag, shape(record.get("draft"))))
-            if not isinstance(record.get("published_at"), str) or not record["published_at"]:
-                raise CannotTell("the release %s has no publication time (published_at is %s)"
-                                 % (tag, "empty" if record.get("published_at") == "" else shape(record.get("published_at"))))
+            if not usable_publication_time(record.get("published_at")):
+                value = record.get("published_at")
+                detail = ("missing" if "published_at" not in record else
+                          "blank" if isinstance(value, str) and not value.strip() else
+                          shape(value) if not isinstance(value, str) else repr(value))
+                raise CannotTell("the release %s has no usable publication time (published_at is %s)" % (tag, detail))
             named = PRE_TAG.match(tag)
             if named:
-                codes.append(int(named.group(1)))
+                codes.append(decimal_text(named.group(1)))
                 continue
-            body = record.get("body")
+            if "body" not in record:
+                raise CannotTell("the release %s has no notes field (body is missing)" % tag)
+            body = record["body"]
             if body is not None and not isinstance(body, str):
                 raise CannotTell("the release %s has notes that are not text (body is %s)" % (tag, shape(body)))
             found, others = version_lines(body)
@@ -341,8 +393,8 @@ class Publication:
             if len(found) > 1:
                 raise CannotTell("the release %s has %d versionCode lines" % (tag, len(found)))
             if found:
-                codes.append(int(found[0]))
-        return max(codes) if codes else None
+                codes.append(found[0])
+        return max(codes, key=decimal_key) if codes else None
 
     def read_tag(self):
         """The commit the run's tag names, through annotated tags; None when the service confirms that no such
@@ -363,7 +415,15 @@ class Publication:
             return None
         if status != 200:
             raise Refused("%s could not be read: the service answered HTTP %d" % (what, status))
-        return self.peel(json_document(body, what), what)
+        document = json_document(body, what)
+        if isinstance(document, dict):
+            expected = "refs/tags/" + self.tag
+            returned = document.get("ref")
+            if returned != expected:
+                detail = returned if isinstance(returned, str) else shape(returned)
+                raise Refused("%s could not be read: its returned ref is %s, expected %s"
+                              % (what, detail, expected))
+        return self.peel(document, what)
 
     def peel(self, document, what):
         """The commit a ref document names, through at most 8 annotated tag objects."""
@@ -385,7 +445,13 @@ class Publication:
                 return obj["sha"]
             if obj["type"] != "tag":
                 break
-            document = read_json("repos/%s/git/tags/%s" % (self.repo, obj["sha"]), "the annotated tag %s" % self.tag)
+            requested = obj["sha"]
+            document = read_json("repos/%s/git/tags/%s" % (self.repo, requested), "the annotated tag %s" % self.tag)
+            returned = document.get("sha") if isinstance(document, dict) else None
+            if returned != requested:
+                detail = returned if isinstance(returned, str) else shape(returned)
+                raise Refused("%s could not be read: the annotated tag answer returned sha %s, expected %s"
+                              % (what, detail, requested))
         raise Refused("%s could not be read: it names no commit within %d tag objects" % (self.tag, 8))
 
     def establish(self, ours):
@@ -427,34 +493,51 @@ class Publication:
         """A release record of the requested tag, field by field, before anything in it is used.
 
         A record of another shape says nothing about what the service holds, so it is refused before any of its
-        fields decides anything: `tag_name` is this run's tag; `draft` and `prerelease` are booleans;
-        `published_at` and `body` are text or null; `assets` is a list of objects whose `name` and `state` are
-        text or null and whose `size` is a number or null. The digest is checked where it is compared.
+        fields decides anything. Required fields must be present: null is an explicit value, never an omitted one.
+        `tag_name` is this run's tag; `draft` and `prerelease` are booleans; `published_at` and `body` are text or
+        null; `assets` is a list of objects. An asset has nonempty text `name`, state exactly uploaded or starter,
+        and a nonnegative integer `size`. Publication time and version semantics are checked where they are used;
+        the intentional absent/null digest exception is checked where bytes are compared.
         """
         if not isinstance(record, dict):
             raise Refused("%s is not a release record (%s)" % (what, shape(record)))
-        named = record.get("tag_name")
+        for field in ("tag_name", "draft", "prerelease", "published_at", "body", "assets"):
+            if field not in record:
+                label = "publication time (published_at)" if field == "published_at" else field
+                raise Refused("%s is not a release record of %s (%s is missing)" % (what, self.tag, label))
+        named = record["tag_name"]
         if not isinstance(named, str) or named != self.tag:
             raise Refused("%s is a record of another tag (%s), not of %s" % (what, named if isinstance(named, str) else shape(named), self.tag))
         for field in ("draft", "prerelease"):
-            if not isinstance(record.get(field), bool):
-                raise Refused("%s is not a release record of %s (%s is %s)" % (what, self.tag, field, shape(record.get(field))))
+            if not isinstance(record[field], bool):
+                raise Refused("%s is not a release record of %s (%s is %s)" % (what, self.tag, field, shape(record[field])))
         for field in ("published_at", "body"):
-            if record.get(field) is not None and not isinstance(record[field], str):
-                raise Refused("%s is not a release record of %s (%s is %s)" % (what, self.tag, field, shape(record.get(field))))
-        assets = record.get("assets")
+            if record[field] is not None and not isinstance(record[field], str):
+                raise Refused("%s is not a release record of %s (%s is %s)" % (what, self.tag, field, shape(record[field])))
+        assets = record["assets"]
         if not isinstance(assets, list):
             raise Refused("%s is not a release record of %s (assets is %s)" % (what, self.tag, shape(assets)))
         for index, asset in enumerate(assets, 1):
             if not isinstance(asset, dict):
                 raise Refused("%s is not a release record of %s (asset %d is %s)" % (what, self.tag, index, shape(asset)))
-            for field in ("name", "state"):
-                if asset.get(field) is not None and not isinstance(asset[field], str):
-                    raise Refused("%s is not a release record of %s (asset %d %s is %s)"
-                                  % (what, self.tag, index, field, shape(asset.get(field))))
-            size = asset.get("size")
-            if size is not None and (isinstance(size, bool) or not isinstance(size, (int, float))):
-                raise Refused("%s is not a release record of %s (asset %d size is %s)" % (what, self.tag, index, shape(size)))
+            for field in ("name", "state", "size"):
+                if field not in asset:
+                    raise Refused("%s is not a release record of %s (asset %d %s is missing)"
+                                  % (what, self.tag, index, field))
+            if not isinstance(asset["name"], str) or not asset["name"]:
+                detail = "empty" if asset["name"] == "" else shape(asset["name"])
+                raise Refused("%s is not a release record of %s (asset %d name is %s)"
+                              % (what, self.tag, index, detail))
+            state = asset["state"]
+            if not isinstance(state, str) or state not in ("uploaded", "starter"):
+                detail = repr(state) if isinstance(state, str) else shape(state)
+                raise Refused("%s is not a release record of %s (asset %d state is %s)"
+                              % (what, self.tag, index, detail))
+            size = asset["size"]
+            if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+                detail = "negative" if isinstance(size, int) and not isinstance(size, bool) and size < 0 else shape(size)
+                raise Refused("%s is not a release record of %s (asset %d size is %s)"
+                              % (what, self.tag, index, detail))
 
     def fetch_digest(self):
         """The sha256 of the asset's downloaded bytes."""
@@ -492,15 +575,19 @@ class Publication:
         if record["draft"] is True:
             found.append("it is a draft, not a published release")
             kinds.add(DRAFT)
-        elif not record["published_at"]:
-            found.append("it is not marked as published")
+            if record["published_at"] is not None:
+                found.append("its draft record has a non-null publication time, so its publication state is uncertain")
+                kinds.add(UNCERTAIN)
+        elif not usable_publication_time(record["published_at"]):
+            found.append("it has no usable publication time (published_at must be a real RFC 3339 timestamp with a known offset)")
+            kinds.add(UNCERTAIN)
         if record["prerelease"] is not self.prerelease:
             found.append("it is a pre-release" if record["prerelease"] else "it is not a pre-release")
             kinds.add(CHANNEL)
         codes, others = version_lines(record["body"])
         if others:
-            found.append('its notes carry a versionCode line that is not canonical: "%s"; this run\'s code is %d'
-                         % (others[0], self.code))
+            found.append('its notes carry a versionCode line that is not canonical: "%s"; this run\'s code is %s'
+                         % (others[0], self.code_text))
             kinds.add(CODE)
         elif not codes:
             found.append("its notes have no versionCode line")
@@ -508,8 +595,8 @@ class Publication:
         elif len(codes) > 1:
             found.append("its notes have %d versionCode lines" % len(codes))
             kinds.add(CODE)
-        elif int(codes[0]) != self.code:
-            found.append("its notes say versionCode: %s, this run built %d" % (codes[0], self.code))
+        elif codes[0] != self.code_text:
+            found.append("its notes say versionCode: %s, this run built %s" % (codes[0], self.code_text))
             kinds.add(CODE)
         commit = self.read_tag()
         if commit is None:
@@ -530,16 +617,18 @@ class Publication:
         if asset["state"] != "uploaded":
             found.append("its asset %s is not uploaded (state %s)" % (self.asset_name, asset["state"]))
             kinds.add(INCOMPLETE)
-            return found, None, kind_of(kinds)
         if asset["size"] != len(self.built):
             found.append("its asset %s has %s bytes, this run built %d bytes"
                          % (self.asset_name, asset["size"], len(self.built)))
             kinds.add(DIFFERENT)
-        digest, fetched = self.digest_of(asset)
-        if digest != self.local:
-            found.append("its asset %s has sha256 %s, this run built %s" % (self.asset_name, digest, self.local))
-            kinds.add(DIFFERENT)
-        return found, digest, kind_of(kinds)
+        # An unuploaded asset has no bytes to download. A supplied digest is still evidence and must be checked;
+        # absent or null digest downloads remain the intentional exception for an uploaded asset.
+        if asset["state"] == "uploaded" or asset.get("digest") is not None:
+            digest, fetched = self.digest_of(asset)
+            if digest != self.local:
+                found.append("its asset %s has sha256 %s, this run built %s" % (self.asset_name, digest, self.local))
+                kinds.add(DIFFERENT)
+        return found, digest if asset["state"] == "uploaded" else None, kind_of(kinds)
 
     def create(self):
         """gh release create with the APK named as published: one call, three requests (draft, upload, publish)."""
@@ -547,7 +636,7 @@ class Publication:
             copy = os.path.join(folder, self.asset_name)
             shutil.copyfile(self.apk, copy)
             args = ["release", "create", self.tag, copy, "--title", "Apofis %s" % self.name,
-                    "--notes", "versionCode: %d" % self.code, "--generate-notes"]
+                    "--notes", "versionCode: %s" % self.code_text, "--generate-notes"]
             if self.kind == "tag":
                 args.append("--verify-tag")
             else:
@@ -653,12 +742,13 @@ class Publication:
         except CannotTell as error:
             self.refuse("whether this run is superseded cannot be told: %s. Nothing was published for %s and nothing "
                         "was skipped." % (error, self.tag), OTHER)
-        if newest is not None and newest >= self.code:
+        if newest is not None and decimal_key(newest) >= decimal_key(self.code_text):
             if self.kind == "tag":
-                say("::error::versionCode %d is not higher than the published %d. Push a new tag to release."
-                    % (self.code, newest))
+                say("::error::versionCode %s is not higher than the published %s. Push a new tag to release."
+                    % (self.code_text, newest))
                 sys.exit(1)
-            say("::notice::Skipping pre-release: versionCode %d is not higher than the published %d." % (self.code, newest))
+            say("::notice::Skipping pre-release: versionCode %s is not higher than the published %s."
+                % (self.code_text, newest))
             return
         try:
             self.create()
