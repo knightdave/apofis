@@ -300,7 +300,7 @@ for kind in KINDS:
 
     ### Reads that fail: nothing is published, nothing is changed
     case(kind, "lookup failure: the tag of an own release cannot be dereferenced",
-         lambda repo, kind: (complete(repo, kind), repo.admin("fail", "GET", "git/ref/refs/tags/" + tag, "--times", 99)),
+         lambda repo, kind: (complete(repo, kind), repo.admin("fail", "GET", "git/ref/tags/" + tag, "--times", 99)),
          1, ([ERROR, tag, "could not be read"], []), "")
     case(kind, "lookup failure: a later page that cannot be read publishes nothing",
          lambda repo, kind: (fillers(repo, kind), repo.admin("fail", "GET", "releases?per_page=100&page=2")), 1,

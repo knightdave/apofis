@@ -168,7 +168,7 @@ class Publication:
         return "no commit"
 
     def read_ref(self):
-        return read_json("repos/%s/git/ref/refs/tags/%s" % (self.repo, self.tag),
+        return read_json("repos/%s/git/ref/tags/%s" % (self.repo, self.tag),
                          "the tag %s" % self.tag).get("object") or {}
 
     def digest_of(self, asset):
