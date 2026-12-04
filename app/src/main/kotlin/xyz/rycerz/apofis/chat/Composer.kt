@@ -100,7 +100,11 @@ private data class Book(
     val gone: Set<String> = emptySet(),
     val counter: Long = 0,
     val generation: Long = 0,
+    // Shared by successive books until a protected key becomes idle or disappears.
+    val lastProtectionLoss: Any = Any(),
 ) {
+    fun protectedKeys(): Set<String> = java.util.Collections.unmodifiableSet(if (gone.isEmpty()) entries.keys else entries.keys + gone)
+
     fun of(sessionKey: String): ComposerState? = entries[sessionKey] ?: rested[sessionKey]?.let { ComposerState(revision = it) }
 }
 
@@ -136,8 +140,11 @@ class Composer(private val scope: CoroutineScope) {
      * Each value is a read-only wrapper: no consumer can remove a draft through it (review 3 I06).
      */
     val protectedKeys: Flow<Set<String>> =
-        book.map { b -> java.util.Collections.unmodifiableSet(if (b.gone.isEmpty()) b.entries.keys else b.entries.keys + b.gone) }
-            .distinctUntilChanged()
+        book.map { it.protectedKeys() }.distinctUntilChanged()
+
+    internal data class ProtectionSnapshot(val keys: Set<String>, val lastLoss: Any)
+
+    internal fun protectionSnapshot(): ProtectionSnapshot = book.value.let { ProtectionSnapshot(it.protectedKeys(), it.lastProtectionLoss) }
 
     /** [protectedKeys] for one chat, now, from the same [book]; writes nothing (no record, revision or entry is made). */
     fun isProtected(sessionKey: String): Boolean = book.value.let { sessionKey in it.entries || sessionKey in it.gone }
@@ -309,7 +316,7 @@ class Composer(private val scope: CoroutineScope) {
             when {
                 settled -> b
                 b.generation != generation -> b // cleared meanwhile: nothing of it survives
-                sessionKey in b.gone -> b.copy(gone = b.gone - sessionKey) // deleted meanwhile: dropped
+                sessionKey in b.gone -> b.copy(gone = b.gone - sessionKey, lastProtectionLoss = Any()) // deleted meanwhile: dropped
                 else -> b.with(sessionKey) { s, tick ->
                     if (tooLarge) return@with s.copy(sending = false, revision = tick, note = ComposerNote(NoteKind.IMAGES_TOO_LARGE))
                     val unsent = if (!failed) s.unsent else UnsentText(
@@ -419,7 +426,8 @@ class Composer(private val scope: CoroutineScope) {
             val entry = b.entries[from]
             moved = from !in b.gone && to !in b.gone && entry?.sending != true
             if (!moved) return@update b
-            val rest = b.copy(entries = b.entries - from, rested = b.rested - from - to)
+            val rest = b.copy(entries = b.entries - from, rested = b.rested - from - to,
+                lastProtectionLoss = if (entry != null && from != to) Any() else b.lastProtectionLoss)
             if (entry == null) rest else rest.copy(entries = rest.entries + (to to entry.copy(revision = b.counter + 1)), counter = b.counter + 1)
         }
         return moved
@@ -428,7 +436,8 @@ class Composer(private val scope: CoroutineScope) {
     /** The chat was deleted with the user's confirmation: its entry goes, and a send failing later brings nothing back. */
     fun remove(sessionKey: String) = book.update { b ->
         val inFlight = b.entries[sessionKey]?.sending == true
-        b.copy(entries = b.entries - sessionKey, rested = b.rested - sessionKey, gone = if (inFlight) b.gone + sessionKey else b.gone)
+        b.copy(entries = b.entries - sessionKey, rested = b.rested - sessionKey, gone = if (inFlight) b.gone + sessionKey else b.gone,
+            lastProtectionLoss = if (!inFlight && sessionKey in b.entries) Any() else b.lastProtectionLoss)
     }
 
     /** Waits for the sends in flight now. */
@@ -450,6 +459,7 @@ class Composer(private val scope: CoroutineScope) {
         val next = f(of(sessionKey) ?: ComposerState(revision = tick), tick) // no record: a revision no edit was based on
         if (!next.idle()) return copy(entries = entries + (sessionKey to next), rested = rested - sessionKey, counter = tick)
         // Idle: dropped, but on the revision it had, so an edit of the field drawn from it still applies.
-        return copy(entries = entries - sessionKey, rested = rested + (sessionKey to next.revision), counter = tick)
+        return copy(entries = entries - sessionKey, rested = rested + (sessionKey to next.revision), counter = tick,
+            lastProtectionLoss = if (sessionKey in entries) Any() else lastProtectionLoss)
     }
 }
