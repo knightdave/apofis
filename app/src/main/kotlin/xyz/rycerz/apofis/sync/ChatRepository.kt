@@ -89,6 +89,11 @@ internal fun isProvisional(key: String): Boolean = key in holds.keys
 internal fun provisionalHolds(): Holds = holds
 
 private val destinations = Mutex()
+// A local landing can commit while an ordinary chooser is waiting for the repository lock.
+private val decision = Mutex()
+@Volatile private var landingGeneration = 0L
+private val MINTED_KEY = Regex("apofis-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+private class Ineligible : Exception()
 
 /** For the send pipeline: runs [block] under the repository lock (taken after SendQueue's own lock, never before). */
 internal suspend fun <T> withRepositoryLock(block: suspend () -> T): T = lock.withLock { block() }
@@ -387,14 +392,53 @@ class ChatRepository(
 
     internal suspend fun createLocalSession(id: String): String = lock.withLock {
         ensureOpen()
-        sessionDao.upsert(freshSession(id))
+        require(MINTED_KEY.matches(id)) { "not a minted chat key" }
+        sessionDao.insertNew(freshSession(id))
         id
     }
 
-    suspend fun reuseOrCreate(skip: (String) -> Boolean): String = createLocalSession()
+    /** Serialize ordinary choosers across graphs. A concurrent local landing invalidates even an empty scan. */
+    suspend fun reuseOrCreate(skip: (String) -> Boolean): String = destinations.withLock {
+        var chosen: String?
+        do {
+            ensureOpen()
+            val generation = landingGeneration
+            val held = provisionalHolds().keys
+            val candidates = sessionDao.pristineKeys().filter { k ->
+                k !in held && !isProvisional(k) && !isBeingDeleted(k) && !skip(k)
+            }
+            chosen = lock.withLock {
+                decision.withLock {
+                    if (generation != landingGeneration) null
+                    else candidates.firstOrNull { reuse(it, skip) } ?: db.withTransaction {
+                        ensureOpen()
+                        mintBlank(skip)
+                    }
+                }
+            }
+        } while (chosen == null)
+        chosen
+    }
 
-    internal suspend fun deleteNeverSentAndLand(key: String, skip: (String) -> Boolean): String? =
-        newSessionId().takeIf { deleteNeverSent(key, replacement = it) }
+    private suspend fun reuse(k: String, skip: (String) -> Boolean): Boolean = try {
+        db.withTransaction {
+            ensureOpen()
+            if (isProvisional(k) || isBeingDeleted(k) || skip(k)) return@withTransaction false
+            if (sessionDao.restamp(k, now() / 1000.0) != 1) return@withTransaction false
+            ensureOpen()
+            if (isProvisional(k) || isBeingDeleted(k) || skip(k)) throw Ineligible()
+            true
+        }
+    } catch (_: Ineligible) {
+        false
+    }
+
+    private suspend fun mintBlank(skip: (String) -> Boolean): String {
+        val key = newSessionId()
+        check(!isProvisional(key) && !isBeingDeleted(key) && !skip(key))
+        sessionDao.insertNew(freshSession(key))
+        return key
+    }
 
     /** The row of a new ordinary chat: nothing sent, nothing chosen, not on the server. */
     private fun freshSession(id: String) = SessionEntity(
@@ -439,13 +483,15 @@ class ChatRepository(
      * stay queued). Taken under the lock, so a run start in progress finishes first and its run is visible afterwards.
      */
     suspend fun beginDelete(sessionKey: String) = lock.withLock {
-        ensureOpen()
-        deleting += sessionKey
+        decision.withLock {
+            ensureOpen()
+            deleting += sessionKey
+        }
     }
 
     /** Ends [beginDelete]; after a failed delete the chat can send again (drain the queue to send what waited). */
     suspend fun endDelete(sessionKey: String) = lock.withLock {
-        deleting -= sessionKey
+        decision.withLock { deleting -= sessionKey }
     }
 
     /**
@@ -472,22 +518,54 @@ class ChatRepository(
      * [afterDelete] runs once the chat's rows are gone.
      */
     suspend fun deleteNeverSent(sessionKey: String, replacement: String? = null): Boolean {
+        return deleteNeverSent(sessionKey, replacement, skip = null) != null
+    }
+
+    internal suspend fun deleteNeverSentAndLand(key: String, skip: (String) -> Boolean): String? =
+        deleteNeverSent(key, replacement = null, skip = skip)
+
+    /** Returns the committed landing, or the victim for delete-only. Null is an admission refusal. */
+    private suspend fun deleteNeverSent(sessionKey: String, replacement: String?, skip: ((String) -> Boolean)?): String? {
         requireAppKey(sessionKey)
-        require(replacement == null || replacement != sessionKey) { "the replacement is the deleted chat" }
-        val gone = db.withTransaction {
-            ensureOpen()
-            val row = sessionDao.get(sessionKey) ?: return@withTransaction false
-            if (row.existsOnServer || row.createStarted || db.messageDao().hasRows(sessionKey) || db.pendingSendDao().rows(sessionKey).isNotEmpty() ||
-                db.activeRunDao().allForSession(sessionKey).isNotEmpty()
-            ) {
-                return@withTransaction false
+        require(replacement != sessionKey) { "the replacement is the deleted chat" }
+        val result = decision.withLock {
+            withContext(NonCancellable) {
+                val committed = db.withTransaction {
+                    ensureOpen()
+                    val row = sessionDao.get(sessionKey) ?: return@withTransaction null
+                    if (row.existsOnServer || row.createStarted || db.messageDao().hasRows(sessionKey) ||
+                        db.pendingSendDao().rows(sessionKey).isNotEmpty() || db.activeRunDao().allForSession(sessionKey).isNotEmpty()
+                    ) return@withTransaction null
+                    sessionDao.delete(sessionKey)
+                    val destination = when {
+                        replacement != null -> replacement.also { sessionDao.insertNew(freshSession(it)) }
+                        skip != null -> localLanding(sessionKey, skip)
+                        else -> sessionKey
+                    }
+                    ensureOpen()
+                    destination
+                }
+                if (committed != null && (replacement != null || skip != null)) landingGeneration++
+                committed
             }
-            sessionDao.delete(sessionKey)
-            if (replacement != null) sessionDao.insertNew(freshSession(replacement))
-            true
         }
-        if (gone) afterDelete()
-        return gone
+        if (result != null) afterDelete()
+        return result
+    }
+
+    /** Inside the victim's writer transaction. Later memory protection must leave a rejected row exactly as it was. */
+    private suspend fun localLanding(victim: String, skip: (String) -> Boolean): String {
+        val held = provisionalHolds().keys
+        for (k in sessionDao.pristineKeys()) {
+            ensureOpen()
+            if (k == victim || k in held || isProvisional(k) || isBeingDeleted(k) || skip(k)) continue
+            val prior = checkNotNull(sessionDao.get(k)).startedAt
+            if (sessionDao.restamp(k, now() / 1000.0) != 1) continue
+            ensureOpen()
+            if (!isProvisional(k) && !isBeingDeleted(k) && !skip(k)) return k
+            check(sessionDao.restamp(k, prior) == 1) { "could not restore the rejected blank" }
+        }
+        return mintBlank { it == victim || skip(it) }
     }
 
     /**
