@@ -489,17 +489,34 @@ class DrawerViewModel(
     }
 
     /**
-     * Deletes the chat of the open delete dialog [token], on the server and here. First the chat stops starting runs
-     * (queued sends wait), then its active runs are read again: one the dialog did not mention turns the dialog into a
-     * new prompt that says so and needs its own confirmation; otherwise every run is stopped, then DELETE is sent. If any
-     * step fails, the chat can send again and what waited goes out.
+     * Deletes the chat of the open delete dialog [token]. A chat that was never sent to the server needs no request and
+     * waits for none ([deleteNeverSent]): it is gone at once, replaced when it is the open chat. Every other chat goes
+     * the server-first way ([deleteChat]): first the chat stops starting runs (queued sends wait), then its active runs
+     * are read again: one the dialog did not mention turns the dialog into a new prompt that says so and needs its own
+     * confirmation; otherwise every run is stopped, then DELETE is sent. If any step fails, the chat can send again and
+     * what waited goes out.
      */
     override fun confirmDelete(token: Long) = act(token, PromptKind.DELETE) { p ->
         ops.withLock {
             if (p.key in leavingFlow.value) throw IllegalArgumentException("being left") // its leave owns the Delete
-            deleteChat(p.key, p.running)
+            if (!deleteNeverSent(p.key)) deleteChat(p.key, p.running)
             if (selectedFlow.value == p.key) openNew()
         }
+    }
+
+    /**
+     * [ChatRepository.deleteNeverSent] for the chat [key], with a fresh ordinary chat in its place when [key] is the
+     * open chat. From the transaction that deletes to the published selection and the removed composer entry nothing
+     * suspends, and it runs once started even if the action is cancelled: the open chat is never left one that is gone
+     * (a cancelled caller finds the replacement selected and its composer ready). True when the chat was never sent and
+     * is deleted; false, nothing changed, when it is not such a chat.
+     */
+    private suspend fun deleteNeverSent(key: String): Boolean = withContext(NonCancellable) {
+        val fresh = if (selectedFlow.value == key) newSessionId() else null
+        if (!repo.deleteNeverSent(key, replacement = fresh)) return@withContext false
+        if (fresh != null) selectedFlow.value = fresh
+        composer.remove(key)
+        true
     }
 
     /**
@@ -624,7 +641,11 @@ class DrawerViewModel(
      * is already busy. The outcome is applied only while that prompt is still the open one: success closes it, a
      * failure shows in it. A Delete whose chat is being left is refused in the same step: [ActionError.FAILED] shows in
      * the dialog and nothing is started, because its leave owns the Delete (B2H; the N10 ruling). Every other action needs
-     * the prompt's chat to be its current subject ([subject]).
+     * the prompt's chat to be its current subject ([subject]). The action is retired when its job ends, in every way it
+     * can end: one cancelled before its body starts, while it waits or while it runs releases the busy state of its own
+     * prompt and of nothing else, once (a prompt whose chat is gone meanwhile closes: nothing is left to show); that
+     * prompt then stays open and idle (it can be dismissed, or confirmed again), or its watcher closes it when the chat
+     * goes.
      */
     private fun act(token: Long, kind: PromptKind, block: suspend (Prompt) -> Unit) {
         var started: Prompt? = null
@@ -639,31 +660,35 @@ class DrawerViewModel(
         }
         val prompt = started ?: return
         inFlight.incrementAndGet()
-        viewModelScope.launch {
+        // Lazy, so that the retirement stands before the job can end in any way.
+        val action = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            var error: ActionError? = null
+            var runAppeared = false
             try {
-                var error: ActionError? = null
-                var runAppeared = false
-                try {
-                    block(prompt)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: RunAppeared) {
-                    runAppeared = true
-                } catch (e: Exception) {
-                    error = e.toActionError()
-                }
-                val outcome = { p: Prompt ->
-                    when {
-                        runAppeared -> p.copy(busy = false, running = true, token = tokens.incrementAndGet())
-                        error != null -> p.copy(busy = false, error = error)
-                        else -> null
-                    }
-                }
-                promptFlow.update { if (it?.token == token) outcome(it) else it }
-            } finally {
-                inFlight.decrementAndGet()
+                block(prompt)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: RunAppeared) {
+                runAppeared = true
+            } catch (e: Exception) {
+                error = e.toActionError()
             }
+            val outcome = { p: Prompt ->
+                when {
+                    runAppeared -> p.copy(busy = false, running = true, token = tokens.incrementAndGet())
+                    error != null -> p.copy(busy = false, error = error)
+                    else -> null
+                }
+            }
+            promptFlow.update { if (it?.token == token) outcome(it) else it }
         }
+        action.invokeOnCompletion { cause ->
+            // An action that ended without an outcome (cancelled before it started, while it waited or while it ran)
+            // leaves its prompt idle, or closes it when the chat went meanwhile: nothing is left to show.
+            if (cause != null) promptFlow.update { p -> if (p?.token != token) p else if (p.gone) null else p.copy(busy = false) }
+            inFlight.decrementAndGet()
+        }
+        action.start()
     }
 }
 
