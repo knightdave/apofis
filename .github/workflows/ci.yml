@@ -6,12 +6,17 @@ on:
     branches: [main]
     tags: ['v*']
 
+# Free the runners when a PR gets a new head; never supersede a push or tag run here.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Every trigger runs the same full check with a read-only token. The release job exists for pushes only
 # and waits for that check: nothing is signed or published from a commit that did not pass it.
 jobs:
-  check:
+  host:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -21,30 +26,77 @@ jobs:
       - run: python3 -I -m unittest discover -s tools/emulator -p 'test_*.py' -v
       # The harness's own safeguards: fake ssh and rsync, a fake key, synthetic databases; no host, emulator or server.
       - run: bash tools/emulator/run-e2e-selftest.sh
+
+  release-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
       # The add-on pin reads these paths at release; a moved file must fail here, not clear the pin there.
       - run: scripts/check-server-pin.sh --check-paths
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '21'
-      - id: sdk
-        run: scripts/sdk-versions.sh >> "$GITHUB_OUTPUT"
-      - uses: android-actions/setup-android@v4
-        with:
-          packages: ${{ steps.sdk.outputs.packages }}
-      - uses: gradle/actions/setup-gradle@v6
-      - run: ./gradlew lintDebug testDebugUnitTest verifyRoborazziDebug assembleDebug
-      # Release runs only the shipping policy check; the rest of the suite needs the debug-only Compose test host.
-      - run: ./gradlew testReleaseUnitTest --tests 'xyz.rycerz.apofis.push.ReleasePolicyTest'
       - run: bash scripts/check-apk-permissions-test.sh
       - run: scripts/release-lock-test.sh
       - run: scripts/prerelease-name-test.sh
       # The release path itself, against a fake GitHub CLI: the workflow's signing steps, the publication and the lock.
       - run: python3 -I scripts/release-workflow-test.py
       - run: scripts/publish-release-test.sh
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - id: sdk
+        uses: ./.github/actions/setup-check
+      - run: ./gradlew --build-cache lintDebug assembleDebug
       - run: bash scripts/check-apk-permissions.sh "$ANDROID_HOME/build-tools/${{ steps.sdk.outputs.build_tools }}/aapt2" app/build/outputs/apk/debug/app-debug.apk
       # Tag guard, certificate check and tag procedure against temporary repositories, throwaway keys and a stub gh.
       - run: scripts/release-guards-test.sh "$ANDROID_HOME/build-tools/${{ steps.sdk.outputs.build_tools }}/apksigner" app/build/outputs/apk/debug/app-debug.apk
+
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-check
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' || matrix.shard != 0 }}
+      # Reuse compilation outputs, but run every test and compare its goldens on this runner.
+      - run: ./gradlew --build-cache -PdebugTestShard=${{ matrix.shard }}/${{ strategy.job-total }} testDebugUnitTest --rerun verifyRoborazziDebug
+
+  policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-check
+      # The rest of the suite needs the debug-only Compose test host.
+      - run: ./gradlew --build-cache testReleaseUnitTest --rerun --tests 'xyz.rycerz.apofis.push.ReleasePolicyTest'
+
+  # Keep the required status and release dependency. A skipped or cancelled job is not a pass.
+  check:
+    if: always()
+    needs: [host, release-tests, android, unit, policy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions:
+      contents: read
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"
 
   release:
     if: github.event_name == 'push'
@@ -106,7 +158,7 @@ jobs:
       # The only step that sees a signing secret. The keystore is decoded under umask 077 into a private
       # directory of the runner, exists for this step's assembleRelease alone, and is removed when the step
       # ends, after success or failure. Neither its path nor a password reaches GITHUB_ENV or another step.
-      # Lint and the unit tests ran in the check job, on this same commit, without any secret.
+      # The check gate required lint and every unit shard on this same commit, without any secret.
       - name: Build
         env:
           KEYSTORE_BASE64: ${{ secrets.APOFIS_KEYSTORE_BASE64 }}

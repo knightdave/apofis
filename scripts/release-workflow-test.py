@@ -28,20 +28,22 @@ MARKER_MESSAGE = "apofis publish lock released v1"
 SIGNING_VARIABLES = {"KEYSTORE_BASE64", "APOFIS_KEYSTORE_FILE", "APOFIS_KEYSTORE_PASSWORD", "APOFIS_KEY_ALIAS",
                      "APOFIS_KEY_PASSWORD"}
 VERSION_WRITES = {"APOFIS_VERSION_CODE", "APOFIS_VERSION_NAME", "RELEASE_TAG"}
-CHECK_RUNS = [
+HOST_RUNS = [
     "python3 -I -m unittest discover -s server/apofis-push -p 'test_*.py' -v",
     "python3 -I -m unittest discover -s server/apofis-media -p 'test_*.py' -v",
     "python3 -I -m unittest discover -s tools/emulator -p 'test_*.py' -v",
     "bash tools/emulator/run-e2e-selftest.sh",
+]
+RELEASE_TEST_RUNS = [
     "scripts/check-server-pin.sh --check-paths",
-    'scripts/sdk-versions.sh >> "$GITHUB_OUTPUT"',
-    "./gradlew lintDebug testDebugUnitTest verifyRoborazziDebug assembleDebug",
-    "./gradlew testReleaseUnitTest --tests 'xyz.rycerz.apofis.push.ReleasePolicyTest'",
     "bash scripts/check-apk-permissions-test.sh",
     "scripts/release-lock-test.sh",
     "scripts/prerelease-name-test.sh",
     "python3 -I scripts/release-workflow-test.py",
     "scripts/publish-release-test.sh",
+]
+ANDROID_RUNS = [
+    "./gradlew --build-cache lintDebug assembleDebug",
     'bash scripts/check-apk-permissions.sh "$ANDROID_HOME/build-tools/${{ steps.sdk.outputs.build_tools }}/aapt2" '
     "app/build/outputs/apk/debug/app-debug.apk",
     'scripts/release-guards-test.sh "$ANDROID_HOME/build-tools/${{ steps.sdk.outputs.build_tools }}/apksigner" '
@@ -136,11 +138,34 @@ check("pull requests trigger the workflow", "pull_request" in triggers, True)
 check("pushes to main trigger the workflow", (triggers.get("push") or {}).get("branches"), ["main"])
 check("v tags trigger the workflow", (triggers.get("push") or {}).get("tags"), ["v*"])
 
-check("check has no event condition", "if" in jobs["check"], False)
-check("check runs with read-only permissions", jobs["check"].get("permissions"), {"contents": "read"})
-check("check keeps its 45 minute timeout", jobs["check"].get("timeout-minutes"), 45)
-check("check keeps the task evidence steps", runs_of(check_steps), CHECK_RUNS, "\n".join(runs_of(check_steps)))
-check("check uses no secret", names_of([step for step in check_steps if "secrets." in json.dumps(step)]), [])
+workers = {
+    "host": HOST_RUNS,
+    "release-tests": RELEASE_TEST_RUNS,
+    "android": ANDROID_RUNS,
+    "unit": ["./gradlew --build-cache -PdebugTestShard=${{ matrix.shard }}/${{ strategy.job-total }} "
+             "testDebugUnitTest --rerun verifyRoborazziDebug"],
+    "policy": ["./gradlew --build-cache testReleaseUnitTest --rerun --tests 'xyz.rycerz.apofis.push.ReleasePolicyTest'"],
+}
+for name, commands in workers.items():
+    job = jobs[name]
+    check(name + " runs on every trigger", "if" in job, False)
+    check(name + " keeps the task evidence steps", runs_of(job["steps"]), commands)
+for name in [*workers, "check"]:
+    check(name + " has read-only permissions", jobs[name].get("permissions"), {"contents": "read"})
+    check(name + " uses no secret", "secrets." in json.dumps(jobs[name]), False)
+shards = jobs["unit"]["strategy"]["matrix"]["shard"]
+check("the debug suite runs in parallel", len(shards) > 1, True)
+check("every shard index runs exactly once", sorted(shards), list(range(len(shards))))
+check("the check gate needs every worker", sorted(jobs["check"]["needs"]), sorted(workers))
+check("the check gate also runs after a failure or skip", jobs["check"].get("if"), "always()")
+gate, = check_steps
+check("the gate gets the actual job results", gate["env"], {"RESULTS": "${{ toJSON(needs) }}"})
+for result in ("success", "failure", "cancelled", "skipped"):
+    needs = {name: {"result": "success"} for name in workers}
+    needs["unit"]["result"] = result
+    done = subprocess.run(["bash", "-ec", gate["run"]], env={**os.environ, "RESULTS": json.dumps(needs)},
+                          capture_output=True)
+    check("check gate with unit result " + result, done.returncode == 0, result == "success")
 
 check("release needs the check job", jobs["release"].get("needs"), "check")
 check("the workflow text holds the needle needs: check",
