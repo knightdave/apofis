@@ -11,7 +11,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.ComposeUiTestConfig
+import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule as createQueuedComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -24,6 +27,9 @@ import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import xyz.rycerz.apofis.api.fixture
 import xyz.rycerz.apofis.chat.AssistantReply
 import xyz.rycerz.apofis.chat.UserMessage
@@ -105,10 +111,12 @@ internal const val SHARED_B = "apofis-b"
 /**
  * The app's chat route over [TemporaryFixture]'s database and server, through a real container connected to it: as
  * AppNav does, one route and one view model owner per connection, so a switch shows the new connection's chat.
+ * [composeRule] makes the rule; the default is the plain rule, whose composition runs unconfined. [ShareSheetTest]
+ * passes one whose composition is queued on its own clock (see there).
  */
-abstract class ShareFixture : TemporaryFixture() {
+abstract class ShareFixture(composeRule: () -> ComposeContentTestRule = { createComposeRule() }) : TemporaryFixture() {
     @get:Rule
-    val rule = createComposeRule()
+    val rule = composeRule()
 
     protected val app: Application = ApplicationProvider.getApplicationContext()
     private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
@@ -197,9 +205,9 @@ abstract class ShareFixture : TemporaryFixture() {
     }
 
     /**
-     * The fresh chat an Accept from [old] opened, once its draft is [done]. The test rule runs the route's scope
-     * unconfined, so the drawer's step may go on off the main thread: neither the selection nor a first write shows that
-     * the whole fill has run, so [done] names the complete expected state (see [filled]).
+     * The fresh chat an Accept from [old] opened, once its draft is [done]. The route's scope goes on only as the
+     * rule's clock advances, and the fill's Room work runs between its steps: neither the selection nor a first write
+     * shows that the whole fill has run, so [done] names the complete expected state (see [filled]).
      */
     protected fun acceptedFrom(old: String, done: (ComposerState) -> Boolean): String {
         val k = waitSelected { it != null && it != old }
@@ -287,10 +295,20 @@ abstract class ShareFixture : TemporaryFixture() {
     }
 }
 
+/**
+ * The rule of [ShareSheetTest]: a standard dispatcher with a scheduler of its own, on the v2 entry point, whose idling
+ * and waits drain that scheduler. Only the rule's clock advances it, on the test thread (the main looper thread), so a
+ * share published from the app's Default scope reaches the composition when the clock steps and never on the publishing
+ * worker. The plain rule runs its composition unconfined, and that publication used to recompose the route and construct
+ * the sheet's dialog on the worker (issue #104). The plain rule's runTest bound is kept.
+ */
+private fun queuedRule(): ComposeContentTestRule =
+    createQueuedComposeRule(ComposeUiTestConfig(StandardTestDispatcher(TestCoroutineScheduler()), testTimeout = Duration.INFINITE))
+
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [37])
-class ShareSheetTest : ShareFixture() {
+class ShareSheetTest : ShareFixture({ queuedRule() }) {
     private val accept get() = str(R.string.share_accept)
     private val cancel get() = str(R.string.share_cancel)
     private val title get() = str(R.string.share_title)
