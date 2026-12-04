@@ -288,11 +288,11 @@ for kind in KINDS:
     for why, text in malformed.items():
         repo, result = case(kind, "retry: a malformed digest (%s) fails and changes nothing" % why,
                             lambda repo, kind, text=text: (own(repo, kind), asset(repo, kind, "--digest", text)), 1,
-                            ([ERROR, tag, "not sha256 with 64 hex digits", repr(text)], []), "")
+                            ([ERROR, tag, "not sha256 followed by 64 hex digits", repr(text)], []), "")
         check("%s: retry: a malformed digest (%s) fetches nothing" % (kind, why), downloads(repo), 0, result)
     case(kind, "retry: a malformed digest (a number) fails and changes nothing",
          lambda repo, kind: (own(repo, kind), asset(repo, kind), repo.admin("patch-asset", tag, '{"digest": 0}')), 1,
-         ([ERROR, tag, "not sha256 with 64 hex digits"], []), "")
+         ([ERROR, tag, "not sha256 followed by 64 hex digits"], []), "")
     case(kind, "retry: an absent digest with other bytes fails and changes nothing",
          lambda repo, kind: (own(repo, kind), asset(repo, kind, "--no-digest", data=OTHER_APK)), 1, ([ERROR, tag], []), "")
     case(kind, "retry: a wrong channel fails and changes nothing",
@@ -349,7 +349,7 @@ for kind in KINDS:
     case(kind, "fresh: a readback with a malformed digest fails, naming the tag",
          lambda repo, kind: repo.admin("hook", "CREATE", tag, "--then", "patch-asset", tag,
                                        json.dumps({"digest": "sha256:" + "f" * 63})),
-         1, ([ERROR, tag, "not sha256 with 64 hex digits"], []), created(kind))
+         1, ([ERROR, tag, "not sha256 followed by 64 hex digits"], []), created(kind))
 
     ### The script's own inputs
     case(kind, "inputs: the release tag must match the run", None, 1, ([ERROR, "pre-8" if is_main else "v0.2.2"], []), "",

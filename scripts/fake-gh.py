@@ -590,7 +590,8 @@ def admin(store, args):
         size = opts.value("--size")
         asset = new_asset(store, state, name, data, digest=not opts.on("--no-digest"),
                           size=int(size) if size else None, asset_state=opts.value("--state") or "uploaded")
-        if opts.value("--digest"):
+        # A digest given on the command line is applied as given, an empty one too (a payload of another shape).
+        if "--digest" in opts.values:
             asset["digest"] = opts.value("--digest")
         release["assets"].append(asset)
     elif command == "patch-asset":
