@@ -178,6 +178,7 @@ SKIP_PREFIX = "Skipping pre-release:"
 
 # What no message of an uncertain outcome may carry: advice to remove or replace a release, or the stale skip.
 NO_REMOVAL = ("removed by hand", "removes the incomplete", "removes it by hand", SKIP_PREFIX)
+NO_DESTRUCTION = tuple(part for part in NO_REMOVAL if part != SKIP_PREFIX)
 INSPECTION_ONLY = NO_REMOVAL + ("deletes the draft release by hand", "uploaded by hand", "uploads the retained APK")
 
 # Destructive advice, found by its grammar and not by a list of phrases. A segment (a sentence, or the part of one
@@ -765,7 +766,8 @@ for kind in KINDS:
             ("retry", lambda repo, kind: (complete(repo, kind), repo.admin("unset", tag, "published_at")), ""),
             ("fresh readback", lambda repo, kind: repo.admin("hook", "CREATE", tag, "--then", "unset", tag,
                                                              "published_at"), created(kind))):
-        audited(kind, place + ": a missing publication time is a tagged refusal",
+        audited(kind, ("control: supersession" if place == "supersession" else place) +
+                ": a missing publication time is a tagged refusal",
                 setup, 1, [ERROR, tag, LOCAL, "publication time"], changes)
     audited(kind, "retry: a null publication time is not positive publication evidence",
             lambda repo, kind: (complete(repo, kind), repo.admin("set", tag, '{"published_at": null}')), 1,
@@ -779,7 +781,7 @@ for kind in KINDS:
                                           json.dumps({"published_at": "2026-12-01T01:00:00+01:00"})),
             0 if is_main else 1,
             ["Skipping pre-release:" if is_main else "versionCode 9 is not higher than the published 10"], "",
-            unwanted=NO_REMOVAL)
+            unwanted=NO_DESTRUCTION)
 
     for place, setup, changes in (
             ("retry", lambda repo, kind: (complete(repo, kind), repo.admin("unset", tag, "body")), ""),
@@ -824,12 +826,12 @@ for kind in KINDS:
                                           json.dumps({"body": "versionCode: " + huge})),
             0 if is_main else 1,
             ["Skipping pre-release:" if is_main else "versionCode 9 is not higher than the published"], "",
-            unwanted=NO_REMOVAL)
+            unwanted=NO_DESTRUCTION)
     audited(kind, "supersession: a pre-N version with 5000 digits is ordered without integer conversion",
             lambda repo, kind: repo.admin("release", "pre-" + huge, "--code", 9),
             0 if is_main else 1,
             ["Skipping pre-release:" if is_main else "versionCode 9 is not higher than the published"], "",
-            unwanted=NO_REMOVAL)
+            unwanted=NO_DESTRUCTION)
 
     audited(kind, "retry: multiple terminal carriage returns are not a canonical version line",
             lambda repo, kind: (complete(repo, kind), repo.admin("set", tag,
