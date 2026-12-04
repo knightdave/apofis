@@ -178,6 +178,7 @@ SKIP_PREFIX = "Skipping pre-release:"
 
 # What no message of an uncertain outcome may carry: advice to remove or replace a release, or the stale skip.
 NO_REMOVAL = ("removed by hand", "removes the incomplete", "removes it by hand", SKIP_PREFIX)
+INSPECTION_ONLY = NO_REMOVAL + ("deletes the draft release by hand", "uploaded by hand", "uploads the retained APK")
 
 # Destructive advice, found by its grammar and not by a list of phrases. A segment (a sentence, or the part of one
 # between two commas) that names the object and holds a destructive verb is advice to destroy the object unless a
@@ -229,6 +230,25 @@ def refusal(*parts):
 def advice(result, *parts):
     """True when the message names every part and carries no removal advice."""
     return all(part in result.text for part in parts) and not any(part in result.text for part in NO_REMOVAL)
+
+
+def audited(kind, name, setup, status, wanted, changes, unwanted=INSPECTION_ONLY):
+    """One review-fix-2 assertion: outcome, tagged message, exact writes and preservation together.
+
+    A single check keeps the old-code prediction exact without weakening any part of the contract. The message must
+    name this run's tag and every other wanted fact, carry none of the forbidden recovery or skip wording, and pass
+    the grammatical destructive-advice scan for both tags and release bytes.
+    """
+    repo = Repo()
+    if setup is not None:
+        setup(repo, kind)
+    result = run(repo, kind)
+    destroyed = destructive(result.text, TAG_WORDS) + destructive(result.text, RELEASE_WORDS)
+    message_ok = all(part in result.text for part in wanted) and not any(part in result.text for part in unwanted)
+    got = (result.status, message_ok, history(repo), destroyed)
+    want = (status, True, changes, [])
+    check("%s: review2: %s" % (kind, name), got, want, result)
+    return repo, result
 
 
 def unreadable_tag(repo, kind, how, value=None):
@@ -696,6 +716,177 @@ for kind in KINDS:
     case(kind, "retry: a record with an asset size that is not a number fails with a tagged error and no removal advice",
          lambda repo, kind: (complete(repo, kind), repo.admin("patch-asset", tag, '{"size": "3000"}')), 1,
          refusal(ERROR, tag, "not a release record", "size is str"), "")
+
+    ### Review fix 2: response identity, real publication times, complete records and safe compound recovery
+    # Each assertion combines status, message, exact write history and preservation. Every negative case is red on
+    # the pinned production; the three controls per channel stay green there and on the corrected production.
+    def wrong_ref(repo, kind):
+        if kind == "main":
+            repo.admin("ref", "refs/tags/" + tag, SHA, "commit")
+        repo.admin("patch-ref", "tags/" + tag, json.dumps({"ref": "refs/tags/" + ("pre-8" if is_main else "v0.2.0")}))
+
+    audited(kind, "ownership: a returned full ref mismatch refuses before create", wrong_ref, 1,
+            [ERROR, tag, LOCAL, "returned ref", "refs/tags/" + tag], "")
+    audited(kind, "ownership: a returned full ref mismatch refuses before skip",
+            lambda repo, kind: (wrong_ref(repo, kind), newer(repo, kind)), 1,
+            [ERROR, tag, LOCAL, "returned ref", "nothing was skipped"], "")
+    if not is_main:
+        wrong_hop = lambda repo, kind: repo.admin("patch-tag", TAG_OBJECT, json.dumps({"sha": OTHER}))
+        audited("tag", "ownership: an annotated answer with the wrong object SHA refuses before create", wrong_hop, 1,
+                [ERROR, tag, LOCAL, "annotated tag", "returned sha", TAG_OBJECT], "")
+        audited("tag", "ownership: an annotated answer with the wrong object SHA refuses before skip",
+                lambda repo, kind: (wrong_hop(repo, kind), newer(repo, kind)), 1,
+                [ERROR, tag, LOCAL, "annotated tag", "returned sha", "nothing was skipped"], "")
+
+    bad_times = (
+        ("blank", " "),
+        ("not a date", "yesterday"),
+        ("an impossible calendar day", "2026-02-30T00:00:00Z"),
+        ("a missing offset", "2026-12-01T00:00:00"),
+        ("an unknown offset", "2026-12-01T00:00:00-00:00"),
+        ("an impossible offset", "2026-12-01T00:00:00+24:00"),
+    )
+    for label, value in bad_times:
+        audited(kind, "supersession: %s publication time refuses before create or skip" % label,
+                lambda repo, kind, value=value: repo.admin("release", "pre-10", "--code", 10, "--set",
+                                                           json.dumps({"published_at": value})), 1,
+                [ERROR, tag, LOCAL, "pre-10", "publication time"], "")
+        audited(kind, "retry: %s publication time refuses a matching own record" % label,
+                lambda repo, kind, value=value: (complete(repo, kind), repo.admin("set", tag,
+                                                 json.dumps({"published_at": value}))), 1,
+                [ERROR, tag, LOCAL, "publication time"], "")
+        audited(kind, "fresh: %s publication time refuses the readback after one creation" % label,
+                lambda repo, kind, value=value: repo.admin("hook", "CREATE", tag, "--then", "set", tag,
+                                                           json.dumps({"published_at": value})), 1,
+                [ERROR, tag, LOCAL, "created", "publication time"], created(kind))
+    for place, setup, changes in (
+            ("supersession", lambda repo, kind: (repo.admin("release", "pre-10", "--code", 10),
+                                                 repo.admin("unset", "pre-10", "published_at")), ""),
+            ("retry", lambda repo, kind: (complete(repo, kind), repo.admin("unset", tag, "published_at")), ""),
+            ("fresh readback", lambda repo, kind: repo.admin("hook", "CREATE", tag, "--then", "unset", tag,
+                                                             "published_at"), created(kind))):
+        audited(kind, place + ": a missing publication time is a tagged refusal",
+                setup, 1, [ERROR, tag, LOCAL, "publication time"], changes)
+    audited(kind, "retry: a null publication time is not positive publication evidence",
+            lambda repo, kind: (complete(repo, kind), repo.admin("set", tag, '{"published_at": null}')), 1,
+            [ERROR, tag, LOCAL, "publication time"], "")
+    audited(kind, "control: a valid numeric-offset publication time permits own retry verification",
+            lambda repo, kind: (complete(repo, kind), repo.admin("set", tag,
+                                json.dumps({"published_at": "2026-12-01T01:00:00+01:00"}))), 0,
+            [tag, "already published and verified"], "")
+    audited(kind, "control: a valid numeric-offset publication time retains stale outcomes",
+            lambda repo, kind: repo.admin("release", "pre-10", "--code", 10, "--set",
+                                          json.dumps({"published_at": "2026-12-01T01:00:00+01:00"})),
+            0 if is_main else 1,
+            ["Skipping pre-release:" if is_main else "versionCode 9 is not higher than the published 10"], "",
+            unwanted=NO_REMOVAL)
+
+    for place, setup, changes in (
+            ("retry", lambda repo, kind: (complete(repo, kind), repo.admin("unset", tag, "body")), ""),
+            ("fresh readback", lambda repo, kind: repo.admin("hook", "CREATE", tag, "--then", "unset", tag,
+                                                             "body"), created(kind))):
+        audited(kind, place + ": an omitted body is a tagged envelope refusal", setup, 1,
+                [ERROR, tag, LOCAL, "not a release record", "body"], changes)
+    for field in ("name", "state", "size"):
+        audited(kind, "retry: an omitted asset %s is a tagged envelope refusal" % field,
+                lambda repo, kind, field=field: (complete(repo, kind), repo.admin("unset-asset", tag, field)), 1,
+                [ERROR, tag, LOCAL, "not a release record", "asset 1", field], "")
+        audited(kind, "fresh: an omitted asset %s refuses the readback after one creation" % field,
+                lambda repo, kind, field=field: repo.admin("hook", "CREATE", tag, "--then", "unset-asset", tag,
+                                                           field), 1,
+                [ERROR, tag, LOCAL, "created", "not a release record", "asset 1", field], created(kind))
+    for field in ("name", "state", "size"):
+        audited(kind, "retry: a null asset %s is unknown, not absence or different bytes" % field,
+                lambda repo, kind, field=field: (complete(repo, kind), repo.admin("patch-asset", tag,
+                                                 json.dumps({field: None}))), 1,
+                [ERROR, tag, LOCAL, "not a release record", "asset 1", field, "null"], "")
+    audited(kind, "retry: a fractional asset size is not service metadata",
+            lambda repo, kind: (complete(repo, kind), repo.admin("patch-asset", tag, '{"size": 3000.0}')), 1,
+            [ERROR, tag, LOCAL, "not a release record", "size"], "")
+    audited(kind, "retry: an empty asset name is not a known incomplete asset",
+            lambda repo, kind: (complete(repo, kind), repo.admin("patch-asset", tag, '{"name": ""}')), 1,
+            [ERROR, tag, LOCAL, "not a release record", "name"], "")
+    audited(kind, "retry: an unknown asset state is not a known incomplete asset",
+            lambda repo, kind: (complete(repo, kind), repo.admin("patch-asset", tag, '{"state": "mystery"}')), 1,
+            [ERROR, tag, LOCAL, "not a release record", "state", "mystery"], "")
+
+    huge = "9" * 5000
+    audited(kind, "retry: a canonical version with 5000 digits is compared without integer conversion",
+            lambda repo, kind: (complete(repo, kind), repo.admin("set", tag,
+                                json.dumps({"body": "versionCode: " + huge}))), 1,
+            [ERROR, tag, LOCAL, "versionCode"], "")
+    audited(kind, "fresh: a canonical readback version with 5000 digits cannot crash verification",
+            lambda repo, kind: repo.admin("hook", "CREATE", tag, "--then", "set", tag,
+                                          json.dumps({"body": "versionCode: " + huge})), 1,
+            [ERROR, tag, LOCAL, "created", "versionCode"], created(kind))
+    audited(kind, "supersession: a stable version with 5000 digits is ordered without integer conversion",
+            lambda repo, kind: repo.admin("release", "v0.2.0", "--code", 9, "--stable", "--set",
+                                          json.dumps({"body": "versionCode: " + huge})),
+            0 if is_main else 1,
+            ["Skipping pre-release:" if is_main else "versionCode 9 is not higher than the published"], "",
+            unwanted=NO_REMOVAL)
+    audited(kind, "supersession: a pre-N version with 5000 digits is ordered without integer conversion",
+            lambda repo, kind: repo.admin("release", "pre-" + huge, "--code", 9),
+            0 if is_main else 1,
+            ["Skipping pre-release:" if is_main else "versionCode 9 is not higher than the published"], "",
+            unwanted=NO_REMOVAL)
+
+    audited(kind, "retry: multiple terminal carriage returns are not a canonical version line",
+            lambda repo, kind: (complete(repo, kind), repo.admin("set", tag,
+                                json.dumps({"body": "versionCode: 9\r\r"}))), 1,
+            [ERROR, tag, LOCAL, "not canonical"], "")
+    audited(kind, "fresh: multiple terminal carriage returns refuse the readback after one creation",
+            lambda repo, kind: repo.admin("hook", "CREATE", tag, "--then", "set", tag,
+                                          json.dumps({"body": "versionCode: 9\r\r"})), 1,
+            [ERROR, tag, LOCAL, "created", "not canonical"], created(kind))
+    audited(kind, "supersession: multiple terminal carriage returns cannot authorize a stale outcome",
+            lambda repo, kind: repo.admin("release", "v0.2.0", "--code", 9, "--stable", "--set",
+                                          json.dumps({"body": "versionCode: 9\r\r"})), 1,
+            [ERROR, tag, LOCAL, "v0.2.0", "not canonical"], "")
+    audited(kind, "control: one CRLF version line remains canonical",
+            lambda repo, kind: (complete(repo, kind), repo.admin("set", tag,
+                                json.dumps({"body": "versionCode: 9\r\n"}))), 0,
+            [tag, "already published and verified"], "")
+
+    for label, value in (("null", None), ("blank", " ")):
+        audited(kind, "retry: an incomplete release with %s publication time is inspection-only" % label,
+                lambda repo, kind, value=value: (own(repo, kind), repo.admin("set", tag,
+                                                 json.dumps({"published_at": value}))), 1,
+                [ERROR, tag, LOCAL, "no asset", "publication time"], "")
+    for label, value in (("blank", " "), ("a non-null timestamp", DATE)):
+        audited(kind, "retry: a draft with %s is inspection-only" % label,
+                lambda repo, kind, value=value: (own(repo, kind, draft=True), asset(repo, kind),
+                                                 repo.admin("set", tag, json.dumps({"published_at": value}))), 1,
+                [ERROR, tag, LOCAL, "draft", "publication time"], "")
+    audited(kind, "retry: null asset state and a conflicting digest are inspection-only",
+            lambda repo, kind: (complete(repo, kind), repo.admin("patch-asset", tag,
+                                json.dumps({"state": None, "digest": OTHER_DIGEST}))), 1,
+            [ERROR, tag, LOCAL, "not a release record", "state", "null"], "")
+    audited(kind, "retry: an unuploaded asset with a conflicting digest is not narrowly incomplete",
+            lambda repo, kind: (own(repo, kind), asset(repo, kind, "--state", "starter", "--digest", OTHER_DIGEST)), 1,
+            [ERROR, tag, LOCAL, "not uploaded", OTHER_DIGEST[7:]], "")
+    audited(kind, "retry: an unuploaded asset with a conflicting size is not narrowly incomplete",
+            lambda repo, kind: (own(repo, kind), asset(repo, kind, "--state", "starter", "--size", "2999")), 1,
+            [ERROR, tag, LOCAL, "not uploaded", "2999 bytes"], "")
+    audited(kind, "retry: a wrongly named asset with conflicting bytes is inspection-only",
+            lambda repo, kind: (own(repo, kind), asset(repo, kind, "--digest", OTHER_DIGEST, name="other.apk")), 1,
+            [ERROR, tag, LOCAL, "other.apk", OTHER_DIGEST[7:]], "",
+            unwanted=INSPECTION_ONLY + ("left as it is",))
+    audited(kind, "fresh: readback with no asset and null publication time is inspection-only",
+            lambda repo, kind: repo.admin("hook", "CREATE", tag, "--then", "set", tag,
+                                          '{"published_at": null, "assets": []}'), 1,
+            [ERROR, tag, LOCAL, "created", "no asset", "publication time"], created(kind))
+    audited(kind, "creation failure: a completed command with no asset and null time is inspection-only",
+            lambda repo, kind: repo.admin("fail", "CREATE", tag, "--after", "--then", "set", tag,
+                                          '{"published_at": null, "assets": []}'), 1,
+            [ERROR, tag, LOCAL, "was not made", "no asset", "publication time"], created(kind))
+    audited(kind, "creation failure: a draft with blank publication time is inspection-only",
+            failed_creation("upload", "set", tag, '{"published_at": " "}'), 1,
+            [ERROR, tag, LOCAL, "was not made", "draft", "publication time"], created(kind))
+    audited(kind, "creation failure: null asset state and conflicting bytes are inspection-only",
+            lambda repo, kind: repo.admin("fail", "CREATE", tag, "--after", "--then", "patch-asset", tag,
+                                          json.dumps({"state": None, "digest": OTHER_DIGEST})), 1,
+            [ERROR, tag, LOCAL, "was not made", "not a release record", "state", "null"], created(kind))
 
     ### The script's own inputs
     case(kind, "inputs: the release tag must match the run", None, 1, ([ERROR, "pre-8" if is_main else "v0.2.2"], []), "",

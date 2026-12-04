@@ -63,6 +63,8 @@ Test setup, never used by the scripts under test, each as `fake-gh.py admin <com
                                            (a takeover that lands first);  hook METHOD PATHPREFIX --then COMMAND...
                                            runs that admin command once the next matching call has succeeded
     set TAG JSON                          merges the JSON into the release with that tag
+    unset TAG FIELD...                    removes those release fields, for a partial envelope (null is not omission)
+    unset-asset TAG FIELD...              removes those fields from every asset of that release
     show commits|tags|refs|releases|control|log [KEY]
     calls METHOD [PATHPREFIX]              how many calls with that method (ANY: every method) and path prefix
                                            were logged
@@ -714,6 +716,18 @@ def admin(store, args):
         if release is None:
             fail("no release with tag %s" % positional[0])
         release.update(json.loads(positional[1]))
+    elif command in ("unset", "unset-asset"):
+        release = find_release(state, positional[0])
+        if release is None:
+            fail("no release with tag %s" % positional[0])
+        if not positional[1:]:
+            fail("%s needs at least one field" % command)
+        targets = release["assets"] if command == "unset-asset" else [release]
+        if command == "unset-asset" and not targets:
+            fail("no release with an asset under tag %s" % positional[0])
+        for target in targets:
+            for field in positional[1:]:
+                target.pop(field, None)
     elif command in ("fail", "hook"):
         control = store.control()
         entry = {"method": positional[0], "path": positional[1], "remaining": int(opts.value("--times") or 1)}
