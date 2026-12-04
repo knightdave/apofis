@@ -54,6 +54,7 @@ import xyz.rycerz.apofis.db.BLANKS
 import xyz.rycerz.apofis.db.PRISTINE
 import xyz.rycerz.apofis.db.PendingSendEntity
 import xyz.rycerz.apofis.db.ReplyOutcomeEntity
+import xyz.rycerz.apofis.db.SessionDao
 import xyz.rycerz.apofis.db.SessionEntity
 
 @RunWith(RobolectricTestRunner::class)
@@ -663,21 +664,26 @@ class BlankChatsTest {
         val fixed = newSessionId()
         val priorCalls = callbacks.get()
         val scans = AtomicInteger()
-        val resumed = CompletableDeferred<Unit>()
+        val returns = AtomicInteger()
+        val queued = CompletableDeferred<Unit>()
         val entered = CountDownLatch(1)
         val proceed = CountDownLatch(1)
         val b = repository()
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { thread ->
-            val tracking = object : CoroutineDispatcher() {
-                override fun dispatch(context: CoroutineContext, block: Runnable) {
-                    // Capture on dispatch, so the runnable issuing the query cannot acknowledge its own start.
-                    val afterScan = scans.get() == 1
-                    thread.dispatch(context) {
-                        block.run()
-                        if (afterScan) resumed.complete(Unit)
+            val real = db.sessionDao()
+            val observed = object : SessionDao by real {
+                override suspend fun pristineKeys(): List<String> {
+                    val keys = real.pristineKeys()
+                    if (returns.incrementAndGet() == 1) {
+                        assertTrue("setup: ordinary New read an empty list (cancel=$cancel)", keys.isEmpty())
+                        // This turn returns the list to New, filters it and suspends on the held lock.
+                        // A marker on the same serial executor can run only after that turn yields.
+                        thread.executor.execute { queued.complete(Unit) }
                     }
+                    return keys
                 }
             }
+            ChatRepository::class.java.getDeclaredField("sessionDao").apply { isAccessible = true }.set(b, observed)
             holdingRepo { release ->
                 query = { sql, args ->
                     if (sql == BLANKS) scans.incrementAndGet()
@@ -686,9 +692,11 @@ class BlankChatsTest {
                         check(proceed.await(10, TimeUnit.SECONDS))
                     }
                 }
-                val waiting = async(tracking) { b.reuseOrCreate { false } }
+                val waiting = async(thread) { b.reuseOrCreate { false } }
                 try {
-                    reached("setup: the waiting lookup finished its empty scan", resumed)
+                    val ready = withContext(Dispatchers.Default) { withTimeoutOrNull(4_000) { queued.await() } }
+                    assertNotNull("setup: ordinary New queued on the held lock (cancel=$cancel, " +
+                        "SQL starts=${scans.get()}, DAO returns=${returns.get()}, active=${waiting.isActive})", ready)
                     assertEquals(1, scans.get())
                     assertFalse(waiting.isCompleted)
                     assertEquals(setOf(v), rows().keys)
@@ -704,7 +712,7 @@ class BlankChatsTest {
                     assertEquals(setOf(fixed), rows().keys)
                     assertEquals(priorCalls + 1, callbacks.get())
                     release()
-                    assertEquals("the waiting lookup adopts the fixed replacement", fixed, waiting.await())
+                    assertEquals("the waiting lookup adopts the fixed replacement (cancel=$cancel)", fixed, waiting.await())
                     assertEquals(setOf(fixed), rows().keys)
                 } finally {
                     proceed.countDown()
