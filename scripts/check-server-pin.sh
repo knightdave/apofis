@@ -226,6 +226,8 @@ def main():
         sys.stdout.write(core_protocol(text) + "\n")
     elif selector == "kotlin":
         sys.stdout.write(kotlin_protocol(text) + "\n")
+    elif selector == "exists":
+        pass
     else:
         raise ValueError("selector")
 
@@ -279,6 +281,23 @@ check_pin() {
     }
     return 0
 }
+
+# PR guard (W21): every path the pin reads must be a regular text file at HEAD, so a moved file fails
+# the pull request check instead of clearing the pin at release. It never reads or writes GITHUB_ENV.
+if [ "${1-}" = --check-paths ]; then
+    head=$(git rev-parse --verify HEAD 2>/dev/null) || {
+        printf '%s\n' '::error::pin inputs: HEAD cannot be read'
+        exit 1
+    }
+    for path in "$strings_path" "$manifest_path" "$init_path" "$core_path" "$kotlin_path"; do
+        inspect exists "$head" "$path" >/dev/null || {
+            printf '::error::pin input missing at HEAD: %s\n' "$path"
+            exit 1
+        }
+    done
+    printf '%s\n' 'pin inputs present at HEAD'
+    exit 0
+fi
 
 write_error() {
     printf '%s\n' '::error::APOFIS_COMMIT could not be written'
