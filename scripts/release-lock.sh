@@ -8,49 +8,84 @@
 # against the holder's lease. A stale lock is taken over with a non-forced ref
 # update to a child of the stale commit: that is a fast-forward only while the ref
 # still points to the stale commit, so two breakers cannot both win.
-# acquire writes LOCK_SHA to $GITHUB_ENV; release deletes the ref only if it still
-# points to that LOCK_SHA.
+# The ref is never deleted. release moves it, again by a non-forced fast-forward, to a
+# released marker: a commit with the message below and the held lock as its only parent.
+# That update succeeds only while the ref still points to the held lock, so a holder that
+# was taken over cannot remove the replacement's lock, and no third run slips in behind it.
+# acquire takes a ref that points to such a marker at once, by the same update to a child of
+# the marker. Any other commit at the ref is an active lock. A ref or a commit that cannot be
+# read, and a commit whose message is not exactly the marker message or that has not exactly
+# one parent, never authorize that immediate takeover: they are waited for like any lock.
+# A job of the workflow from before the marker existed deletes the ref when it releases, so
+# none of those may still run when the first user of the marker starts (RELEASING.md).
+# acquire writes LOCK_SHA and LOCK_TREE to $GITHUB_ENV; release updates the ref
+# only if it still points to that LOCK_SHA.
 set -eu
 repo="repos/$GITHUB_REPOSITORY"
 stale="${LOCK_STALE_SECONDS:-1200}"
 wait="${LOCK_WAIT_SECONDS:-2400}"
 poll="${LOCK_POLL_SECONDS:-15}"
+marker='apofis publish lock released v1'
 
 held() { gh api "$repo/git/ref/locks/publish" --jq .object.sha 2>/dev/null; }
 
-# new_lock <parent>: sets mine to a lock commit dated now. Recorded before use, so
-# release can clean up even if this step is cancelled right after taking the ref;
-# release only deletes the ref while it holds this sha. The last LOCK_SHA line wins.
+# take_over: the non-forced update to $mine, which succeeds only while the ref still names
+# the commit $mine was made a child of.
+take_over() { gh api -X PATCH "$repo/git/refs/locks/publish" -f sha="$mine" -F force=false > /dev/null 2>&1; }
+
+# make_commit <message> <parent>: a commit over the build's tree, dated now, with <parent> as
+# its only parent. Its id is printed.
+make_commit() {
+    gh api "$repo/git/commits" -f message="$1" -f tree="$tree" -f "parents[]=$2" \
+        -f "author[name]=apofis-ci" -f "author[email]=ci@invalid.example" \
+        -f "author[date]=$(date -u +%Y-%m-%dT%H:%M:%SZ)" --jq .sha
+}
+
+# new_lock <parent>: a lock commit. Recorded before use, so release can clean up even if this
+# step is cancelled right after taking the ref; release only touches the ref while it holds
+# this sha. The last LOCK_SHA line wins.
 new_lock() {
-    mine=$(gh api "$repo/git/commits" -f message="publish lock for run $GITHUB_RUN_ID" \
-        -f tree="$tree" -f "parents[]=$1" -f "author[name]=apofis-ci" \
-        -f "author[email]=ci@invalid.example" -f "author[date]=$(date -u +%Y-%m-%dT%H:%M:%SZ)" --jq .sha)
+    mine=$(make_commit "publish lock for run $GITHUB_RUN_ID" "$1")
     echo "LOCK_SHA=$mine" >> "$GITHUB_ENV"
 }
 
+acquired() { echo "Publish lock acquired ($mine)"; exit 0; }
+
 case "$1" in
 acquire)
-    tree=$(gh api "$repo/git/commits/$GITHUB_SHA" --jq .tree.sha)
+    tree=$(gh api "$repo/git/commits/$GITHUB_SHA" --jq .tree.sha) || {
+        echo "::error::The build commit $GITHUB_SHA cannot be read, so no lock was attempted"
+        exit 1
+    }
+    echo "LOCK_TREE=$tree" >> "$GITHUB_ENV"
     deadline=$(( $(date +%s) + wait ))
     while [ "$(date +%s)" -lt "$deadline" ]; do
-        new_lock "$GITHUB_SHA"
-        if gh api "$repo/git/refs" -f ref=refs/locks/publish -f sha="$mine" > /dev/null 2>&1; then
-            echo "Publish lock acquired ($mine)"
-            exit 0
-        fi
-        # Any lookup failure here (lock just released, API error, odd date) only means retry.
-        if other=$(held) && taken=$(gh api "$repo/git/commits/$other" --jq .author.date) &&
-            [ -n "$taken" ] && taken_s=$(date -d "$taken" +%s); then
-            age=$(( $(date +%s) - taken_s ))
-            if [ "$age" -gt "$stale" ]; then
-                echo "::warning::Breaking publish lock $other taken $age s ago"
+        # A ref that can be read, and whose commit can be read, says which of the three it is.
+        if other=$(held) && [ -n "$other" ] &&
+            facts=$(gh api "$repo/git/commits/$other" \
+                --jq '[.author.date, (.message | sub("[\r\n]+$"; "")), (.parents | length)] | @tsv'); then
+            taken=$(printf '%s\n' "$facts" | cut -f1)
+            message=$(printf '%s\n' "$facts" | cut -f2)
+            parents=$(printf '%s\n' "$facts" | cut -f3)
+            if [ "$message" = "$marker" ] && [ "$parents" = 1 ]; then
+                # A released marker: free at once, whatever its age.
                 new_lock "$other"
-                if gh api -X PATCH "$repo/git/refs/locks/publish" -f sha="$mine" -F force=false > /dev/null 2>&1; then
-                    echo "Publish lock acquired ($mine)"
-                    exit 0
+                take_over && acquired
+            elif taken_s=$(date -d "$taken" +%s 2>/dev/null) && [ -n "$taken_s" ]; then
+                age=$(( $(date +%s) - taken_s ))
+                if [ "$age" -gt "$stale" ]; then
+                    echo "::warning::Breaking publish lock $other taken $age s ago"
+                    new_lock "$other"
+                    take_over && acquired
+                else
+                    echo "Publish lock held by $other for $age s; waiting"
                 fi
-            else
-                echo "Publish lock held by $other for $age s; waiting"
+            fi
+        else
+            # No ref, or none that can be read just now: only the atomic creation is left to try.
+            new_lock "$GITHUB_SHA"
+            if gh api "$repo/git/refs" -f ref=refs/locks/publish -f sha="$mine" > /dev/null 2>&1; then
+                acquired
             fi
         fi
         sleep "$poll"
@@ -60,11 +95,30 @@ acquire)
     ;;
 release)
     [ -n "${LOCK_SHA:-}" ] || { echo "No lock held"; exit 0; }
-    if [ "$(held || true)" = "$LOCK_SHA" ]; then
-        gh api -X DELETE "$repo/git/refs/locks/publish" > /dev/null
-        echo "Publish lock released"
+    if ! other=$(held) || [ -z "$other" ]; then
+        echo "::warning::Publish lock could not be read; not updating"
+        exit 0
+    fi
+    if [ "$other" != "$LOCK_SHA" ]; then
+        echo "::warning::Publish lock no longer ours; not updating"
+        exit 0
+    fi
+    if [ -z "${LOCK_TREE:-}" ] && ! LOCK_TREE=$(gh api "$repo/git/commits/$LOCK_SHA" --jq .tree.sha); then
+        echo "::error::The tree of lock $LOCK_SHA could not be read; the lock stays and can be taken over as stale after $stale s"
+        exit 1
+    fi
+    tree=$LOCK_TREE
+    if ! mine=$(make_commit "$marker" "$LOCK_SHA"); then
+        echo "::error::The released marker for lock $LOCK_SHA could not be recorded; the lock stays and can be taken over as stale after $stale s"
+        exit 1
+    fi
+    if take_over; then
+        echo "Publish lock released ($mine)"
+    elif [ "$(held)" = "$LOCK_SHA" ]; then
+        echo "::error::Publish lock $LOCK_SHA could not be released; it can be taken over as stale after $stale s"
+        exit 1
     else
-        echo "::warning::Publish lock no longer ours; not deleting"
+        echo "::warning::Publish lock no longer ours; not updating"
     fi
     ;;
 *)
