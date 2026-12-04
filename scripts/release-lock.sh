@@ -13,9 +13,12 @@
 # That update succeeds only while the ref still points to the held lock, so a holder that
 # was taken over cannot remove the replacement's lock, and no third run slips in behind it.
 # acquire takes a ref that points to such a marker at once, by the same update to a child of
-# the marker. Any other commit at the ref is an active lock. A ref or a commit that cannot be
-# read, and a commit whose message is not exactly the marker message or that has not exactly
-# one parent, never authorize that immediate takeover: they are waited for like any lock.
+# the marker. The marker is recognized by its payload exactly: the message below, or that message ended by the
+# single line feed the Git command line gives a commit message (git stripspace adds a missing one), and one
+# parent that is a commit id. Any other commit at the ref is an active lock, taken over only when its author
+# date, in the service's form YYYY-MM-DDTHH:MM:SSZ, is older than LOCK_STALE_SECONDS. A ref or a commit that
+# cannot be read, a marker of another shape and a commit without such a date (GNU date would read much else
+# as long ago) never authorize that immediate takeover: they are waited for and named in a warning.
 # A job of the workflow from before the marker existed deletes the ref when it releases, so
 # none of those may still run when the first user of the marker starts (RELEASING.md).
 # acquire writes LOCK_SHA and LOCK_TREE to $GITHUB_ENV; release updates the ref
@@ -28,6 +31,23 @@ poll="${LOCK_POLL_SECONDS:-15}"
 marker='apofis publish lock released v1'
 
 held() { gh api "$repo/git/ref/locks/publish" --jq .object.sha 2>/dev/null; }
+
+# is_commit_id <text>: true when the text is 40 lower-case hex digits, the id of a commit object.
+is_commit_id() { case "${1:-}" in ''|*[!0-9a-f]*) return 1 ;; esac; [ "${#1}" -eq 40 ]; }
+
+# shape_filter: read in one request, for the commit a ref names, one line of three fields: `marker` when its
+# message is the marker's (or the marker's ended by one line feed), else `other`; the commit id of its one
+# parent, else nothing; its author date when it is a string in the service's form, else nothing. Nothing is
+# normalized: the message is compared as it is.
+shape_filter=$(printf '
+    [ (if .message == "%s" or .message == "%s\\n" then "marker" else "other" end),
+      (if (.parents | type) == "array" and (.parents | length) == 1 and (.parents[0] | type) == "object"
+           and (.parents[0].sha | type) == "string" and (.parents[0].sha | test("^[0-9a-f]{40}$"))
+       then .parents[0].sha else "" end),
+      (if (.author | type) == "object" and (.author.date | type) == "string"
+           and (.author.date | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+       then .author.date else "" end)
+    ] | @tsv' "$marker" "$marker")
 
 # take_over: the non-forced update to $mine, which succeeds only while the ref still names
 # the commit $mine was made a child of.
@@ -60,26 +80,34 @@ acquire)
     echo "LOCK_TREE=$tree" >> "$GITHUB_ENV"
     deadline=$(( $(date +%s) + wait ))
     while [ "$(date +%s)" -lt "$deadline" ]; do
-        # A ref that can be read, and whose commit can be read, says which of the three it is.
-        if other=$(held) && [ -n "$other" ] &&
-            facts=$(gh api "$repo/git/commits/$other" \
-                --jq '[.author.date, (.message | sub("[\r\n]+$"; "")), (.parents | length)] | @tsv'); then
-            taken=$(printf '%s\n' "$facts" | cut -f1)
-            message=$(printf '%s\n' "$facts" | cut -f2)
-            parents=$(printf '%s\n' "$facts" | cut -f3)
-            if [ "$message" = "$marker" ] && [ "$parents" = 1 ]; then
+        # A ref that can be read and names a commit id, and whose commit can be read, says which of three it is.
+        if other=$(held) && is_commit_id "$other" &&
+            facts=$(gh api "$repo/git/commits/$other" --jq "$shape_filter"); then
+            shape=$(printf '%s\n' "$facts" | cut -f1)
+            parent=$(printf '%s\n' "$facts" | cut -f2)
+            taken=$(printf '%s\n' "$facts" | cut -f3)
+            # A date in the service's form is a moment; the read-back guards against a date GNU date would
+            # accept and move (another calendar day). Anything else is no date.
+            taken_s=""
+            if [ -n "$taken" ] && taken_s=$(date -u -d "$taken" +%s 2>/dev/null) && [ -n "$taken_s" ] &&
+                [ "$(date -u -d "@$taken_s" +%Y-%m-%dT%H:%M:%SZ)" = "$taken" ]; then
+                age=$(( $(date +%s) - taken_s ))
+            else
+                taken_s=""
+            fi
+            if [ "$shape" = marker ] && [ -n "$parent" ]; then
                 # A released marker: free at once, whatever its age.
                 new_lock "$other"
                 take_over && acquired
-            elif taken_s=$(date -d "$taken" +%s 2>/dev/null) && [ -n "$taken_s" ]; then
-                age=$(( $(date +%s) - taken_s ))
-                if [ "$age" -gt "$stale" ]; then
-                    echo "::warning::Breaking publish lock $other taken $age s ago"
-                    new_lock "$other"
-                    take_over && acquired
-                else
-                    echo "Publish lock held by $other for $age s; waiting"
-                fi
+            elif [ -z "$taken_s" ]; then
+                # Neither a released marker nor a lock dated in the service's form: never taken over.
+                echo "::warning::The commit $other at refs/locks/publish is neither a released marker nor a lock with a valid author date; not taken over"
+            elif [ "$age" -gt "$stale" ]; then
+                echo "::warning::Breaking publish lock $other taken $age s ago"
+                new_lock "$other"
+                take_over && acquired
+            else
+                echo "Publish lock held by $other for $age s; waiting"
             fi
         else
             # No ref, or none that can be read just now: only the atomic creation is left to try.

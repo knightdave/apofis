@@ -6,7 +6,8 @@
 # A release that already carries this run's tag is never made again and never changed. It is
 # verified as this run's release: published, of the run's channel, its tag on the run's commit,
 # the run's version code in its notes, exactly one asset with the built APK's name, size and
-# SHA-256 (fetched and hashed when the API gives no digest). Then the run succeeds. Anything
+# SHA-256 (fetched and hashed when the API gives no digest; a digest of another shape fails the
+# run). Then the run succeeds. Anything
 # else fails the run and names the tag. The same is verified after a creation, so an
 # incomplete release never reads as the stale-main skip. No release is ever edited or deleted.
 # The releases are read page by page; a page that cannot be read fails the run before anything
@@ -171,18 +172,32 @@ class Publication:
         return read_json("repos/%s/git/ref/tags/%s" % (self.repo, self.tag),
                          "the tag %s" % self.tag).get("object") or {}
 
-    def digest_of(self, asset):
-        """The published asset's sha256 and whether it was fetched: the API's digest, else the bytes."""
-        api = asset.get("digest")
-        if isinstance(api, str) and api.startswith("sha256:") and re.fullmatch(r"[0-9a-fA-F]{64}", api[7:]):
-            return api[7:].lower(), False
+    def fetch_digest(self):
+        """The sha256 of the asset's downloaded bytes."""
         with tempfile.TemporaryDirectory(prefix="apofis-asset.") as folder:
             target = os.path.join(folder, self.asset_name)
             gh("release", "download", self.tag, "--pattern", self.asset_name, "--output", target,
                what="the download of the asset %s" % self.asset_name)
             with open(target, "rb") as handle:
                 data = handle.read()
-        return hashlib.sha256(data).hexdigest(), True
+        return hashlib.sha256(data).hexdigest()
+
+    def digest_of(self, asset):
+        """The published asset's sha256 and whether it was fetched.
+
+        A digest the API gives must be `sha256:` and 64 hex digits: that value is compared and the bytes are not
+        fetched. A digest of any other shape (another algorithm or length, other characters, nothing, a number) is
+        refused: a record of another shape says nothing about what the service holds, so the bytes are not taken in
+        its place. Only a digest the API leaves out (absent, or null, as for an asset uploaded before the API gave
+        digests) is replaced by the sha256 of the downloaded bytes.
+        """
+        api = asset.get("digest")
+        if api is None:
+            return self.fetch_digest(), True
+        if isinstance(api, str) and re.fullmatch(r"sha256:[0-9a-fA-F]{64}", api):
+            return api[7:].lower(), False
+        raise Refused("the asset %s carries the digest %r, which is not sha256 followed by 64 hex digits"
+                      % (self.asset_name, api))
 
     # What keeps a release record from being this run's release, and the asset's digest. An empty
     # list means it is. A read that fails raises Refused: nothing is then taken as verified.
