@@ -142,7 +142,9 @@ release)
     fi
     if take_over; then
         echo "Publish lock released ($mine)"
-    elif [ "$(held)" = "$LOCK_SHA" ]; then
+    elif ! other=$(held) || ! is_commit_id "$other"; then
+        echo "::warning::Publish lock ownership could not be confirmed after the failed update; not updating again"
+    elif [ "$other" = "$LOCK_SHA" ]; then
         echo "::error::Publish lock $LOCK_SHA could not be released; it can be taken over as stale after $stale s"
         exit 1
     else
