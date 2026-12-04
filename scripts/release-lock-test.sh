@@ -176,11 +176,18 @@ check "a marker with two parents is not acquired at once" "$(run p acquire LOCK_
 # service may return it: so the marker ends in none or in one. A blank last line, a carriage return or a trailing space
 # is another message, and a sole parent that is not a commit id (a bare string, no sha, an object in place of the list,
 # a sha of another length) is not the held lock. None of them is acquired at once; each is broken only when stale.
-at 100000
-fresh
-run f1 acquire > /dev/null
-run f1 release > /dev/null
-marker=$(ref)
+# marker_at <clock>: a fresh state at that clock whose ref names a released marker over one lock commit, both made
+# here as the service would hold them; prints the marker's sha. The release step is not used, so that these cases
+# test acquire alone.
+marker_at() {
+    at "$1"
+    fresh
+    fake commit cccccccccccccccccccccccccccccccccccccccc "publish lock for run m" "$(now)" "$base" "$tree"
+    fake commit dddddddddddddddddddddddddddddddddddddddd 'apofis publish lock released v1' "$(now)" cccccccccccccccccccccccccccccccccccccccc "$tree"
+    fake ref locks/publish dddddddddddddddddddddddddddddddddddddddd commit
+    echo dddddddddddddddddddddddddddddddddddddddd
+}
+marker=$(marker_at 100000)
 fake patch-commit "$marker" '{"message": "apofis publish lock released v1\n"}'
 check "a released marker ending in one line feed is acquired at once" "$(run f2 acquire LOCK_WAIT_SECONDS=120)" 0
 check "  without waiting" "$(cat "$tmp/clock")" 100000
@@ -189,11 +196,7 @@ check "  with no stale warning" "$(said f2 'Breaking publish lock')" 0
 
 not_the_marker() {
     start=$1 label=$2 json=$3
-    at "$start"
-    fresh
-    run m1 acquire > /dev/null
-    run m1 release > /dev/null
-    marker=$(ref)
+    marker=$(marker_at "$start")
     fake patch-commit "$marker" "$json"
     check "a released marker $label is not acquired at once" "$(run w1 acquire LOCK_WAIT_SECONDS=120)" 1
     check "  the ref is unchanged" "$(ref)" "$marker"
