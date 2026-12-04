@@ -1,0 +1,26 @@
+name: Set up Android checks
+description: Install the pinned SDK packages and restore Gradle state for read-only check jobs.
+inputs:
+  cache-read-only:
+    description: Restore Gradle state without writing it
+    default: ${{ github.ref != 'refs/heads/main' }}
+outputs:
+  build_tools:
+    description: Build tools version from the version catalog
+    value: ${{ steps.sdk.outputs.build_tools }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: '21'
+    - id: sdk
+      shell: bash
+      run: scripts/sdk-versions.sh >> "$GITHUB_OUTPUT"
+    - uses: android-actions/setup-android@v4
+      with:
+        packages: ${{ steps.sdk.outputs.packages }}
+    - uses: gradle/actions/setup-gradle@v6
+      with:
+        cache-read-only: ${{ inputs.cache-read-only }}

@@ -82,6 +82,20 @@ android {
     }
 }
 
+// Partition Gradle's normal test discovery, not a list of source files or test-name patterns.
+// Keep nested classes with their owner. Without the CI property the suite is unchanged.
+providers.gradleProperty("debugTestShard").orNull?.let { shard ->
+    val (index, count) = shard.split('/').also { require(it.size == 2) }.map(String::toInt)
+    require(index in 0 until count) { "Expected debugTestShard=index/count (zero-based), got $shard" }
+    tasks.withType<Test>().matching { it.name == "testDebugUnitTest" }.configureEach {
+        inputs.property("debugTestShard", shard)
+        exclude { entry ->
+            val owner = entry.path.substringBefore('$').removeSuffix(".class")
+            !entry.isDirectory && Math.floorMod(owner.hashCode(), count) != index
+        }
+    }
+}
+
 // AGP 9 builds unit tests for debug only. Release runs exactly ReleasePolicyTest (CI and the task commands filter to it):
 // the rest of the suite needs the debug-only Compose test host.
 androidComponents {
