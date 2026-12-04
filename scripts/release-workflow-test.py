@@ -303,8 +303,10 @@ check("Build removes the keystore after a successful assembly",
       (0, True, False, False), done.stdout + done.stderr)
 
 done, record = build_recording(repo, bin_dir, state, 1)
+# The failed build decoded its own keystore: this reads that path, not the successful build's.
+left = dict(line.split("=", 1) for line in record if re.match(r"[A-Z_]+=", line)).get("APOFIS_KEYSTORE_FILE", "")
 check("Build removes the keystore after a failed assembly",
-      (done.returncode != 0, bool(keystore), os.path.exists(keystore), os.path.exists(os.path.dirname(keystore))),
+      (done.returncode != 0, bool(left), os.path.exists(left), os.path.exists(os.path.dirname(left))),
       (True, True, False, False), done.stdout + done.stderr)
 
 leftover = os.path.join(RUNNER_TEMP, "apofis-signing.leftover")

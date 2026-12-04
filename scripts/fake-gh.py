@@ -350,7 +350,7 @@ def handle(store, state, method, route, params, body, jq, paginate):
         store.save(state)
         print_json(ref_json(name), jq)
     elif ref_read and method == "GET":
-        name = full_ref(ref_read.group(1))
+        name = "refs/" + ref_read.group(1)
         if name not in state["refs"]:
             http_error(404, url)
         print_json(ref_json(name), jq)
