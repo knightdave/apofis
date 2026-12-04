@@ -187,15 +187,34 @@ class SlashPaletteTest {
                 ui = synced()
             }
 
-            override fun onCommand(command: Command): Boolean {
+            override fun onCommand(command: Command, drawnRevision: Long): Boolean {
+                val claim = holder.current("k")
+                if (claim.revision != drawnRevision) return false // as dispatch: nothing drawn from another line runs
                 commands += command
-                holder.edit("k", "", holder.current("k").revision) // the dispatch clears the claimed text
+                holder.clearCommand("k", claim.draft, claim.revision) // the real clear, as clearIfClaimed
                 ui = synced()
                 return true
             }
         }
         ui = synced()
         return holder to scope
+    }
+
+    @Test
+    fun paletteRunClearsThroughTheRealClear() {
+        val commands = ArrayList<Command>()
+        val (holder, scope) = holderActions("/s", commands)
+        try {
+            host(ui)
+            val before = holder.current("k").revision
+            tap(row("stop"))
+            assertEquals(listOf(Command.STOP), commands)
+            assertEquals("the real clear empties the claimed line", "", holder.current("k").draft)
+            assertTrue(holder.current("k").revision > before)
+            assertEquals(0, count(palette))
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test
@@ -436,6 +455,7 @@ class SlashPaletteTest {
         press(NativeKeyEvent.KEYCODE_ENTER)
         frames(5)
         assertEquals(listOf(Command.STOP), commands)
+        assertEquals("", holder.current("k").draft)
         assertEquals(0, count(palette))
         field.assertIsFocused()
 
