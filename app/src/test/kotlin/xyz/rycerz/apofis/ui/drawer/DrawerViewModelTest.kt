@@ -1164,12 +1164,19 @@ class DrawerViewModelTest {
         victim.set(old)
         val locked = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        val emissions = CopyOnWriteArrayList<String?>()
+        val initial = CompletableDeferred<String?>()
+        val firstChange = CompletableDeferred<String?>()
         withContext(Dispatchers.Default) { withTimeout(5_000) { while (saved.lastOrNull() != old) delay(5) } }
-        val watch = launch(Dispatchers.Unconfined) { vm.selected.collect { emissions += it } }
+        val watch = launch(Dispatchers.Unconfined) {
+            vm.selected.collect { key ->
+                if (!initial.complete(key) && key != old) firstChange.complete(key)
+            }
+        }
         val holder = launch(Dispatchers.IO) { withRepositoryLock { locked.complete(Unit); awaitRelease(release) } }
         try {
             withContext(Dispatchers.Default) { withTimeout(5_000) { locked.await() } }
+            val observed = withContext(Dispatchers.Default) { withTimeout(5_000) { initial.await() } }
+            assertEquals("the collector observed the victim before Delete", old, observed)
             vm.onDeleteRequest(old)
             val parent = vm.viewModelScope.coroutineContext.job
             val previous = parent.children.toSet()
@@ -1180,7 +1187,9 @@ class DrawerViewModelTest {
             } finally { writer.countDown() }
             withContext(Dispatchers.Default) { withTimeout(5_000) { action.join() } }
             assertEquals("the cancelled Delete selects the seed", seed.key, vm.selected.value)
-            assertEquals(seed.key, emissions.firstOrNull { it != old })
+            val changed = withContext(Dispatchers.Default) { withTimeout(5_000) { firstChange.await() } }
+            assertEquals("the first changed selection is the seed", seed.key, changed)
+            assertFalse("the repository holder is still active", holder.isCompleted)
             assertNull(vm.prompt.value)
             assertEquals(0, vm.busyActions())
             assertEquals(listOf(seed.copy(startedAt = now)), db.sessionDao().all())

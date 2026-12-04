@@ -355,5 +355,5 @@ internal fun closingOnSelect(delegate: DrawerActions, drawer: PushDrawerState, s
 @Composable
 private fun drawerOf(container: AppContainer, conn: Connected, owner: ViewModelStoreOwner): DrawerViewModel {
     val prefs = container.preferences
-    return viewModel(viewModelStoreOwner = owner) { DrawerViewModel(conn, lastChat = prefs.lastChat, onSelected = { prefs.lastChat = it }) }
+    return viewModel(viewModelStoreOwner = owner) { DrawerViewModel(conn, lastChat = prefs.lastChat, onSelected = { if (conn.isOpen) prefs.lastChat = it }) }
 }
