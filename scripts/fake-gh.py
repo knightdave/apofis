@@ -6,16 +6,21 @@ scripts/publish-release.sh make, and it writes every call to log.jsonl. A test p
 name `gh` (a one-line wrapper that execs this file) and names the state directory in FAKE_GH_STATE. GH_TOKEN is
 never read: any nonempty value serves.
 
-    gh api [-X METHOD] [-f k=v | -F k=v]... [--jq EXPR] [--paginate] <endpoint>, under repos/<owner>/<repo>, for
-        git/commits (POST), git/commits/<sha>, git/refs (POST), git/ref/<ref>, git/refs/<ref> (PATCH, DELETE),
-        git/tags/<sha>, releases (one page of the list), releases/tags/<tag>
+    gh api [-X METHOD] [-f k=v | -F k=v]... [--jq EXPR] [--paginate] [--include] <endpoint>, under
+        repos/<owner>/<repo>, for git/commits (POST), git/commits/<sha>, git/refs (POST), git/ref/<ref>,
+        git/refs/<ref> (PATCH, DELETE), git/tags/<sha>, releases (one page of the list), releases/tags/<tag>
     gh release create <tag> [<file>...] [--title T] [--notes N] [--generate-notes] [--verify-tag | --target C]
         [--prerelease] [--draft]
     gh release download <tag> [--pattern GLOB]... [--output FILE | --dir DIR]
     gh release upload <tag> <file>..., gh release edit <tag>..., gh release delete <tag>
 
-`--jq` is evaluated by the jq on PATH. A ref update with force=false is refused unless it is a fast-forward, as
-GitHub refuses it, and a missing ref answers 404. `gh release create` with files makes a draft, uploads each
+`--jq` is evaluated by the jq on PATH. An answer that is not a success is printed as the real gh prints it
+(measured on gh 2.105.0 against a loopback server): its body on stdout, one line on stderr (`gh: <message>
+(HTTP <status>)` for a JSON body with a message, `gh: HTTP <status>` for any other body, `unexpected end of
+JSON input` for none), exit 1. With --include the status line and the headers come first, for every status:
+`HTTP/1.1 <status> <reason>`, the headers, an empty line, then the body; so a caller reads the status where
+gh prints it. A ref update with force=false is refused unless it is a fast-forward, as GitHub refuses it, and
+a missing ref answers 404. `gh release create` with files makes a draft, uploads each
 file, then publishes, as the real command does, so a failed upload leaves the draft. Every asset gets a
 `digest` of its bytes unless a fixture says otherwise. `releases/tags/<tag>` answers published releases only.
 Anything else is refused: a call the scripts do not make cannot pass unheard.
@@ -26,6 +31,9 @@ Test setup, never used by the scripts under test, each as `fake-gh.py admin <com
     patch-commit SHA JSON                  merges the JSON into that commit object: a payload of another shape (a
                                            message with line feeds or a carriage return, parents that are not one
                                            object with a sha, an author that is null or dated in another form)
+    patch-ref NAME JSON                    merges the JSON into the ref document a read of that ref answers (an
+                                           object that is null, a bare string, a sha that is not a commit id)
+    patch-tag SHA JSON                     merges the JSON into that tag object's document (an object that is null)
     tag-object SHA NAME TARGET             an annotated tag object on a commit
     ref NAME SHA commit|tag                a ref (NAME may omit refs/);  unref NAME removes it
     release TAG --code N [--draft] [--stable] [--target SHA] [--title T] [--id N] [--set JSON]
@@ -37,12 +45,20 @@ Test setup, never used by the scripts under test, each as `fake-gh.py admin <com
     fillers N --code K [--up]              N published pre-releases, codes K-1 down to K-N, or with --up
                                            K+1 up to K+N (all positive), tags pre-<code>, older ones on later pages
     drop TAG                               removes the release with that tag
-    fail METHOD PATHPREFIX [--times N] [--status S] [--empty]
+    answer METHOD PATHPREFIX [--times N] [--status S] JSON
+                                           the next N matching calls answer that status (200 unless said) with
+                                           this text instead of what the route would answer (a body of another
+                                           shape: null, an array, a record of another tag)
+    unanswer                               removes every scripted answer
+    fail METHOD PATHPREFIX [--times N] [--status S] [--empty] [--after] [--then COMMAND...]
                                            the next N matching calls fail with that status, or answer nothing
                                            with status 0 (--empty); PATHPREFIX is the path after
                                            repos/<owner>/<repo>/ with its query string (git/ref/locks/publish,
                                            releases?per_page=100&page=2); METHOD ANY matches every method, UPLOAD
-                                           with PATHPREFIX TAG an asset upload, CREATE its creation
+                                           with PATHPREFIX TAG an asset upload, CREATE its creation; --after (CREATE
+                                           alone) lets the creation do all its work before the command reports the
+                                           failure (the service finished, the CLI did not say so); --then runs an
+                                           admin command once the failing call is made, before it answers
     hook METHOD PATHPREFIX SHA [--times N] before each of the next N matching calls the lock ref moves to SHA
                                            (a takeover that lands first);  hook METHOD PATHPREFIX --then COMMAND...
                                            runs that admin command once the next matching call has succeeded
@@ -64,10 +80,11 @@ import subprocess
 import sys
 
 NOW = "2026-12-04T00:00:00Z"
+INCLUDE = {"on": False}
 USER = {"login": "apofis-ci", "id": 1, "type": "User"}
 API = "https://api.github.com/repos/o/r"
-REASONS = {404: "Not Found", 422: "Unprocessable Entity", 500: "Internal Server Error",
-           502: "Bad Gateway", 503: "Service Unavailable"}
+REASONS = {401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 422: "Unprocessable Entity",
+           429: "Too Many Requests", 500: "Internal Server Error", 502: "Bad Gateway", 503: "Service Unavailable"}
 
 
 def fail(message, status=1):
@@ -75,9 +92,37 @@ def fail(message, status=1):
     sys.exit(status)
 
 
-def http_error(status, url):
-    sys.stderr.write("gh: HTTP %d %s (%s)\n" % (status, REASONS.get(status, "Error"), url))
+def error_body(status):
+    return json.dumps({"message": REASONS.get(status, "Error"), "documentation_url": "https://docs.github.com/rest",
+                       "status": str(status)}) + "\n"
+
+
+def head(status, body):
+    """The status line and the headers gh prints before a body under --include."""
+    return ("HTTP/1.1 %d %s\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: %d\r\n"
+            "X-GitHub-Media-Type: github.v3; format=json\r\n\r\n"
+            % (status, REASONS.get(status, "OK" if status == 200 else "Error"), len(body.encode())))
+
+
+def emit(status, body):
+    """One answer as the real gh prints it: the body on stdout (the status line and the headers first under
+    --include), one diagnostic line on stderr, exit 1 unless it is a success."""
+    sys.stdout.write((head(status, body) if INCLUDE["on"] else "") + body)
+    if status < 300:
+        return
+    try:
+        words = json.loads(body).get("message") if body.strip() else None
+    except (ValueError, AttributeError):
+        words = None
+    if not words:
+        sys.stderr.write("unexpected end of JSON input\n" if not body.strip() else "gh: HTTP %d\n" % status)
+    else:
+        sys.stderr.write("gh: %s (HTTP %d)\n" % (words, status))
     sys.exit(1)
+
+
+def http_error(status, url):
+    emit(status, error_body(status))
 
 
 class Options:
@@ -148,13 +193,12 @@ def typed(value):
 
 def print_json(value, jq=None):
     text = json.dumps(value, indent=2) + "\n"
-    if jq is None:
-        sys.stdout.write(text)
-        return
-    done = subprocess.run(["jq", "-r", jq], input=text, capture_output=True, text=True)
-    if done.returncode != 0:
-        fail("--jq could not be evaluated: %s" % done.stderr.strip())
-    sys.stdout.write(done.stdout)
+    if jq is not None:
+        done = subprocess.run(["jq", "-r", jq], input=text, capture_output=True, text=True)
+        if done.returncode != 0:
+            fail("--jq could not be evaluated: %s" % done.stderr.strip())
+        text = done.stdout
+    sys.stdout.write((head(200, text) if INCLUDE["on"] else "") + text)
 
 
 class Store:
@@ -239,17 +283,32 @@ def leads_to(state, new, old):
     return False
 
 
-def injected(store, method, path):
-    """The scripted failures: True when the call must answer nothing with status 0."""
+def injected(store, method, path, after=False):
+    """The scripted failures: True when the call must answer nothing with status 0. `after` selects the entries that
+    fail a call only once it has done its work; the others are never spent on such a call."""
     control = store.control()
     for entry in control["fail"]:
-        if entry["remaining"] > 0 and entry["method"] in ("ANY", method) and path.startswith(entry["path"]):
+        if (entry["remaining"] > 0 and bool(entry.get("after")) == after
+                and entry["method"] in ("ANY", method) and path.startswith(entry["path"])):
             entry["remaining"] -= 1
             store.save_control(control)
+            if "then" in entry:
+                apply_hook(store, entry)
             if entry.get("empty"):
                 return True
             http_error(entry["status"], API + "/" + path)
     return False
+
+
+def answered(store, method, path):
+    """The scripted answers: the text of the first armed one for this call (its count is spent), else None."""
+    control = store.control()
+    for entry in control.get("answer", []):
+        if entry["remaining"] > 0 and entry["method"] in ("ANY", method) and path.startswith(entry["path"]):
+            entry["remaining"] -= 1
+            store.save_control(control)
+            return entry
+    return None
 
 
 def take_hook(store, method, path):
@@ -285,9 +344,10 @@ def commit_object(ident, message, tree, parents, author):
 
 
 def api(store, args):
-    short = {"-X": "--method", "-f": "--raw-field", "-F": "--field", "-q": "--jq", "-H": "--header"}
+    short = {"-X": "--method", "-f": "--raw-field", "-F": "--field", "-q": "--jq", "-H": "--header", "-i": "--include"}
     opts = Options([short.get(arg, arg) for arg in args], {"--method", "--raw-field", "--field", "--jq"},
-                   {"--paginate"})
+                   {"--paginate", "--include"})
+    INCLUDE["on"] = opts.on("--include")
     fields = opts.values.get("--raw-field", []) + opts.values.get("--field", [])
     method = opts.value("--method") or ("POST" if fields else "GET")
     if not opts.positionals:
@@ -306,6 +366,10 @@ def api(store, args):
     body.update(nested([(key, typed(value)) for key, value in
                         (pair.split("=", 1) for pair in opts.values.get("--field", []))]))
     store.log({"kind": "api", "method": method, "path": lookup, "body": body})
+    entry = answered(store, method, lookup)
+    if entry is not None:
+        emit(entry["status"], entry["body"])
+        return
     if injected(store, method, lookup):
         return
     handle(store, state, method, route, params, body, opts.value("--jq"), opts.on("--paginate"))
@@ -321,8 +385,10 @@ def handle(store, state, method, route, params, body, jq, paginate):
     release_path = re.fullmatch(r"releases/tags/([^/]+)", route)
 
     def ref_json(name):
-        return {"ref": name, "node_id": "R_" + name, "url": API + "/git/" + name,
-                "object": state["refs"][name]["object"]}
+        document = {"ref": name, "node_id": "R_" + name, "url": API + "/git/" + name,
+                    "object": dict(state["refs"][name]["object"])}
+        document.update(state["refs"][name].get("document", {}))
+        return document
 
     if route == "git/commits" and method == "POST":
         if "message" not in body or "tree" not in body:
@@ -485,6 +551,8 @@ def release_command(store, kind, args):
             release["draft"] = False
             release["published_at"] = NOW
         store.save(state)
+        if injected(store, kind.upper(), tag, after=True):
+            return
         sys.stdout.write(release["html_url"] + "\n")
     elif kind == "download":
         if release is None:
@@ -531,15 +599,16 @@ def release_command(store, kind, args):
 
 def admin(store, args):
     command, rest = (args[0], args[1:]) if args else (None, [])
-    if command == "hook" and "--then" in rest:
-        # hook METHOD PATH [--times N] --then COMMAND ARGS...: everything after --then is an admin command.
+    if command in ("hook", "fail") and "--then" in rest:
+        # hook | fail METHOD PATH [--times N] [--status S] [--empty] [--after] --then COMMAND ARGS...: everything after
+        # --then is an admin command.
         cut = rest.index("--then")
-        opts = Options(rest[:cut], {"--times"}, set())
+        opts = Options(rest[:cut], {"--times", "--status"}, {"--empty", "--after"})
         opts.values["--then"] = rest[cut + 1:]
     else:
         opts = Options(rest, {"--code", "--target", "--title", "--id", "--set", "--digest", "--size", "--state",
                               "--times", "--status"},
-                       {"--draft", "--stable", "--no-digest", "--empty", "--up"})
+                       {"--draft", "--stable", "--no-digest", "--empty", "--up", "--after"})
     positional = opts.positionals
     state = store.load()
     if command == "init":
@@ -555,6 +624,16 @@ def admin(store, args):
         if commit is None:
             fail("no commit %s to patch" % positional[0])
         commit.update(json.loads(positional[1]))
+    elif command == "patch-ref":
+        ref = state["refs"].get(full_ref(positional[0]))
+        if ref is None:
+            fail("no ref %s to patch" % positional[0])
+        ref.setdefault("document", {}).update(json.loads(positional[1]))
+    elif command == "patch-tag":
+        tag = state["tags"].get(positional[0])
+        if tag is None:
+            fail("no tag object %s to patch" % positional[0])
+        tag.update(json.loads(positional[1]))
     elif command == "tag-object":
         ident, name, target = positional
         state["tags"][ident] = {"sha": ident, "tag": name, "message": "fixture tag " + name,
@@ -618,6 +697,18 @@ def admin(store, args):
                 "html_url": "https://github.com/o/r/releases/tag/pre-%d" % number})
     elif command == "drop":
         state["releases"] = [item for item in state["releases"] if item["tag_name"] != positional[0]]
+    elif command == "answer":
+        control = store.control()
+        control.setdefault("answer", []).append({
+            "method": positional[0], "path": positional[1], "remaining": int(opts.value("--times") or 1),
+            "status": int(opts.value("--status") or 200), "body": positional[2]})
+        store.save_control(control)
+        return
+    elif command == "unanswer":
+        control = store.control()
+        control["answer"] = []
+        store.save_control(control)
+        return
     elif command == "set":
         release = find_release(state, positional[0])
         if release is None:
@@ -629,6 +720,9 @@ def admin(store, args):
         if command == "fail":
             entry["status"] = int(opts.value("--status") or 502)
             entry["empty"] = opts.on("--empty")
+            entry["after"] = opts.on("--after")
+            if opts.values.get("--then"):
+                entry["then"] = opts.values["--then"]
             control["fail"].append(entry)
         elif opts.values.get("--then"):
             entry["then"] = opts.values["--then"]
