@@ -15,7 +15,10 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
@@ -55,6 +58,8 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.joinAll
 import androidx.lifecycle.viewModelScope
+import androidx.room.RoomDatabase
+import kotlinx.coroutines.Job
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -87,10 +92,14 @@ import xyz.rycerz.apofis.db.SessionEntity
 import xyz.rycerz.apofis.run.RunFollower
 import xyz.rycerz.apofis.sync.ListRead
 import xyz.rycerz.apofis.settings.Credentials
+import xyz.rycerz.apofis.settings.Preferences
 import xyz.rycerz.apofis.sync.ChatRepository
 import xyz.rycerz.apofis.sync.SendQueue
 import xyz.rycerz.apofis.sync.isBeingDeleted
 import xyz.rycerz.apofis.sync.withRepositoryLock
+
+/** The bound of every hold a test of this class acquires: 10 s of real time (the milestone's rule). */
+private const val HOLD_MS = 10_000L
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -104,6 +113,9 @@ class DrawerViewModelTest {
     private val requests = CopyOnWriteArrayList<RecordedRequest>()
     private val store = ViewModelStore()
     private val clock = AtomicLong(1_800_000_000_000L)
+
+    /** The database file [build] opened, when the test asked for one on disk; else null (an in-memory database). */
+    private var fileName: String? = null
 
     @Before
     fun setUp() {
@@ -120,11 +132,19 @@ class DrawerViewModelTest {
         build()
     }
 
-    /** The graph under test; [queryContext], when given, runs Room's queries and invalidation checks (see [onTestScheduler]). */
-    private fun build(queryContext: CoroutineContext? = null) {
-        db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java)
+    /**
+     * The graph under test; [queryContext], when given, runs Room's queries and invalidation checks (see [onTestScheduler]);
+     * [file], when given, is a database file on disk, which [restart] opens again.
+     */
+    private fun build(queryContext: CoroutineContext? = null, file: String? = fileName, query: RoomDatabase.QueryCallback? = null) {
+        fileName = file
+        db = (if (file == null) Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java)
+            else Room.databaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java, file))
             .allowMainThreadQueries()
-            .apply { if (queryContext != null) setQueryCoroutineContext(queryContext) }
+            .apply {
+                if (queryContext != null) setQueryCoroutineContext(queryContext)
+                if (query != null) setQueryCallback(java.util.concurrent.Executor { it.run() }.asCoroutineDispatcher(), query)
+            }
             .build()
         val api = HermesApi(server.url("/").toString(), "secret-key")
         lateinit var f: RunFollower
@@ -160,6 +180,7 @@ class DrawerViewModelTest {
         follower.pauseAll()
         runBlocking { withTimeout(60_000) { scope.coroutineContext.job.cancelAndJoin() } }
         db.close()
+        fileName?.let { ApplicationProvider.getApplicationContext<Context>().deleteDatabase(it) } // a file of this test only
         server.close()
         Dispatchers.resetMain()
     }
@@ -176,14 +197,32 @@ class DrawerViewModelTest {
         }
     }
 
+    /**
+     * Awaits the release [gate] where a real dispatcher runs, never on the test scheduler: a hold bounded to 10 s of real
+     * time, so one whose release never comes ends by itself and fails the test by its own message, apart from any assertion.
+     */
+    private suspend fun awaitRelease(gate: CompletableDeferred<Unit>) {
+        check(withTimeoutOrNull(HOLD_MS) { gate.await(); true } == true) { "a hold was never released" }
+    }
+
+    /** [awaitRelease] for a hold that is taken on the test scheduler: awaited from [Dispatchers.Default], so the bound is real. */
+    private suspend fun awaitReleaseOffTheScheduler(gate: CompletableDeferred<Unit>) = withContext(Dispatchers.Default) { awaitRelease(gate) }
+
     private val created = CopyOnWriteArrayList<DrawerViewModel>()
 
-    /** [reads]: the drawer's read source; B2H's tests pass their decorator, every other call the production read. */
-    private fun vm(lastChat: String? = null, reads: ((Flow<Unit>, () -> Long) -> Flow<ListRead>)? = null): DrawerViewModel = ViewModelProvider.create(
+    /**
+     * [onSelected]: the sink of each new selection (the restart tests of #107 pass their own); [reads]: the drawer's read
+     * source; B2H's tests pass their decorator, every other call the production read.
+     */
+    private fun vm(
+        lastChat: String? = null,
+        onSelected: (String) -> Unit = { saved += it },
+        reads: ((Flow<Unit>, () -> Long) -> Flow<ListRead>)? = null,
+    ): DrawerViewModel = ViewModelProvider.create(
         store,
         viewModelFactory {
             initializer {
-                DrawerViewModel(connected, lastChat = lastChat, onSelected = { saved += it }, now = clock::get, zone = { ZoneOffset.UTC }, reads = reads ?: connected.repo::listReads)
+                DrawerViewModel(connected, lastChat = lastChat, onSelected = onSelected, now = clock::get, zone = { ZoneOffset.UTC }, reads = reads ?: connected.repo::listReads)
             }
         },
     ).get(DrawerViewModel::class).also { created += it }
@@ -495,7 +534,7 @@ class DrawerViewModelTest {
 
         val held = CompletableDeferred<Unit>()
         val locked = CompletableDeferred<Unit>()
-        val lock = launch(Dispatchers.IO) { withRepositoryLock { locked.complete(Unit); held.await() } }
+        val lock = launch(Dispatchers.IO) { withRepositoryLock { locked.complete(Unit); awaitRelease(held) } }
         locked.await() // the delete's cleanup will have to wait for this
         gate.countDown() // the stop is refused; the delete goes on to its cleanup, which waits for the lock
         follower.credentialsRejected.await { it } // recorded as the refusal returns, just before the cleanup starts
@@ -510,6 +549,940 @@ class DrawerViewModelTest {
         db.pendingSendDao().upsert(PendingSendEntity("p1", "apofis-a", "hello", "{}", clock.get(), "queued", null, null))
         connected.sendQueue.drain()
         assertEquals(1, requests.count { it.target == "/v1/runs" })
+    }
+
+    // ---- #107: the Delete of a chat that was never sent waits for no request; a cancelled action retires ----
+
+    /** The requests that reached the server so far, as "METHOD /path" (the query string left out). */
+    private fun calls() = requests.map { "${it.method} ${it.target.substringBefore('?')}" }
+
+    /** A server's answer to DELETE of [id]: the chat is gone there. */
+    private fun deleted(id: String) = ok("""{"object":"hermes.session.deleted","id":"$id","deleted":true}""")
+
+    /** A server's answer to GET of the chat [id]. */
+    private fun session(id: String, title: String, archived: Boolean = false) = ok(
+        """{"object":"hermes.session","session":{"id":"$id","source":"api_server","title":"$title","pinned":false,""" +
+            """"archived":$archived,"hidden":false,"started_at":1.0,"last_active":1.0,"message_count":2,"preview":null,""" +
+            """"_lineage_root_id":null}}""",
+    )
+
+    /** The job of the one action started since [observers] was taken. */
+    private fun actionStartedBy(parent: Job, observers: Set<Job>): Job =
+        parent.children.filter { it !in observers }.toList().also { assertEquals("exactly one action started", 1, it.size) }.single()
+
+    /** The open never-sent chat of an otherwise empty phone, with Room's reads settled; with [draft], a draft typed on it. */
+    private suspend fun TestScope.openBlank(vm: DrawerViewModel, draft: Boolean = true): String {
+        advanceUntilIdle()
+        return requireNotNull(vm.selected.value).also {
+            if (draft) connected.composer.edit(it, "A draft")
+            advanceUntilIdle()
+        }
+    }
+
+    /**
+     * A draft on the never-sent chat [key], and the drawer's list caught up: the drawer lists a blank that holds a
+     * draft and offers its Delete (an untouched blank is no history row).
+     */
+    private suspend fun drafted(vm: DrawerViewModel, key: String) {
+        connected.composer.edit(key, "A draft")
+        vm.rows.await { it.chats().any { c -> c.key == key } }
+    }
+
+    /**
+     * The drawer opens while its refresh is held inside its answer to [route] (the list GET, or the detail GET of an
+     * archived chat the list leaves out); [setup] runs first, on the scheduler. The open never-sent chat holds a draft,
+     * so it is a history row with a Delete (an untouched blank is neither: [anUndraftedOpenBlankGetsNoPromptWhileTheListIsHeld]).
+     * With the refresh still held, the Delete of the open never-sent chat is confirmed through the long press and must
+     * have ended: prompt closed, no action in flight, the old chat gone and one replacement open, stored and editable,
+     * no request but the refresh's own. The replacement is a blank nothing was typed on, so until its first edit it is
+     * no history row either (B2H); from that edit on it is listed. Then the refresh completes and [after] sees what it
+     * left: the prompt stays closed, no action is in flight, and the replacement, which holds a draft, is still listed.
+     */
+    private suspend fun TestScope.deleteWhileTheRefreshIsHeld(
+        setup: suspend () -> Unit,
+        route: String,
+        answer: (RecordedRequest) -> MockResponse,
+        after: suspend (old: String, next: String, vm: DrawerViewModel) -> Unit,
+    ) {
+        onTestScheduler()
+        setup()
+        val vm = vm()
+        val old = openBlank(vm)
+        assertFalse(db.sessionDao().get(old)!!.let { it.existsOnServer || it.createStarted })
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        routes[route] = { request ->
+            entered.countDown()
+            release.hold()
+            answer(request)
+        }
+        lateinit var next: String
+        try {
+            vm.onOpen()
+            advanceUntilIdle()
+            // Waited off the test thread: the refresh runs on the test scheduler, which must stay free to reach the held request.
+            withContext(Dispatchers.Default) { assertTrue("the refresh's request arrived ($route)", entered.await(10, TimeUnit.SECONDS)) }
+            vm.onLongPress(old)
+            val sheet = requireNotNull(vm.prompt.value)
+            assertEquals("the long press opens the blank's sheet", PromptKind.ACTIONS, sheet.kind)
+            assertEquals(old, sheet.key)
+            vm.openDelete(sheet.token)
+            val dialog = requireNotNull(vm.prompt.value)
+            assertEquals("Delete opens the confirmation", PromptKind.DELETE, dialog.kind)
+            assertEquals(old, dialog.key)
+            vm.confirmDelete(dialog.token)
+            advanceUntilIdle()
+            assertNull("the Delete dialog closed while the refresh was still held", vm.prompt.value)
+            assertEquals("no action is in flight", 0, vm.busyActions())
+            assertFalse("the selection lock is still held", vm.selectionLockHeld)
+            assertFalse("a delete mark is left", isBeingDeleted(old))
+            next = requireNotNull(vm.selected.value)
+            assertNotEquals("a distinct replacement is open", old, next)
+            assertEquals("the replacement selection was saved", next, saved.lastOrNull())
+            // B2H: an untouched blank is no history row. Nothing is listed here: the deleted chat is gone and its replacement holds nothing yet.
+            assertEquals("no history row: the deleted chat is gone and the replacement is an untouched blank", emptySet<String>(), vm.rows.value.shown())
+            assertNull("the old chat is gone", db.sessionDao().get(old))
+            val drawn = connected.composer.current(next).revision // the replacement's field is drawn now
+            connected.composer.edit(next, "Replacement draft", drawn) // its first keystroke, on the revision its field was drawn from
+            advanceUntilIdle()
+            assertEquals("the replacement is listed from its first edit on", setOf(next), vm.rows.value.shown())
+            assertEquals("the replacement's composer takes an edit", "Replacement draft", connected.composer.current(next).draft)
+        } finally {
+            release.countDown()
+        }
+        // The refresh that held the repository ends on the replacement: nothing of it is undone or added.
+        withContext(Dispatchers.Default) { withTimeout(10_000) { requireNotNull(vm.refreshJob).join() } }
+        advanceUntilIdle()
+        assertFalse("the refresh completed successfully", vm.refreshFailed.value)
+        assertNull("the Delete dialog stays closed after the refresh", vm.prompt.value)
+        assertEquals("no action is in flight after the refresh", 0, vm.busyActions())
+        assertEquals("the replacement is still the open chat after the refresh", next, vm.selected.value)
+        assertEquals("the replacement's first keystroke survives the late refresh", "Replacement draft", connected.composer.current(next).draft)
+        assertTrue("the replacement, which holds a draft, is listed after the refresh", next in vm.rows.value.shown())
+        after(old, next, vm)
+    }
+
+    @Test
+    fun openDrawerDeleteCompletesWhileTheListIsHeld() = runTest {
+        deleteWhileTheRefreshIsHeld({}, "GET /api/sessions", listing()) { old, next, vm ->
+            assertEquals(next, vm.selected.value)
+            assertEquals("only the replacement is stored", setOf(next), keys())
+            assertEquals("Replacement draft", connected.composer.current(next).draft)
+            assertEquals(listOf("GET /api/sessions"), calls()) // no create, no run, no DELETE
+        }
+    }
+
+    /**
+     * Issue 107 on this tree, the owner's own stimulus under contention: the open blank nothing was typed on. It has no
+     * composer entry, so the publisher leaves it out of the rows and out of every prompt (contract 7). While the drawer's
+     * own list GET is held, the long press, the Delete request and the accessibility actions open nothing, start nothing
+     * and change nothing; after the release the blank is still open, still unlisted, and the stored selection is what it
+     * was. No request but the GET is made, so there is no Delete dialog here that could stay busy. The actionable case
+     * under contention, a drafted blank, is [openDrawerDeleteCompletesWhileTheListIsHeld]. On the #107 branch alone every
+     * row was listed and this blank had a Delete: there the test was anUndraftedOpenBlankIsDeletedWhileTheListIsHeld,
+     * whose first assertion (the blank has its row) is false on this tree. A device reproduction of the owner's report is
+     * not established by either (after B2H that interaction no longer exists for an undrafted chat; a phone check must
+     * type a draft first).
+     */
+    @Test
+    fun anUndraftedOpenBlankGetsNoPromptWhileTheListIsHeld() = runTest {
+        onTestScheduler()
+        val vm = vm()
+        val old = openBlank(vm, draft = false)
+        assertEquals("an undrafted blank is not listed", emptySet<String>(), vm.rows.value.shown())
+        assertTrue("... and has no composer record", old !in connected.composer.keys)
+        val stored = saved.toList() // the selection stored so far
+        assertEquals("setup: the blank is the open chat", old, vm.selected.value)
+        assertEquals("setup: and its key was stored as the selection", old, stored.lastOrNull())
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        routes["GET /api/sessions"] = { request ->
+            entered.countDown()
+            release.hold()
+            listing()(request)
+        }
+        try {
+            vm.onOpen()
+            advanceUntilIdle()
+            // Waited off the test thread: the refresh runs on the test scheduler, which must stay free to reach the held request.
+            withContext(Dispatchers.Default) { assertTrue("the refresh's request arrived", entered.await(10, TimeUnit.SECONDS)) }
+            val original = requireNotNull(db.sessionDao().get(old))
+            vm.onLongPress(old)
+            assertNull("the long press of an undrafted blank opens nothing while the list is held", vm.prompt.value)
+            vm.onDeleteRequest(old)
+            assertNull("the Delete request of an undrafted blank opens nothing while the list is held", vm.prompt.value)
+            vm.onPin(old, true)
+            vm.onArchive(old, true)
+            advanceUntilIdle()
+            assertNull("no prompt opened, so none is busy", vm.prompt.value)
+            assertEquals("no action is in flight", 0, vm.busyActions())
+            assertEquals("the selection lock is free", false, vm.selectionLockHeld)
+            assertEquals("nothing of the blank changed", original, db.sessionDao().get(old))
+            assertEquals("the blank is still the open chat", old, vm.selected.value)
+            assertEquals("the stored selection is unchanged", stored, saved.toList())
+            assertEquals("still no history row while the list is held", emptySet<String>(), vm.rows.value.shown())
+            assertEquals(listOf("GET /api/sessions"), calls()) // no create, no run, no DELETE
+        } finally {
+            release.countDown()
+        }
+        withContext(Dispatchers.Default) { withTimeout(10_000) { requireNotNull(vm.refreshJob).join() } }
+        advanceUntilIdle()
+        assertFalse("the refresh completed successfully", vm.refreshFailed.value)
+        assertNull("no prompt after the refresh", vm.prompt.value)
+        assertEquals("no action is in flight after the refresh", 0, vm.busyActions())
+        assertEquals("the blank is still unlisted", emptySet<String>(), vm.rows.value.shown())
+        assertEquals(setOf(old), keys())
+        assertEquals("the blank is still the open chat after the refresh", old, vm.selected.value)
+        assertEquals("the stored selection is still what it was", stored, saved.toList())
+        assertEquals(listOf("GET /api/sessions"), calls())
+    }
+
+    @Test
+    fun openDrawerDeleteCompletesWhileARetainedDetailGetIsHeld() = runTest {
+        routes["GET /api/sessions"] = listing() // the list leaves the archived chat out: the refresh reads it by id
+        deleteWhileTheRefreshIsHeld(
+            setup = {
+                addSession("apofis-old", "Archived on the server")
+                db.sessionDao().upsert(db.sessionDao().get("apofis-old")!!.copy(archived = true))
+            },
+            route = "GET /api/sessions/apofis-old",
+            answer = session("apofis-old", "Archived on the server", archived = true),
+        ) { old, next, vm ->
+            assertEquals(next, vm.selected.value)
+            assertEquals(setOf("apofis-old", next), keys())
+            assertEquals("Archived on the server", db.sessionDao().get("apofis-old")!!.title)
+            assertEquals("Replacement draft", connected.composer.current(next).draft)
+            assertEquals(listOf("GET /api/sessions", "GET /api/sessions/apofis-old"), calls())
+        }
+    }
+
+    /** Room's read of every chat row ([SessionDao.all]); in a drawer refresh it runs twice, the second time for the composer. */
+    private val allSessions = "SELECT * FROM SessionEntity"
+
+    /**
+     * The test's Main for [aRefreshThatReadItsKeysBeforeTheDeleteKeepsTheReplacementsFirstEdit]. Every coroutine of the view
+     * model runs on the test scheduler. Room uses a separate dispatcher on that scheduler, so its work runs only
+     * after the submitting Main step yields. Returning from the key read must therefore dispatch back through Main.
+     * Once [arm] was called for a job, that job's next resumption is held back until [release]: the coroutine then stands
+     * between two of its own steps, on no thread and holding nothing of the database. Other coroutines are not held, and
+     * after [release] that job's later resumptions run at once (the first draft kept it armed: the refresh's resumption
+     * after its own Room read in `reconcile` was held a second time until the watchdog's bound, and the test failed at
+     * "the park reached its bound" although every assertion on the behaviour had passed, `del-fix1-green`).
+     */
+    private class ParkingMain(private val onScheduler: CoroutineDispatcher) : CoroutineDispatcher() {
+        private val gate = Any()
+        private var armed = false
+        private var watched: Job? = null
+        private var held: Pair<CoroutineContext, Runnable>? = null
+
+        /** Counted down once a resumption is held. */
+        val parked = CountDownLatch(1)
+
+        /** Set when the hold reached its bound, which the test reads as its own failure. */
+        val timedOut = AtomicBoolean()
+
+        fun arm(job: Job) = synchronized(gate) {
+            watched = job
+            armed = true
+        }
+
+        /** Lets a held resumption run (once) and holds nothing more from then on; nothing runs when none is held. */
+        fun release() {
+            synchronized(gate) {
+                armed = false
+                val (context, block) = held ?: return
+                held = null
+                onScheduler.dispatch(context, block)
+            }
+        }
+
+        /** Holds nothing more from now on, whatever is armed. */
+        fun disarm() = synchronized(gate) { armed = false }
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            val hold = synchronized(gate) {
+                if (armed && held == null && context[Job] === watched) {
+                    held = context to block
+                    true
+                } else {
+                    false
+                }
+            }
+            if (hold) parked.countDown() else onScheduler.dispatch(context, block)
+        }
+    }
+
+    /**
+     * Astra first review, finding 1. After its requests a refresh reads every chat key and hands the set to the composer,
+     * which forgets the idle revisions of the keys it did not read. On the head under review that read and that pruning
+     * were two steps of one coroutine with a resumption between them, and the local Delete takes no repository lock, so
+     * it can replace the open never-sent chat in exactly that gap: the chat screen draws the replacement's field on a
+     * fresh revision, then the stale key set (read before the replacement existed) prunes that revision, and the user's
+     * first edit, sent with the drawn revision, is dropped as stale.
+     *
+     * Deterministic here without a hook: Room's second read of all rows arms [ParkingMain], which then holds the
+     * refresh's next resumption, the one after that read, while the Delete replaces the chat and the field is drawn
+     * (`Composer.current(next).revision` is what the chat screen's field is drawn from and sends each edit with). On the
+     * fixed tree the held resumption comes after the refresh's key-read transaction has committed, and on the head under
+     * review after its bare read, so on neither does the refresh hold a database transaction there: the Delete is never
+     * made to wait for it. Red on the head under review at "the replacement's first edit".
+     */
+    @Test
+    fun aRefreshThatReadItsKeysBeforeTheDeleteKeepsTheReplacementsFirstEdit() = runTest {
+        val parking = ParkingMain(StandardTestDispatcher(testScheduler))
+        val keyReads = AtomicInteger()
+        val watched = AtomicReference<Job?>()
+        db.close()
+        build(queryContext = StandardTestDispatcher(testScheduler), query = RoomDatabase.QueryCallback { sql, _ ->
+            // The refresh's second read of all rows: the one whose keys reach the composer.
+            if (sql == allSessions && watched.get() != null && keyReads.incrementAndGet() == 2) watched.get()?.let { parking.arm(it) }
+        })
+        scheduler = testScheduler
+        Dispatchers.setMain(parking)
+        routes["GET /api/sessions"] = listing()
+        val vm = vm()
+        val old = vm.selected.await { it != null }!!
+        drafted(vm, old)
+        vm.onOpen()
+        watched.set(vm.refreshJob)
+        // The bound of the park, counted from the park: after 10 s the refresh is let go and the test fails by that.
+        val watchdog = scope.launch {
+            parking.parked.await(HOLD_MS, TimeUnit.MILLISECONDS)
+            delay(HOLD_MS)
+            parking.timedOut.set(true)
+            parking.release()
+        }
+        try {
+            // Waited off the test thread: the refresh runs on the test scheduler, behind the parking dispatcher.
+            withContext(Dispatchers.Default) { assertTrue("the refresh reached the resumption after its key read", parking.parked.await(HOLD_MS, TimeUnit.MILLISECONDS)) }
+            advanceUntilIdle()
+            assertFalse("the refresh stands between two of its steps", vm.refreshJob!!.isCompleted)
+            vm.onLongPress(old)
+            vm.openDelete(requireNotNull(vm.prompt.value).token)
+            vm.confirmDelete(requireNotNull(vm.prompt.value).token)
+            // Waited off the test thread and bounded: a delete that needs the repository lock (the task base, the scaffold)
+            // waits for the parked refresh, which holds it, so this is where such a tree is red; the park is let go in the finally.
+            val replaced = withContext(Dispatchers.Default) { withTimeoutOrNull(HOLD_MS) { vm.selected.first { it != old }; true } }
+            assertTrue(
+                "the Delete replaced the chat while the refresh stood between its steps (one that needs the repository lock waits for the parked refresh)",
+                replaced == true,
+            )
+            val next = requireNotNull(vm.selected.value)
+            advanceUntilIdle()
+            assertNull("the Delete dialog closed while the refresh stood parked", vm.prompt.value)
+            assertEquals("no action is in flight", 0, vm.busyActions())
+            assertEquals("only the replacement is stored", setOf(next), keys())
+            assertEquals("the replacement selection was saved", next, saved.lastOrNull())
+            val drawn = connected.composer.current(next).revision // the replacement's field is drawn now
+            assertFalse("the refresh stayed parked until the field was drawn", parking.timedOut.get())
+            parking.release()
+            advanceUntilIdle()
+            refreshDone(vm)
+            advanceUntilIdle()
+            assertFalse("the refresh completed successfully", vm.refreshFailed.value)
+            assertEquals(listOf("GET /api/sessions"), calls()) // the refresh's own request, and nothing else
+            connected.composer.edit(next, "First keystroke", drawn)
+            assertEquals(
+                "the replacement's first edit, made on the revision its field was drawn from, applies",
+                "First keystroke", connected.composer.current(next).draft,
+            )
+        } finally {
+            watchdog.cancel()
+            parking.disarm()
+            parking.release() // on a failure too: the refresh must be able to end before the tear-down joins it
+        }
+        assertFalse("the park reached its bound", parking.timedOut.get())
+    }
+
+    /**
+     * Astra first review, finding 1, the ordering itself. The refresh's second read of all rows is gated where Room runs
+     * it (the query callback runs before the statement, on the thread about to execute it), and the Delete of the open
+     * never-sent chat is confirmed while the gate is held. With the read and the composer's pruning in one Room
+     * transaction, that transaction holds the database's write lock, so the Delete's own transaction waits for it: the
+     * dialog stays open and busy, the old chat stays open and no mark is set. Once the gate opens the refresh prunes the
+     * keys it read, which are those from before the replacement, and the Delete replaces the chat; the replacement's first
+     * edit applies. Read apart from the pruning (the head under review), the gate holds no transaction, so the Delete
+     * runs through it and closes its dialog: the red. The gate is released in the finally without waiting for the Delete
+     * first, so the fixed tree's transaction is never made to wait for this test.
+     */
+    @Test
+    fun theLocalDeleteWaitsForTheRefreshThatPrunesTheComposer() = runTest {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val keyReads = AtomicInteger()
+        db.close()
+        build(query = RoomDatabase.QueryCallback { sql, _ ->
+            if (sql == allSessions && keyReads.incrementAndGet() == 2) { // the refresh's second read of all rows
+                entered.countDown()
+                release.hold()
+            }
+        })
+        routes["GET /api/sessions"] = listing()
+        val vm = vm()
+        val old = vm.selected.await { it != null }!!
+        drafted(vm, old)
+        vm.onOpen()
+        try {
+            assertTrue("the refresh reached its key read", entered.await(HOLD_MS, TimeUnit.SECONDS))
+            vm.onDeleteRequest(old)
+            vm.confirmDelete(requireNotNull(vm.prompt.value).token)
+            withContext(Dispatchers.Default) { delay(300) } // a named negative wait
+            assertNotNull("the Delete waits for the refresh that is reading its keys: its dialog is still open", vm.prompt.value)
+            assertTrue("... and the dialog is busy", vm.prompt.value!!.busy)
+            assertEquals("the old chat is still the open one", old, vm.selected.value)
+            assertEquals("one action is in flight", 1, vm.busyActions())
+            assertFalse("a delete mark is left", isBeingDeleted(old))
+            assertEquals(listOf("GET /api/sessions"), calls())
+        } finally {
+            release.countDown()
+        }
+        vm.prompt.await { it == null }
+        refreshDone(vm)
+        val next = requireNotNull(vm.selected.value)
+        assertNotEquals(old, next)
+        assertNull(db.sessionDao().get(old))
+        assertEquals("only the replacement is stored", setOf(next), keys())
+        assertEquals("the replacement selection was saved", next, saved.lastOrNull())
+        assertEquals("no action is in flight", 0, vm.busyActions())
+        assertFalse("the refresh completed successfully", vm.refreshFailed.value)
+        assertEquals(listOf("GET /api/sessions"), calls()) // the refresh's own request, and nothing else
+        val drawn = connected.composer.current(next).revision // the replacement's field is drawn now
+        connected.composer.edit(next, "First keystroke", drawn)
+        assertEquals(
+            "the replacement's first edit, made on the revision its field was drawn from, applies",
+            "First keystroke", connected.composer.current(next).draft,
+        )
+    }
+
+    @Test
+    fun aNeverSentChatThatIsNotOpenIsDeletedLocallyToo() = runTest {
+        onTestScheduler()
+        addSession("apofis-a", "Open one")
+        val other = connected.repo.createLocalSession() // a never-sent chat that is not the open one
+        connected.composer.edit(other, "A draft")
+        val vm = vm(lastChat = "apofis-a")
+        advanceUntilIdle()
+        assertEquals("apofis-a", vm.selected.value)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        routes["GET /api/sessions"] = { request ->
+            entered.countDown()
+            release.hold()
+            listing("apofis-a")(request)
+        }
+        try {
+            vm.onOpen()
+            advanceUntilIdle()
+            assertTrue("drawer list GET arrived", entered.await(10, TimeUnit.SECONDS))
+            vm.onLongPress(other)
+            vm.openDelete(requireNotNull(vm.prompt.value).token)
+            vm.confirmDelete(requireNotNull(vm.prompt.value).token)
+            advanceUntilIdle()
+            assertNull("the Delete dialog closed while the list was still held", vm.prompt.value)
+            assertNull("the other chat is gone", db.sessionDao().get(other))
+            assertEquals("a chat that was not open is not replaced", setOf("apofis-a"), keys())
+            assertEquals("apofis-a", vm.selected.value)
+        } finally {
+            release.countDown()
+        }
+        withContext(Dispatchers.Default) { withTimeout(10_000) { requireNotNull(vm.refreshJob).join() } }
+        advanceUntilIdle()
+        assertFalse(vm.refreshFailed.value)
+        assertEquals(setOf("apofis-a"), keys())
+    }
+
+    @Test
+    fun cancellingTheDeleteBeforeItsBodyStartsRetiresIt() = runTest {
+        onTestScheduler()
+        val vm = vm()
+        val old = openBlank(vm)
+        val original = requireNotNull(db.sessionDao().get(old))
+        vm.onDeleteRequest(old)
+        val token = requireNotNull(vm.prompt.value).token
+        val parent = vm.viewModelScope.coroutineContext.job
+        val observers = parent.children.toSet()
+        vm.confirmDelete(token)
+        assertEquals(1, vm.busyActions())
+        assertTrue(requireNotNull(vm.prompt.value).busy)
+        val action = actionStartedBy(parent, observers)
+        action.cancel() // the drawer's owner cancels the action before the scheduler ran one line of its body
+        advanceUntilIdle()
+        assertTrue(action.isCompleted)
+        assertTrue("the drawer itself is alive", parent.isActive)
+        assertFalse("a cancelled action left its Delete dialog busy", requireNotNull(vm.prompt.value).busy)
+        assertEquals("a cancelled action is retired once", 0, vm.busyActions())
+        assertEquals(setOf(old), keys())
+        assertEquals(old, vm.selected.value)
+        assertEquals(original, db.sessionDao().get(old))
+        assertEquals("A draft", connected.composer.current(old).draft)
+        vm.dismiss(token) // idle again: it can be dismissed...
+        assertNull(vm.prompt.value)
+        // ... and asked again: the second confirmation deletes the chat.
+        vm.onDeleteRequest(old)
+        vm.confirmDelete(requireNotNull(vm.prompt.value).token)
+        advanceUntilIdle()
+        val next = requireNotNull(vm.selected.value)
+        assertNotEquals(old, next)
+        assertEquals(setOf(next), keys())
+        assertNull(vm.prompt.value)
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun cancellingTheDeleteWaitingForTheSelectionLockRetiresIt() = runTest {
+        onTestScheduler()
+        val vm = vm()
+        val first = openBlank(vm)
+        // A share's fresh chat holds the selection lock while its draft is filled (the hold is bounded and released below).
+        val parked = CompletableDeferred<Unit>()
+        val filling = async { vm.openFreshChatIf(first, { true }) { awaitReleaseOffTheScheduler(parked) } }
+        var token = 0L // the Delete dialog's, confirmed again below once it is idle
+        try {
+            advanceUntilIdle()
+            val old = requireNotNull(vm.selected.value) // the fresh chat: open, and never sent
+            assertNotEquals(first, old)
+            connected.composer.edit(old, "A draft")
+            advanceUntilIdle()
+            vm.onDeleteRequest(old)
+            token = requireNotNull(vm.prompt.value).token
+            val parent = vm.viewModelScope.coroutineContext.job
+            val observers = parent.children.toSet()
+            vm.confirmDelete(token)
+            advanceUntilIdle()
+            assertTrue("the confirmation waits for the selection lock", requireNotNull(vm.prompt.value).busy)
+            assertEquals(1, vm.busyActions())
+            val action = actionStartedBy(parent, observers)
+            assertTrue(action.isActive)
+            action.cancel()
+            advanceUntilIdle()
+            assertTrue(action.isCompleted)
+            assertFalse("a cancelled action left its Delete dialog busy", requireNotNull(vm.prompt.value).busy)
+            assertEquals(0, vm.busyActions())
+        } finally {
+            parked.complete(Unit) // on every exit: the share's fill never outlives the test
+        }
+        filling.await()
+        val old = requireNotNull(vm.selected.value) // the fresh chat: still open, and never sent
+        assertEquals(setOf(first, old), keys())
+        assertEquals(old, vm.selected.value)
+        vm.confirmDelete(token) // the same dialog, idle again
+        advanceUntilIdle()
+        assertNull(vm.prompt.value)
+        val next = requireNotNull(vm.selected.value)
+        assertNotEquals(old, next)
+        assertEquals(setOf(first, next), keys())
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun cancellingTheDeleteWhileItCommitsStillReplacesTheChat() = runTest {
+        db.close()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val deleting = CompletableDeferred<String>()
+        build(query = RoomDatabase.QueryCallback { sql, args ->
+            // deleteRow has returned. This callback runs inline before the next cascade statement.
+            if (sql.startsWith("DELETE FROM MessageEntity") && db.inTransaction()) {
+                deleting.complete(args.single().toString())
+                entered.countDown()
+                release.hold()
+            }
+        })
+        val vm = vm()
+        val old = vm.selected.await { it != null }!!
+        drafted(vm, old)
+        vm.onDeleteRequest(old)
+        val parent = vm.viewModelScope.coroutineContext.job
+        val observers = parent.children.toSet()
+        lateinit var action: Job
+        try {
+            vm.confirmDelete(requireNotNull(vm.prompt.value).token)
+            assertTrue("cascade never reached its second delete", entered.await(10, TimeUnit.SECONDS))
+            assertEquals(old, deleting.await())
+            action = actionStartedBy(parent, observers)
+            action.cancel()
+        } finally {
+            release.countDown()
+        }
+        withContext(Dispatchers.Default) {
+            withTimeout(10_000) { action.join() }
+            assertFalse("a cancelled action left its Delete dialog busy", vm.prompt.value?.busy == true)
+            val closed = kotlinx.coroutines.withTimeoutOrNull(10_000) {
+                vm.prompt.first { it == null }
+                true
+            }
+            if (closed != true) {
+                val oldRow = db.sessionDao().get(old)
+                throw AssertionError(
+                    "Delete prompt stayed open after cancellation: prompt=${vm.prompt.value}, " +
+                        "oldRow=$oldRow, selected=${vm.selected.value}, composerKeys=${connected.composer.keys}, " +
+                        "activeActions=${vm.busyActions()}, storedKeys=${keys()}",
+                )
+            }
+        }
+        val next = requireNotNull(vm.selected.value)
+        assertNotEquals(old, next)
+        assertNull(db.sessionDao().get(old))
+        assertEquals("the committed replacement is the only selected and stored chat", setOf(next), keys())
+        assertEquals(0, vm.busyActions())
+        // A Room emission can be reconciling the replacement under the selection mutex.
+        // Reopening the same chat proves the next selection can acquire it and finish.
+        val reopened = withContext(Dispatchers.Default) {
+            withTimeoutOrNull(10_000) { vm.selectTapped(next) { true } }
+        }
+        assertEquals("the replacement can be reopened after the cancelled Delete", true, reopened)
+        assertEquals(next, vm.reopened.value?.key)
+        connected.composer.edit(next, "Replacement draft")
+        assertEquals("Replacement draft", connected.composer.current(next).draft)
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun aCancelledDeleteInFlightLeavesItsDialogDismissible() = runTest {
+        addSession("apofis-a", "Trip to Lisbon")
+        val gate = CountDownLatch(1)
+        routes["DELETE /api/sessions/apofis-a"] = { gate.hold(); deleted("apofis-a")(it) }
+        val vm = vm()
+        vm.rows.await { it.chats().isNotEmpty() }
+        vm.onDeleteRequest("apofis-a")
+        val token = requireNotNull(vm.prompt.value).token
+        val parent = vm.viewModelScope.coroutineContext.job
+        val observers = parent.children.toSet()
+        vm.confirmDelete(token)
+        withContext(Dispatchers.Default) { withTimeout(60_000) { while (requests.none { it.method == "DELETE" }) delay(5) } }
+        assertTrue(isBeingDeleted("apofis-a"))
+        val action = actionStartedBy(parent, observers)
+        try {
+            action.cancel() // the drawer's owner cancels the action while its DELETE waits for the answer
+        } finally {
+            gate.countDown()
+        }
+        withContext(Dispatchers.Default) { withTimeout(60_000) { action.join() } }
+        withContext(Dispatchers.Default) { withTimeout(60_000) { while (isBeingDeleted("apofis-a")) delay(5) } }
+        assertFalse("a cancelled action left its Delete dialog busy", vm.prompt.value?.busy == true)
+        assertEquals("the same dialog, idle", token, vm.prompt.value?.token)
+        vm.dismiss(token)
+        assertNull(vm.prompt.value)
+        assertNotNull("nothing local was deleted", db.sessionDao().get("apofis-a"))
+        assertEquals("apofis-a", vm.selected.value)
+        assertEquals(listOf("DELETE /api/sessions/apofis-a"), calls())
+    }
+
+    /**
+     * Astra first review, finding 2, the refusals a test can reach: a token the flow no longer shows (its dialog was
+     * dismissed, or a newer prompt replaced it), a prompt of another kind, and a token already busy start no action and
+     * delete nothing, and the open prompt stays as it was; the live token is claimed once and its action runs once. A
+     * control, green before and after the fix.
+     *
+     * The refusal on the retry of a failed compare-and-set is not reached here: another writer would have to change the
+     * flow inside `act`'s own evaluation, which no test controls. The reset of `started` at every evaluation is carried
+     * from the B2H tree and has no witness of its own.
+     */
+    @Test
+    fun aStaleTokenOrAnotherKindStartsNoAction() = runTest {
+        onTestScheduler()
+        val vm = vm()
+        val old = openBlank(vm)
+        val original = requireNotNull(db.sessionDao().get(old))
+        vm.onDeleteRequest(old)
+        val dismissed = requireNotNull(vm.prompt.value).token
+        vm.dismiss(dismissed)
+        vm.onLongPress(old)
+        val sheet = requireNotNull(vm.prompt.value)
+        assertEquals(PromptKind.ACTIONS, sheet.kind)
+        val parent = vm.viewModelScope.coroutineContext.job
+        val observers = parent.children.toSet()
+        vm.confirmDelete(dismissed) // the dialog that was dismissed
+        vm.confirmRename(sheet.token, "Named") // the sheet is not a rename dialog...
+        vm.confirmDelete(sheet.token) // ...nor a delete dialog
+        assertEquals("a stale token or another kind starts no action", 0, vm.busyActions())
+        assertEquals("the open prompt is untouched", sheet, vm.prompt.value)
+        advanceUntilIdle()
+        assertTrue("no coroutine was launched", parent.children.none { it !in observers })
+        assertEquals("the chat is untouched", original, db.sessionDao().get(old))
+        assertEquals(setOf(old), keys())
+        assertEquals(old, vm.selected.value)
+        assertTrue(requests.isEmpty())
+        vm.openDelete(sheet.token)
+        val dialog = requireNotNull(vm.prompt.value)
+        vm.confirmDelete(dialog.token)
+        assertEquals("the live token is claimed", 1, vm.busyActions()) // the claim is synchronous; the action is in flight until the scheduler runs
+        assertTrue(requireNotNull(vm.prompt.value).busy)
+        vm.confirmDelete(dialog.token)
+        assertEquals("a busy token is not claimed twice", 1, vm.busyActions())
+        advanceUntilIdle()
+        val next = requireNotNull(vm.selected.value)
+        assertNotEquals(old, next)
+        assertEquals(setOf(next), keys())
+        assertNull(vm.prompt.value)
+        assertEquals("one action ran and was retired", 0, vm.busyActions())
+        assertTrue(requests.isEmpty())
+    }
+
+    /**
+     * Astra first review, finding 2, the token ownership of the retirement. An action cancelled while its request waits
+     * ends without an outcome, and the handler that retires it releases only the busy state of its own token's prompt: a
+     * newer prompt open at that moment, busy with an action of its own, stays busy until that action ends. The newer
+     * action is a second Delete: it waits for the selection lock, which the cancelled one holds until its cleanup has run
+     * (`ChatRepository.endDelete` takes the repository lock), so the retirement is observed before the second request goes
+     * out, by order and not by timing. A pin cannot be the newer action: it holds the repository lock while its PATCH is
+     * out, and the cancelled Delete's cleanup waits for that same lock, so the cancelled action cannot end while a pin's
+     * request is out (the first draft of this test assumed it could and was red at "the cancelled action ended"). The
+     * cancelled request's gate opens right after the cancel, as in [aCancelledDeleteInFlightLeavesItsDialogDismissible]:
+     * a cancelled call ends with its answer here. Green before the fix as well (the head under review had no handler);
+     * it is the witness of the handler's token check (a break: the check removed).
+     */
+    @Test
+    fun aCancelledActionsRetirementLeavesANewerBusyPromptAlone() = runTest {
+        addSession("apofis-a", "Trip to Lisbon")
+        addSession("apofis-b", "Bike repair", active = clock.get() / 1000.0 - 60)
+        val firstGate = CountDownLatch(1)
+        val secondGate = CountDownLatch(1)
+        routes["DELETE /api/sessions/apofis-a"] = { firstGate.hold(); deleted("apofis-a")(it) }
+        routes["DELETE /api/sessions/apofis-b"] = { secondGate.hold(); deleted("apofis-b")(it) }
+        val vm = vm()
+        vm.rows.await { it.chats().isNotEmpty() }
+        vm.onDeleteRequest("apofis-a")
+        val parent = vm.viewModelScope.coroutineContext.job
+        val observers = parent.children.toSet()
+        // From the first confirmation on (its request holds the first gate) the finally opens both gates, whatever fails.
+        try {
+            vm.confirmDelete(requireNotNull(vm.prompt.value).token)
+            withContext(Dispatchers.Default) { withTimeout(60_000) { while (requests.none { it.method == "DELETE" }) delay(5) } }
+            val action = actionStartedBy(parent, observers)
+            assertTrue(action.isActive)
+            val first = requireNotNull(vm.prompt.value)
+            assertTrue(first.busy)
+            vm.onDeleteRequest("apofis-b")
+            val claimed = requireNotNull(vm.prompt.value)
+            assertNotEquals(first.token, claimed.token)
+            assertEquals("apofis-b", claimed.key)
+            vm.confirmDelete(claimed.token)
+            val second = requireNotNull(vm.prompt.value)
+            assertTrue("the second confirmation is busy", second.busy)
+            val next = actionStartedBy(parent, observers + action)
+            assertTrue("both actions exist before cancellation", action.isActive && next.isActive)
+            action.cancel()
+            firstGate.countDown()
+            withContext(Dispatchers.Default) { withTimeout(10_000) { action.join() } }
+            assertEquals("one action is in flight, the newer one", 1, vm.busyActions())
+            assertEquals("the newer prompt stays busy while its own action runs", second, vm.prompt.value)
+            secondGate.countDown()
+            withContext(Dispatchers.Default) { withTimeout(10_000) { next.join() } }
+        } finally {
+            firstGate.countDown()
+            secondGate.countDown()
+        }
+        assertNull("the newer prompt closed when its own Delete succeeded", vm.prompt.value)
+        assertEquals("no action is in flight", 0, vm.busyActions())
+        assertNotNull("the first chat is untouched by the cancelled Delete", db.sessionDao().get("apofis-a"))
+        assertNull("the second chat is deleted", db.sessionDao().get("apofis-b"))
+        assertFalse("no delete mark is left", isBeingDeleted("apofis-a") || isBeingDeleted("apofis-b"))
+        assertEquals(listOf("DELETE /api/sessions/apofis-a", "DELETE /api/sessions/apofis-b"), calls())
+    }
+
+    @Test
+    fun aNeverSentChatWithAQueuedSendIsDeletedByTheOrdinaryPath() = runTest {
+        val vm = vm()
+        val old = vm.selected.await { it != null }!!
+        connected.sendQueue.enqueue(old, "hello") // stored before the Delete: the send's row commits first
+        assertEquals(1, db.pendingSendDao().rows(old).size)
+        drafted(vm, old)
+        val locked = CompletableDeferred<Unit>()
+        val held = CompletableDeferred<Unit>()
+        val lock = launch(Dispatchers.IO) { withRepositoryLock { locked.complete(Unit); awaitRelease(held) } }
+        try {
+            locked.await() // held as a refresh holds it: a delete that needs the repository waits for it
+            vm.onDeleteRequest(old)
+            vm.confirmDelete(requireNotNull(vm.prompt.value).token)
+            withContext(Dispatchers.Default) { delay(300) } // a named negative wait
+            assertTrue("the Delete dialog is still open: the delete waits for the repository", vm.prompt.value != null)
+            assertTrue("... and is busy", vm.prompt.value!!.busy)
+            assertNotNull(db.sessionDao().get(old))
+            assertEquals(1, db.pendingSendDao().rows(old).size)
+            assertEquals(old, vm.selected.value)
+        } finally {
+            held.complete(Unit)
+        }
+        withContext(Dispatchers.Default) { withTimeout(60_000) { lock.join() } }
+        vm.prompt.await { it == null }
+        val next = vm.selected.await { it != old }!!
+        assertNull(db.sessionDao().get(old))
+        assertEquals("the queued send went with its chat", 0, db.pendingSendDao().rows(old).size)
+        assertEquals(setOf(next), keys())
+        assertTrue("nothing was sent, created or deleted on the server", requests.isEmpty())
+    }
+
+    @Test
+    fun aCreateStartedChatIsDeletedOnlyAfterItsServerDelete() = runTest {
+        val vm = vm()
+        val old = vm.selected.await { it != null }!!
+        db.sessionDao().upsert(db.sessionDao().get(old)!!.copy(createStarted = true)) // its create may have reached the server
+        val refusals = AtomicLong()
+        routes["DELETE /api/sessions/$old"] = { request ->
+            if (refusals.getAndIncrement() == 0L) MockResponse.Builder().code(500).build() else deleted(old)(request)
+        }
+        drafted(vm, old)
+        vm.onDeleteRequest(old)
+        val token = requireNotNull(vm.prompt.value).token
+        vm.confirmDelete(token)
+        assertEquals(ActionError.FAILED, vm.prompt.await { it?.error != null }!!.error)
+        assertNotNull("a refused DELETE keeps the chat", db.sessionDao().get(old))
+        assertEquals(old, vm.selected.value)
+        assertEquals(listOf("DELETE /api/sessions/$old"), calls())
+        vm.confirmDelete(token)
+        vm.prompt.await { it == null }
+        val next = vm.selected.await { it != old }!!
+        assertNull(db.sessionDao().get(old))
+        assertEquals(setOf(next), keys())
+        assertEquals(listOf("DELETE /api/sessions/$old", "DELETE /api/sessions/$old"), calls())
+    }
+
+    @Test
+    fun aRunAppearingBeforeTheConfirmTakesTheRunAwarePath() = runTest {
+        val vm = vm()
+        val old = vm.selected.await { it != null }!!
+        drafted(vm, old)
+        vm.onDeleteRequest(old)
+        val prompt = vm.prompt.value!!
+        assertFalse(prompt.running)
+        db.activeRunDao().upsert(ActiveRunEntity("run_a", old, null, "running", 1L))
+        vm.confirmDelete(prompt.token)
+        val shown = vm.prompt.await { it?.running == true && !it.busy }!! // a new prompt: the run was not mentioned
+        assertNotEquals(prompt.token, shown.token)
+        assertTrue("nothing was stopped or deleted before the user saw the warning", requests.isEmpty())
+        assertNotNull(db.sessionDao().get(old))
+        routes["POST /v1/runs/run_a/stop"] = ok("""{"run_id":"run_a","status":"stopping"}""")
+        vm.confirmDelete(shown.token)
+        vm.prompt.await { it == null }
+        val next = vm.selected.await { it != old }!!
+        assertNull(db.sessionDao().get(old))
+        assertEquals(setOf(next), keys())
+        assertEquals(listOf("POST /v1/runs/run_a/stop"), calls()) // stopped, then deleted here: never sent, so no DELETE
+    }
+
+    @Test
+    fun aSendStoredAfterTheLocalDeleteFindsNoChat() = runTest {
+        val vm = vm()
+        val old = vm.selected.await { it != null }!!
+        val composer = connected.composer
+        composer.edit(old, "hello")
+        // Drafted before the wait: an undrafted blank is no history row on the B2H tree (the integration keeps this order).
+        vm.rows.await { it.chats().any { c -> c.key == old } }
+        val parked = CompletableDeferred<Unit>()
+        val claiming = CompletableDeferred<Unit>()
+        val send = composer.sendWithImages(old) { t, _ ->
+            claiming.complete(Unit)
+            awaitRelease(parked) // the send reaches the repository once the test lets it, or when the hold's bound passes
+            connected.repo.send(old, t)
+        }!!
+        lateinit var next: String
+        try {
+            claiming.await()
+            assertTrue(composer.current(old).sending)
+            vm.onDeleteRequest(old)
+            vm.confirmDelete(requireNotNull(vm.prompt.value).token)
+            vm.prompt.await { it == null }
+            next = vm.selected.await { it != old }!!
+            assertNull(db.sessionDao().get(old))
+            assertEquals(setOf(next), keys())
+        } finally {
+            parked.complete(Unit)
+        }
+        withContext(Dispatchers.Default) { withTimeout(60_000) { send.join() } }
+        assertEquals("no orphan pending row", 0, db.pendingSendDao().rows(old).size)
+        assertEquals("no create, no run, no DELETE", emptyList<String>(), calls())
+        assertFalse("the failed send brought no entry back", old in composer.keys)
+        assertEquals("", composer.current(next).draft)
+        assertEquals(0, vm.busyActions())
+    }
+
+    /** The database becomes a file on disk: the graph can be closed and opened again on the same rows ([restart]). */
+    private fun restartable(name: String) {
+        db.close()
+        build(file = name)
+    }
+
+    /** The process restarted: every view model ends, the connection's database closes and a new graph opens the same file. */
+    private fun restart() {
+        val name = requireNotNull(fileName) { "restart needs a file-backed database" }
+        val scopes = created.map { it.viewModelScope.coroutineContext.job }
+        store.clear()
+        runBlocking { withTimeout(60_000) { scopes.joinAll() } }
+        follower.pauseAll()
+        db.close()
+        build(file = name)
+    }
+
+    /** The selection's collector stored [key] through the real preference path. */
+    private suspend fun stored(prefs: Preferences, key: String) =
+        withContext(Dispatchers.Default) { withTimeout(60_000) { while (prefs.lastChat != key) delay(5) } }
+
+    @Test
+    fun afterARestartTheOpenReplacementIsRestoredFromTheStoredKey() = runTest {
+        restartable("restart-restore.db")
+        val prefs = Preferences(ApplicationProvider.getApplicationContext())
+        prefs.lastChat = null
+        val vm = vm(onSelected = { prefs.lastChat = it }) // the app's drawer stores each selection as this one does
+        val old = vm.selected.await { it != null }!!
+        stored(prefs, old)
+        drafted(vm, old)
+        vm.onDeleteRequest(old)
+        vm.confirmDelete(requireNotNull(vm.prompt.value).token)
+        vm.prompt.await { it == null }
+        val next = vm.selected.await { it != old }!!
+        stored(prefs, next)
+        restart()
+        val again = vm(lastChat = prefs.lastChat, onSelected = { prefs.lastChat = it })
+        assertEquals("the replacement is open again", next, again.selected.await { it != null })
+        assertEquals(setOf(next), keys())
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun aRestartOnAStaleStoredKeyMakesNoSecondReplacement() = runTest {
+        restartable("restart-stale.db")
+        val prefs = Preferences(ApplicationProvider.getApplicationContext())
+        prefs.lastChat = null
+        val vm = vm(onSelected = { prefs.lastChat = it })
+        val old = vm.selected.await { it != null }!! // an empty phone: a fresh blank is open
+        stored(prefs, old)
+        drafted(vm, old)
+        addSession("apofis-a", "Older chat", active = clock.get() / 1000.0 - 60) // another chat, older than any blank
+        vm.rows.await { it.chats().size == 2 }
+        vm.onDeleteRequest(old)
+        vm.confirmDelete(requireNotNull(vm.prompt.value).token)
+        vm.prompt.await { it == null }
+        val next = vm.selected.await { it != old }!!
+        // The process died between the database commit and the preference write: the stored key is the deleted chat's.
+        prefs.lastChat = old
+        restart()
+        val again = vm(lastChat = prefs.lastChat, onSelected = { prefs.lastChat = it })
+        assertEquals("a stored key that names a chat gone opens the newest chat, the replacement", next, again.selected.await { it != null })
+        assertEquals("no second replacement was made", setOf("apofis-a", next), keys())
+        stored(prefs, next)
+    }
+
+    @Test
+    fun aRenameAndAChoiceChangeAfterTheDeleteStoreNothing() = runTest {
+        val vm = vm()
+        val old = vm.selected.await { it != null }!!
+        drafted(vm, old)
+        // First order: a rename lands, then the chat is deleted with its title.
+        connected.repo.rename(old, "Named blank") // never sent: no request
+        assertEquals("Named blank", db.sessionDao().get(old)!!.title)
+        vm.onDeleteRequest(old)
+        vm.confirmDelete(requireNotNull(vm.prompt.value).token)
+        vm.prompt.await { it == null }
+        val next = vm.selected.await { it != old }!!
+        assertNull(db.sessionDao().get(old))
+        assertEquals(setOf(next), keys())
+        // Second order: a rename and a choice change that find the chat gone write nothing back.
+        connected.repo.rename(old, "Late title")
+        connected.repo.setChoice(old, ChatModel(model = "m"))
+        assertNull("a rename of the deleted chat stored nothing", db.sessionDao().get(old))
+        assertEquals(setOf(next), keys())
+        assertTrue(requests.isEmpty())
     }
 
     @Test
