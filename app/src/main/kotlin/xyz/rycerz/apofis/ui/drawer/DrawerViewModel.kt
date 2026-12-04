@@ -499,7 +499,8 @@ class DrawerViewModel(
     override fun confirmDelete(token: Long) = act(token, PromptKind.DELETE) { p ->
         ops.withLock {
             if (p.key in leavingFlow.value) throw IllegalArgumentException("being left") // its leave owns the Delete
-            if (!deleteNeverSent(p.key)) deleteChat(p.key, p.running)
+            if (deleteNeverSent(p.key)) return@withLock
+            deleteChat(p.key, p.running)
             if (selectedFlow.value == p.key) openNew()
         }
     }
@@ -512,9 +513,11 @@ class DrawerViewModel(
      * is deleted; false, nothing changed, when it is not such a chat.
      */
     private suspend fun deleteNeverSent(key: String): Boolean = withContext(NonCancellable) {
-        val fresh = if (selectedFlow.value == key) newSessionId() else null
-        if (!repo.deleteNeverSent(key, replacement = fresh)) return@withContext false
-        if (fresh != null) selectedFlow.value = fresh
+        if (selectedFlow.value == key) {
+            val destination = repo.deleteNeverSentAndLand(key) { composer.isProtected(it) || it in leavingFlow.value }
+                ?: return@withContext false
+            selectedFlow.value = destination
+        } else if (!repo.deleteNeverSent(key)) return@withContext false
         composer.remove(key)
         true
     }
