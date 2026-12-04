@@ -153,7 +153,11 @@ class ChatRepository(
         }.distinctUntilChanged().flowOn(Dispatchers.Default) // mapped off the collector's (main) thread
     }
 
-    /** [onCached] gets every cached chat's key once the list is stored, still under the lock, so no chat is created meanwhile. */
+    /**
+     * [onCached] gets every cached chat's key once the list is stored, still under the lock, so no chat is created
+     * meanwhile, and in the same Room transaction as the read of those keys: [deleteNeverSent] replaces a chat without
+     * the lock, so the composer must prune exactly the keys that were read, never a snapshot older than a replacement.
+     */
     suspend fun refreshSessions(onCached: (Set<String>) -> Unit = {}): Unit = lock.withLock {
         val listed = LinkedHashMap<String, SessionDto>() // the first answer for each id seen in this refresh
         var offset = 0
@@ -220,7 +224,13 @@ class ChatRepository(
             }
         }
         if (active()) {
-            onCached(sessionDao.all().mapTo(HashSet()) { it.key })
+            // One transaction: [deleteNeverSent] inserts a replacement without the lock, and a key set read apart from
+            // the pruning could drop the revision of a replacement the chat screen has drawn already (its first edit
+            // would be dropped as stale). [onCached] only prunes in memory, so nothing waits while the write lock is
+            // held.
+            db.withTransaction {
+                if (active()) onCached(sessionDao.all().mapTo(HashSet()) { it.key })
+            }
             refreshes.update { it + 1 }
         }
     }
@@ -344,16 +354,14 @@ class ChatRepository(
 
     suspend fun createLocalSession(): String = lock.withLock {
         ensureOpen()
-        val id = newSessionId()
-        sessionDao.upsert(
-            SessionEntity(
-                key = id, currentId = id, lineageIds = "", title = null, pinned = false, archived = false,
-                startedAt = now() / 1000.0, lastActiveAt = null, messageCount = 0, preview = null, stale = false,
-                existsOnServer = false,
-            ),
-        )
-        id
+        newSessionId().also { sessionDao.upsert(freshSession(it)) }
     }
+
+    /** The row of a new ordinary chat: nothing sent, nothing chosen, not on the server. */
+    private fun freshSession(id: String) = SessionEntity(
+        key = id, currentId = id, lineageIds = "", title = null, pinned = false, archived = false,
+        startedAt = now() / 1000.0, lastActiveAt = null, messageCount = 0, preview = null, stale = false, existsOnServer = false,
+    )
 
     /**
      * Replaces the never-created, empty local chat [key] by the same row under [newKey] (its model choice, title, pin and
@@ -399,6 +407,48 @@ class ChatRepository(
     /** Ends [beginDelete]; after a failed delete the chat can send again (drain the queue to send what waited). */
     suspend fun endDelete(sessionKey: String) = lock.withLock {
         deleting -= sessionKey
+    }
+
+    /**
+     * The Delete of a chat that was never sent to the server: [delete] without the lock, so without waiting for any
+     * request in flight, in one short Room transaction. [sessionKey] goes with everything of it (`SessionDao.delete`)
+     * when its row, read in that transaction, is still a never-created chat holding nothing: neither
+     * [SessionEntity.existsOnServer] nor [SessionEntity.createStarted], no message, pending send or run. With
+     * [replacement], a fresh ordinary chat (the row [createLocalSession] makes) is inserted in the same transaction, so
+     * the chat shown in its place is never missing. [replacement] must be another key. Its own is refused before
+     * anything changes (IllegalArgumentException). A key that is taken already is refused by the insert itself, which
+     * aborts (`SessionDao.insertNew`, a SQLiteConstraintException): the transaction rolls back, so the deletion of this
+     * chat is undone with it and both chats are as they were. That failure is never a `false`: false says that this
+     * chat is none such, and the caller would then delete it the server-first way. True when the chat was deleted;
+     * false, with nothing changed, when its row is gone or is not such a chat: the caller then takes the server-first
+     * [delete].
+     *
+     * Nothing else is ordered by the lock here, so the transaction itself is what orders this against the other writers
+     * of the row and of its pending sends, each of which reads inside a transaction or writes one row (SQLite runs one
+     * writer at a time). A send being stored ([SendQueue.store]) is committed before and is a pending row seen here, or
+     * its transaction finds the chat gone and stores nothing. A chat being created on the server has
+     * [SessionEntity.createStarted] written first, under the lock and before its request, so it is never taken for one
+     * that was never sent, after a restart as before. [update], [changeChoice] and [replaceEmptyLocal] read the row
+     * inside a transaction, so no stale copy of it is written back over the deletion; a refresh writes server rows only.
+     * [afterDelete] runs once the chat's rows are gone.
+     */
+    suspend fun deleteNeverSent(sessionKey: String, replacement: String? = null): Boolean {
+        requireAppKey(sessionKey)
+        require(replacement == null || replacement != sessionKey) { "the replacement is the deleted chat" }
+        val gone = db.withTransaction {
+            ensureOpen()
+            val row = sessionDao.get(sessionKey) ?: return@withTransaction false
+            if (row.existsOnServer || row.createStarted || db.messageDao().hasRows(sessionKey) || db.pendingSendDao().rows(sessionKey).isNotEmpty() ||
+                db.activeRunDao().allForSession(sessionKey).isNotEmpty()
+            ) {
+                return@withTransaction false
+            }
+            sessionDao.delete(sessionKey)
+            if (replacement != null) sessionDao.insertNew(freshSession(replacement))
+            true
+        }
+        if (gone) afterDelete()
+        return gone
     }
 
     /**
@@ -459,8 +509,9 @@ class ChatRepository(
     /**
      * Applies [change] to the chat's stored model choice on this phone only (no server call); sends stored from now on
      * carry it, and a [send] started after this call waits for it. The read and the write are one critical section
-     * (under the choice lock, then the repository lock), so two changes never undo each other, whoever makes them. A
-     * name over [MAX_CHOICE_CHARS] is refused (IllegalArgumentException): the size margins of a send assume it. A
+     * (under the choice lock, then the repository lock), so two changes never undo each other, whoever makes them, and
+     * one Room transaction, so a chat deleted meanwhile (the local [deleteNeverSent] takes no lock) is not written back.
+     * A name over [MAX_CHOICE_CHARS] is refused (IllegalArgumentException): the size margins of a send assume it. A
      * missing chat is left alone.
      */
     suspend fun changeChoice(sessionKey: String, change: (ChatModel) -> ChatModel) {
@@ -468,10 +519,12 @@ class ChatRepository(
         choiceChanges.withLock {
             lock.withLock {
                 ensureOpen()
-                val session = sessionDao.get(sessionKey) ?: return
-                val choice = change(session.choice())
-                requireShortNames(choice)
-                sessionDao.upsert(session.copy(model = choice.model, provider = choice.provider, reasoning = choice.reasoning, fast = choice.fast))
+                db.withTransaction {
+                    val session = sessionDao.get(sessionKey) ?: return@withTransaction
+                    val choice = change(session.choice())
+                    requireShortNames(choice)
+                    sessionDao.upsert(session.copy(model = choice.model, provider = choice.provider, reasoning = choice.reasoning, fast = choice.fast))
+                }
             }
         }
     }
@@ -517,7 +570,11 @@ class ChatRepository(
         throw ApiError.Protocol
     }
 
-    /** Patches the server (only for server-backed chats), then applies [change] to the freshly read local row. */
+    /**
+     * Patches the server (only for server-backed chats), then applies [change] to the freshly read local row, reading
+     * it and writing it in one Room transaction: a chat deleted meanwhile (the local [deleteNeverSent] takes no lock)
+     * is not written back.
+     */
     private suspend fun update(sessionKey: String, patch: suspend (String) -> Unit, change: (SessionEntity) -> SessionEntity) {
         requireAppKey(sessionKey)
         lock.withLock {
@@ -525,7 +582,7 @@ class ChatRepository(
             val session = sessionDao.get(sessionKey) ?: return
             if (session.existsOnServer) patch(session.currentId)
             ensureOpen()
-            sessionDao.upsert(change(sessionDao.get(sessionKey) ?: return))
+            db.withTransaction { sessionDao.upsert(change(sessionDao.get(sessionKey) ?: return@withTransaction)) }
         }
     }
 
