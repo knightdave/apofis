@@ -128,6 +128,7 @@ jobs:
           keystore="$private/apofis.jks"
           trap 'rm -f "$keystore"; rmdir "$private" 2>/dev/null || true' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$keystore"
+          unset KEYSTORE_BASE64
           export APOFIS_KEYSTORE_FILE="$keystore"
           ./gradlew assembleRelease
 
@@ -153,8 +154,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/release-lock.sh acquire
 
-      # Critical section: stale versionCode check and publication. The timeout keeps a
-      # live holder well under the lock's 20 minute stale age.
+      # The 15 minute timeout begins when publication starts. A delayed runner or
+      # remote request can outlive the 20 minute lock lease.
       - name: Publish release
         timeout-minutes: 15
         env:
