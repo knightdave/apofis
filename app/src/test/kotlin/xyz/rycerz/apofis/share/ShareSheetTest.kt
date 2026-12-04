@@ -111,12 +111,12 @@ internal const val SHARED_B = "apofis-b"
 /**
  * The app's chat route over [TemporaryFixture]'s database and server, through a real container connected to it: as
  * AppNav does, one route and one view model owner per connection, so a switch shows the new connection's chat.
- * [composeRule] makes the rule; the default is the plain rule, whose composition runs unconfined. [ShareSheetTest]
- * passes one whose composition is queued on its own clock (see there).
+ * [composeRule] is the rule; the default is the plain rule, whose composition runs unconfined. [ShareSheetTest] passes
+ * one whose composition is queued on its own clock (see there).
  */
-abstract class ShareFixture(composeRule: () -> ComposeContentTestRule = { createComposeRule() }) : TemporaryFixture() {
+abstract class ShareFixture(composeRule: ComposeContentTestRule = createComposeRule()) : TemporaryFixture() {
     @get:Rule
-    val rule = composeRule()
+    val rule = composeRule
 
     protected val app: Application = ApplicationProvider.getApplicationContext()
     private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
@@ -308,7 +308,7 @@ private fun queuedRule(): ComposeContentTestRule =
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [37])
-class ShareSheetTest : ShareFixture({ queuedRule() }) {
+class ShareSheetTest : ShareFixture(queuedRule()) {
     private val accept get() = str(R.string.share_accept)
     private val cancel get() = str(R.string.share_cancel)
     private val title get() = str(R.string.share_title)
