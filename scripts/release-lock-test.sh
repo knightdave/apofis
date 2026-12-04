@@ -65,6 +65,8 @@ run() {
 sha() { sed -n 's/^LOCK_SHA=//p' "$tmp/env.$1" 2>/dev/null | tail -1; }
 tree() { sed -n 's/^LOCK_TREE=//p' "$tmp/env.$1" 2>/dev/null | tail -1; }
 said() { grep -c -- "$2" "$tmp/out.$1" 2>/dev/null || true; }
+# said_any <run> <text>: 1 when the run's output holds the text at least once (a line a waiting lock prints on every poll)
+said_any() { [ "$(said "$@")" -ge 1 ] && echo 1 || echo 0; }
 
 ### A free lock is taken, and released into a marker that stays
 at 0
@@ -226,7 +228,7 @@ no_date() {
     check "  no update is attempted" "$(calls PATCH)" "$before"
     check "  the ref is unchanged" "$(ref)" "$bad"
     check "  the output calls it neither a released marker nor a lock with a valid author date" \
-        "$(said "$who" 'neither a released marker nor a lock with a valid author date')" 1
+        "$(said_any "$who" 'neither a released marker nor a lock with a valid author date')" 1
     check "  and never a lock held for some seconds" "$(said "$who" 'Publish lock held by')" 0
 }
 no_date 120000 'dated @0' '@0' q1
@@ -244,7 +246,7 @@ check "a lock without an author is not taken over" "$(run q6 acquire LOCK_WAIT_S
 check "  no update is attempted" "$(calls PATCH)" "$before"
 check "  the ref is unchanged" "$(ref)" "$bad"
 check "  the output calls it neither a released marker nor a lock with a valid author date" \
-    "$(said q6 'neither a released marker nor a lock with a valid author date')" 1
+    "$(said_any q6 'neither a released marker nor a lock with a valid author date')" 1
 check "  and never a lock held for some seconds" "$(said q6 'Publish lock held by')" 0
 at 126000
 fresh
