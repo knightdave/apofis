@@ -1,110 +1,230 @@
 #!/bin/sh
-# Self-test for release-lock.sh with a fake gh API and a virtual clock: date reads
-# it, sleep advances it by 60 s and can release the holder's lock at a set time.
+# Self-test for release-lock.sh with the fake GitHub CLI of scripts/fake-gh.py and a virtual clock: date reads
+# it, sleep advances it by 60 s and, at a set time, runs what a job of the workflow before W22 did on release
+# (it deleted the ref). The fake's hook moves the ref just before a chosen update, a takeover that lands first.
 set -eu
-lock="$(cd "$(dirname "$0")" && pwd)/release-lock.sh"
+here="$(cd "$(dirname "$0")" && pwd)"
+lock="$here/release-lock.sh"
+fake_gh="$here/fake-gh.py"
 tmp="$(mktemp -d)"
-trap 'rm -f "$tmp"/bin/* "$tmp"/obj/*; rmdir "$tmp"/bin "$tmp"/obj; rm -f "$tmp"/*; rmdir "$tmp"' EXIT
-mkdir "$tmp/bin" "$tmp/obj"
+trap 'rm -f "$tmp"/bin/* "$tmp"/state/*.json "$tmp"/state/*.jsonl "$tmp"/state/blobs/*; rmdir "$tmp"/state/blobs "$tmp"/state "$tmp"/bin; rm -f "$tmp"/*; rmdir "$tmp"' EXIT
+mkdir "$tmp/bin" "$tmp/state"
 REAL_DATE="$(command -v date)"
-export FAKE="$tmp" REAL_DATE PATH="$tmp/bin:$PATH"
-export GITHUB_REPOSITORY=o/r GITHUB_SHA=base GITHUB_RUN_ID=1 LOCK_POLL_SECONDS=60
-echo 0 > "$tmp/clock"; echo 0 > "$tmp/n"
+export FAKE="$tmp" FAKE_GH_STATE="$tmp/state" REAL_DATE PATH="$tmp/bin:$PATH"
 
+cat > "$tmp/bin/gh" <<END
+#!/bin/sh
+exec python3 -I "$fake_gh" "\$@"
+END
 cat > "$tmp/bin/date" <<'END'
 #!/bin/sh
 for a; do [ "$a" = -d ] && exec "$REAL_DATE" "$@"; done
 exec "$REAL_DATE" -d "@$(cat "$FAKE/clock")" "$@"
 END
-cat > "$tmp/bin/sleep" <<'END'
+cat > "$tmp/bin/sleep" <<END
 #!/bin/sh
-now=$(( $(cat "$FAKE/clock") + 60 )); echo "$now" > "$FAKE/clock"
-if [ -f "$FAKE/release_at" ] && [ "$now" -ge "$(cat "$FAKE/release_at")" ]; then
-    rm -f "$FAKE/ref" "$FAKE/release_at"
+now=\$(( \$(cat "\$FAKE/clock") + 60 )); echo "\$now" > "\$FAKE/clock"
+if [ -f "\$FAKE/release_at" ] && [ "\$now" -ge "\$(cat "\$FAKE/release_at")" ]; then
+    rm -f "\$FAKE/release_at"
+    python3 -I "$fake_gh" admin unref locks/publish
 fi
 END
-# Objects: obj/<sha> holds the author date, then the parent. ref holds the lock sha.
-cat > "$tmp/bin/gh" <<'END'
-#!/bin/sh
-shift; m=GET; path=; jq=; fields=
-while [ $# -gt 0 ]; do case $1 in
-    -X) m=$2; shift 2 ;;
-    -f|-F) [ "$m" = GET ] && m=POST; fields="$fields
-$2"; shift 2 ;;
-    --jq) jq=$2; shift 2 ;;
-    *) path=$1; shift ;;
-esac; done
-f() { printf '%s\n' "$fields" | awk -v k="$1=" 'index($0, k) == 1 { print substr($0, length(k) + 1) }'; }
-mkobj() { n=$(( $(cat "$FAKE/n") + 1 )); echo "$n" > "$FAKE/n"; printf '%s\n%s\n' "$1" "$2" > "$FAKE/obj/c$n"; echo "c$n"; }
-ref="$FAKE/ref"
-case "$m $path" in
-"POST repos/o/r/git/commits") mkobj "$(f 'author[date]')" "$(f 'parents[]')" ;;
-"GET repos/o/r/git/commits/"*)
-    sha=${path##*/}
-    case $jq in
-    .tree.sha) echo tree ;;
-    *) [ -f "$FAKE/obj/$sha" ] && sed -n 1p "$FAKE/obj/$sha" ;;
-    esac ;;
-"GET repos/o/r/git/ref/locks/publish") [ -f "$ref" ] && cat "$ref" ;;
-"POST repos/o/r/git/refs") [ ! -f "$ref" ] && f sha > "$ref" ;;
-"PATCH repos/o/r/git/refs/locks/publish")
-    [ -f "$ref" ] || exit 1
-    if [ -f "$FAKE/race" ]; then # another breaker wins just before this update
-        rm "$FAKE/race"; mkobj "$("$REAL_DATE" -u -d "@$(cat "$FAKE/clock")" +%Y-%m-%dT%H:%M:%SZ)" x > "$ref"; exit 1
-    fi
-    new=$(f sha)
-    [ "$(sed -n 2p "$FAKE/obj/$new")" = "$(cat "$ref")" ] && echo "$new" > "$ref" ;;
-"DELETE repos/o/r/git/refs/locks/publish") [ -f "$ref" ] && rm "$ref" ;;
-*) echo "fake gh: unhandled $m $path" >&2; exit 1 ;;
-esac
-END
 chmod +x "$tmp/bin/"*
+echo 0 > "$tmp/clock"
 
 fail=0
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1 (got '$2', want '$3')"; fail=1; fi; }
-# run <name> acquire|release [env...]: runs as run <name>; its LOCK_SHA is the last in env.<name>.
+fake() { python3 -I "$fake_gh" admin "$@"; }
+calls() { fake calls "$@"; }
+ref() { fake ref-value locks/publish; }
+parent() { fake parent "$1"; }
+message() { fake message "$1"; }
+now() { "$REAL_DATE" -u -d "@$(cat "$tmp/clock")" +%Y-%m-%dT%H:%M:%SZ; }
+at() { echo "$1" > "$tmp/clock"; }
+base=1111111111111111111111111111111111111111
+tree=2222222222222222222222222222222222222222
+# fresh: a new repository state with only the build commit, no scripted failure and no hook; the call log is kept
+# to the end.
+fresh() {
+    fake init
+    fake unfail
+    fake unhook
+    fake commit "$base" "the build commit" 2026-12-01T00:00:00Z - "$tree"
+}
+export GITHUB_REPOSITORY=o/r GITHUB_SHA="$base" LOCK_POLL_SECONDS=60
+
+# run <name> acquire|release [VAR=value...]: the script as run <name>; LOCK_SHA and LOCK_TREE are the last lines
+# it wrote to its own env file, as a later step of the same job would read them.
 run() {
     n=$1 a=$2; shift 2
     : >> "$tmp/env.$n"
-    if env GITHUB_ENV="$tmp/env.$n" LOCK_SHA="$(sha "$n")" "$@" sh "$lock" "$a" > "$tmp/out" 2>&1; then echo 0; else echo 1; fi
+    if env GH_TOKEN=dummy GITHUB_RUN_ID="$n" GITHUB_REF_TYPE="${REF_TYPE:-branch}" GITHUB_ENV="$tmp/env.$n" \
+        LOCK_SHA="$(sha "$n")" LOCK_TREE="$(tree "$n")" "$@" sh "$lock" "$a" > "$tmp/out.$n" 2>&1
+    then echo 0; else echo 1; fi
 }
 sha() { sed -n 's/^LOCK_SHA=//p' "$tmp/env.$1" 2>/dev/null | tail -1; }
-ref() { cat "$tmp/ref" 2>/dev/null || echo none; }
-at() { echo "$1" > "$tmp/clock"; }
+tree() { sed -n 's/^LOCK_TREE=//p' "$tmp/env.$1" 2>/dev/null | tail -1; }
+said() { grep -c -- "$2" "$tmp/out.$1" 2>/dev/null || true; }
 
+### A free lock is taken, and released into a marker that stays
 at 0
+fresh
 check "free lock acquired" "$(run a acquire)" 0
 check "ref is ours" "$(ref)" "$(sha a)"
 check "release" "$(run a release)" 0
-check "release deleted the ref" "$(ref)" none
+marker=$(ref)
+check "release left a released marker" "$(if [ "$marker" != none ]; then echo 0; else echo 1; fi)" 0
+check "the released marker carries the exact message" "$(message "$marker")" 'apofis publish lock released v1'
+check "the released marker has the held lock as its only parent" "$(parent "$marker")" "$(sha a)"
+check "release did not delete the ref" "$(calls DELETE)" 0
 
-# Queue for 12 min, then publish for 9 min: 21 min after queueing, under 20 after acquiring.
+### A waiter behind a legacy holder, whose cleanup deletes the ref (the rollout boundary)
 at 0
+fresh
 run h acquire > /dev/null
 echo 720 > "$tmp/release_at"
 check "waiter acquires after the holder releases" "$(run w acquire)" 0
 check "waiter holds the ref" "$(ref)" "$(sha w)"
 check "waiter queued 12 min" "$(cat "$tmp/clock")" 720
+check "the waiter's lock is a first acquisition, not a takeover" "$(parent "$(sha w)")" "$base"
+check "no stale warning for a first acquisition" "$(said w 'Breaking publish lock')" 0
 at 1260
 check "live lock after a long queue is not broken" "$(run x acquire LOCK_WAIT_SECONDS=120)" 1
 check "waiter still holds the ref" "$(ref)" "$(sha w)"
 check "waiter releases its lock" "$(run w release)" 0
-check "ref gone" "$(ref)" none
+check "ref is the waiter's released marker" "$(parent "$(ref)")" "$(sha w)"
 
-at 0
+### A stale lock left by a crashed job is taken over
+at 6000
+fresh
 run s acquire > /dev/null
-at 1900
+at 7900
 check "stale lock taken over" "$(run y acquire)" 0
 check "taker holds the ref" "$(ref)" "$(sha y)"
+check "the taker's lock is a child of the stale lock" "$(parent "$(sha y)")" "$(sha s)"
+check "the stale warning names the stale lock" "$(said y "Breaking publish lock $(sha s) ")" 1
 check "crashed holder's release leaves it" "$(run s release)" 0
 check "taker still holds the ref" "$(ref)" "$(sha y)"
 run y release > /dev/null
 
-at 0
+### Losing a takeover race: another breaker's update lands just before this one
+at 10000
+fresh
 run s2 acquire > /dev/null
-at 1900
-touch "$tmp/race"
+at 11900
+winner=3333333333333333333333333333333333333333
+fake commit "$winner" "publish lock for run 9" "$(now)" "$(sha s2)" "$tree"
+fake hook PATCH git/refs/locks/publish "$winner"
 check "losing a takeover race does not acquire" "$(run z acquire LOCK_WAIT_SECONDS=120)" 1
-check "race winner keeps the ref" "$(sed -n 2p "$tmp/obj/$(ref)")" x
+check "race winner keeps the ref" "$(ref)" "$winner"
+
+### A released marker is free: acquired at once, by a non-forced fast-forward
+at 20000
+fresh
+run m acquire > /dev/null
+run m release > /dev/null
+marker=$(ref)
+check "a released marker is acquired at once" "$(run n acquire LOCK_WAIT_SECONDS=120)" 0
+check "without waiting" "$(cat "$tmp/clock")" 20000
+check "its lock is a child of the marker" "$(parent "$(sha n)")" "$marker"
+check "no stale warning for a released marker" "$(said n 'Breaking publish lock')" 0
+run n release > /dev/null
+
+### A fresh takeover child is an active lock
+at 30000
+fresh
+run t0 acquire > /dev/null
+at 31900
+check "a second run takes the stale lock over" "$(run t1 acquire)" 0
+check "a fresh takeover child is an active lock" "$(run t2 acquire LOCK_WAIT_SECONDS=120)" 1
+check "the active holder excludes a third acquirer" "$(ref)" "$(sha t1)"
+run t1 release > /dev/null
+
+### Two acquirers of one released marker: the one whose update lands second keeps waiting
+at 40000
+fresh
+run c0 acquire > /dev/null
+run c0 release > /dev/null
+marker=$(ref)
+first=4444444444444444444444444444444444444444
+fake commit "$first" "publish lock for run c1" "$(now)" "$marker" "$tree"
+fake hook PATCH git/refs/locks/publish "$first"
+check "two acquirers of one released marker: the loser keeps waiting" "$(run c2 acquire LOCK_WAIT_SECONDS=120)" 1
+check "the winner keeps the ref" "$(ref)" "$first"
+
+### A commit of another shape at the ref is an active lock: not acquired at once, broken only when stale
+at 50000
+fresh
+other=5555555555555555555555555555555555555555
+fake commit "$other" 'apofis publish lock released v1, v2' "$(now)" "$base" "$tree"
+fake ref locks/publish "$other" commit
+check "a marker with another message is not acquired at once" "$(run o acquire LOCK_WAIT_SECONDS=120)" 1
+at 51900
+check "a marker with another message is broken only when stale" "$(run o2 acquire)" 0
+check "  after the stale warning" "$(said o2 'Breaking publish lock')" 1
+run o2 release > /dev/null
+two=6666666666666666666666666666666666666666
+fake commit 7777777777777777777777777777777777777777 "another parent" "$(now)" - "$tree"
+fake commit "$two" 'apofis publish lock released v1' "$(now)" "$base 7777777777777777777777777777777777777777" "$tree"
+fake ref locks/publish "$two" commit
+check "a marker with two parents is not acquired at once" "$(run p acquire LOCK_WAIT_SECONDS=120)" 1
+
+### A failed read authorizes no takeover
+at 60000
+fresh
+run r0 acquire > /dev/null
+at 61900
+fake fail GET "git/commits/$(sha r0)" --times 99 --status 500
+check "an unreadable holder authorizes no takeover" "$(run r1 acquire LOCK_WAIT_SECONDS=120)" 1
+check "  the ref is unchanged" "$(ref)" "$(sha r0)"
+fake unfail
+fake fail GET git/ref/locks/publish --times 99 --status 503
+before=$(calls PATCH)
+check "a ref that cannot be read authorizes no takeover" "$(run r2 acquire LOCK_WAIT_SECONDS=120)" 1
+check "  and no update is attempted" "$(calls PATCH)" "$before"
+check "  the ref is unchanged" "$(ref)" "$(sha r0)"
+fake unfail
+
+### A takeover that lands between an old holder's read and its update: for a main holder and a tag holder
+race() {
+    kind=$1 taken=$2
+    at 70000
+    fresh
+    run "h$kind" acquire "REF_TYPE=$kind" > /dev/null
+    at 71900
+    fake commit "$taken" "publish lock for run t" "$(now)" "$(sha "h$kind")" "$tree"
+    fake hook ANY git/refs/locks/publish "$taken"
+    check "$kind: a takeover between the holder's read and its update survives the old holder's release" \
+        "$(run "h$kind" release "REF_TYPE=$kind")" 0
+    check "  the replacement holder keeps the ref" "$(ref)" "$taken"
+    check "$kind: no third holder enters after the replacement" "$(run "u$kind" acquire LOCK_WAIT_SECONDS=120 "REF_TYPE=$kind")" 1
+    check "  the replacement still holds it" "$(ref)" "$taken"
+    fake unhook
+}
+race branch 8888888888888888888888888888888888888888
+race tag 9999999999999999999999999999999999999999
+
+### Release when there is nothing to release, or when the update fails
+at 80000
+fresh
+before=$(calls ANY)
+check "release without a lock held succeeds and changes nothing" "$(run q release)" 0
+check "  it makes no call" "$(calls ANY)" "$before"
+run p2 acquire > /dev/null
+fake fail PATCH git/refs/locks/publish --status 500
+check "a failed marker update leaves the lock held and says so" "$(run p2 release)" 1
+check "  with an error line" "$(said p2 '^::error::')" 1
+check "  and the ref unchanged" "$(ref)" "$(sha p2)"
+check "a second release after the failed update succeeds" "$(run p2 release)" 0
+at 81000
+fresh
+run s3 acquire > /dev/null
+fake fail GET git/ref/locks/publish --status 503
+before=$(calls ANY)
+check "a holder that cannot be read is left alone" "$(run s3 release)" 0
+check "  after that one read, with no update attempt" "$(calls ANY)" "$((before + 1))"
+check "  and the ref unchanged" "$(ref)" "$(sha s3)"
+check "a release after a failed read succeeds" "$(run s3 release)" 0
+check "no call ever deleted the lock ref" "$(calls DELETE)" 0
 
 exit "$fail"
