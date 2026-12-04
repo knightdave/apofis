@@ -761,8 +761,8 @@ class DrawerViewModelTest {
 
     /**
      * The test's Main for [aRefreshThatReadItsKeysBeforeTheDeleteKeepsTheReplacementsFirstEdit]. Every coroutine of the view
-     * model runs on the test scheduler, as after [onTestScheduler], but Room keeps its own threads, so each of the
-     * refresh's steps that suspends in Room ends in a resumption of the refresh's coroutine that passes through here.
+     * model runs on the test scheduler. Room uses a separate dispatcher on that scheduler, so its work runs only
+     * after the submitting Main step yields. Returning from the key read must therefore dispatch back through Main.
      * Once [arm] was called for a job, that job's next resumption is held back until [release]: the coroutine then stands
      * between two of its own steps, on no thread and holding nothing of the database. Other coroutines are not held, and
      * after [release] that job's later resumptions run at once (the first draft kept it armed: the refresh's resumption
@@ -833,7 +833,7 @@ class DrawerViewModelTest {
         val keyReads = AtomicInteger()
         val watched = AtomicReference<Job?>()
         db.close()
-        build(query = RoomDatabase.QueryCallback { sql, _ ->
+        build(queryContext = StandardTestDispatcher(testScheduler), query = RoomDatabase.QueryCallback { sql, _ ->
             // The refresh's second read of all rows: the one whose keys reach the composer.
             if (sql == allSessions && watched.get() != null && keyReads.incrementAndGet() == 2) watched.get()?.let { parking.arm(it) }
         })
@@ -847,14 +847,14 @@ class DrawerViewModelTest {
         watched.set(vm.refreshJob)
         // The bound of the park, counted from the park: after 10 s the refresh is let go and the test fails by that.
         val watchdog = scope.launch {
-            parking.parked.await(HOLD_MS, TimeUnit.SECONDS)
+            parking.parked.await(HOLD_MS, TimeUnit.MILLISECONDS)
             delay(HOLD_MS)
             parking.timedOut.set(true)
             parking.release()
         }
         try {
             // Waited off the test thread: the refresh runs on the test scheduler, behind the parking dispatcher.
-            withContext(Dispatchers.Default) { assertTrue("the refresh reached the resumption after its key read", parking.parked.await(HOLD_MS, TimeUnit.SECONDS)) }
+            withContext(Dispatchers.Default) { assertTrue("the refresh reached the resumption after its key read", parking.parked.await(HOLD_MS, TimeUnit.MILLISECONDS)) }
             advanceUntilIdle()
             assertFalse("the refresh stands between two of its steps", vm.refreshJob!!.isCompleted)
             vm.onLongPress(old)
@@ -874,6 +874,7 @@ class DrawerViewModelTest {
             assertEquals("only the replacement is stored", setOf(next), keys())
             assertEquals("the replacement selection was saved", next, saved.lastOrNull())
             val drawn = connected.composer.current(next).revision // the replacement's field is drawn now
+            assertFalse("the refresh stayed parked until the field was drawn", parking.timedOut.get())
             parking.release()
             advanceUntilIdle()
             refreshDone(vm)
