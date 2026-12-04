@@ -314,6 +314,14 @@ check "a holder that cannot be read is left alone" "$(run s3 release)" 0
 check "  after that one read, with no update attempt" "$(calls ANY)" "$((before + 1))"
 check "  and the ref unchanged" "$(ref)" "$(sha s3)"
 check "a release after a failed read succeeds" "$(run s3 release)" 0
+fresh
+run unknown acquire > /dev/null
+fake hook POST git/commits --then fail GET git/ref/locks/publish --status 503
+fake fail PATCH git/refs/locks/publish --status 500
+check "an unreadable ref after a failed update is left alone" "$(run unknown release)" 0
+check "  ownership is reported as unknown" "$(said unknown 'ownership could not be confirmed')" 1
+check "  no change of owner is reported" "$(said unknown 'no longer ours')" 0
+check "  the original ref survives the failed update" "$(ref)" "$(sha unknown)"
 check "no call ever deleted the lock ref" "$(calls DELETE)" 0
 
 exit "$fail"

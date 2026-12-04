@@ -101,8 +101,12 @@ def lines_of(path):
 
 
 text, workflow, reader = read_workflow()
-if True in workflow and "on" not in workflow:  # YAML 1.1 reads the key `on` as true
-    workflow["on"] = workflow.pop(True)
+if "on" not in workflow:
+    # YAML 1.1 readers can parse on as a boolean. Ruby serializes that key as a string.
+    for key in (True, "true"):
+        if key in workflow:
+            workflow["on"] = workflow.pop(key)
+            break
 print("     yaml reader: %s" % reader)
 jobs = workflow["jobs"]
 triggers = workflow["on"]
@@ -143,7 +147,7 @@ check("the workflow text holds the needle needs: check",
       re.search(r"^\s+needs: check\s*$", text, re.M) is not None, True)
 check("release runs only on pushes", jobs["release"].get("if"), "github.event_name == 'push'")
 cap = jobs["release"].get("timeout-minutes")
-check("release keeps W20's cap", isinstance(cap, int) and cap >= 1, True, "timeout-minutes: %r" % cap)
+check("release keeps W20's cap", cap, 115, "timeout-minutes: %r" % cap)
 check("release may write contents only", jobs["release"].get("permissions"), {"contents": "write"})
 concurrency = jobs["release"].get("concurrency") or {}
 check("release keeps its per-ref concurrency",
@@ -168,7 +172,7 @@ check("only Build receives the signing secrets",
       names_of([step for step in release_steps if "secrets." in json.dumps(step)]), ["Build"])
 check("only Build receives the signing variables",
       names_of([step for step in release_steps if set((step.get("env") or {})) & SIGNING_VARIABLES]), ["Build"])
-check("no step passes signing variables through GITHUB_ENV",
+check("only version fields appear in literal echo writes to GITHUB_ENV",
       names_of([step for step in release_steps if env_writes(step) - VERSION_WRITES]), [])
 
 build = step_named("Build")
@@ -178,7 +182,7 @@ check("the signed invocation is assembleRelease alone", re.findall(r"^\s*(\./gra
 check("Build decodes the keystore under umask 077 into a private directory",
       all(part in build_text for part in ("umask 077", 'mktemp -d "$RUNNER_TEMP/apofis-signing.', "base64 -d")),
       True, build_text)
-check("Build removes the keystore on exit", re.search(r"^\s*trap .*EXIT", build_text, re.M) is not None, True)
+check("Build installs an EXIT trap", re.search(r"^\s*trap .*EXIT", build_text, re.M) is not None, True)
 check("Build still checks that the secrets are present", "Missing or empty signing secrets:" in build_text, True)
 
 cleanup = [step for step in release_steps if step is not build and "apofis-signing." in (step.get("run") or "")]
@@ -190,11 +194,11 @@ check("the cleanup step follows Build", [release_steps.index(step) for step in c
 
 with open(RELEASING) as handle:
     releasing = handle.read()
-check("RELEASING.md documents the marker protocol and the rollout boundary",
+check("RELEASING.md names the marker and mentions rollout",
       MARKER_MESSAGE in releasing and "rollout" in releasing.lower(), True)
-check("RELEASING.md bans reruns of runs made before the marker",
+check("RELEASING.md includes a never-rerun warning",
       re.search(r"rerun", releasing, re.I) is not None and "never rerun" in releasing.lower(), True)
-check("RELEASING.md documents the recovery of an incomplete release", "Recover a failed publication" in releasing, True)
+check("RELEASING.md includes the publication recovery section", "Recover a failed publication" in releasing, True)
 
 
 ### Part two: the steps with dummy inputs
@@ -222,6 +226,7 @@ def fake_repository():
 # The fake Gradle: records its arguments, the signing variables it sees and the keystore's modes, then exits as told.
 {
     echo "args: $*"
+    echo "ENCODED_KEYSTORE_PRESENT=${KEYSTORE_BASE64+x}"
     for v in APOFIS_KEYSTORE_FILE APOFIS_KEYSTORE_PASSWORD APOFIS_KEY_ALIAS APOFIS_KEY_PASSWORD; do
         eval "value=\\${$v-}"
         echo "$v=$value"
@@ -281,8 +286,12 @@ def run_step(repo, bin_dir, step, env):
 
 def build_recording(repo, bin_dir, state, status):
     record = os.path.join(repo, "gradlew-record")
-    done = run_step(repo, bin_dir, build, {"GRADLEW_RECORD": record, "GRADLEW_STATUS": str(status),
-                                           "FAKE_GH_STATE": state})
+    with tempfile.NamedTemporaryFile(dir=repo) as env_file:
+        done = run_step(repo, bin_dir, build, {"GRADLEW_RECORD": record, "GRADLEW_STATUS": str(status),
+                                               "FAKE_GH_STATE": state, "GITHUB_ENV": env_file.name})
+        outcome = "successful" if status == 0 else "failed"
+        check("Build leaves GITHUB_ENV empty after " + outcome + " assembly",
+              os.path.getsize(env_file.name) == 0, True)
     return done, lines_of(record)
 
 
@@ -294,6 +303,7 @@ keystore = seen.get("APOFIS_KEYSTORE_FILE", "")
 check("assembleRelease alone receives the signing variables",
       (record[0] if record else "", [seen.get(name) for name in ("APOFIS_KEYSTORE_PASSWORD", "APOFIS_KEY_ALIAS", "APOFIS_KEY_PASSWORD")]),
       ("args: assembleRelease", ["dummy-password", "dummy-alias", "dummy-key-password"]), "\n".join(record))
+check("Gradle does not inherit the encoded keystore", seen.get("ENCODED_KEYSTORE_PRESENT"), "")
 check("the keystore is private while it exists", [mode.split(" ", 1)[0] for mode in modes], ["600", "700"],
       "\n".join(record))
 check("the keystore lives in a private directory under RUNNER_TEMP",
