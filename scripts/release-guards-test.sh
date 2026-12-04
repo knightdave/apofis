@@ -880,4 +880,42 @@ fi
 pin_fresh; pin_repo=example/apofis; pin_env="$tmp/pin-missing-$pin_n/env"
 pin_error "pin: failed append despite wrong repository" pin_run
 
+### The pin inputs of this checkout (W21): the real tree at HEAD, not a fixture repository
+real="$(cd "$here/.." && pwd)"
+# rc <command...>: the command's own exit status (st maps every failure to 1); its stdout in out, its stderr in err.
+rc() { if "$@" > "$tmp/out" 2> "$tmp/err"; then echo 0; else echo "$?"; fi; }
+# err_empty: 0 when the last rc command wrote nothing on stderr.
+err_empty() { if [ -s "$tmp/err" ]; then echo 1; else echo 0; fi; }
+pin_paths_env="$tmp/pin-paths.env"
+# A private env file with one synthetic record; the guard must leave it byte for byte as it was.
+pin_paths_fresh() { printf 'SENTINEL=kept\n' > "$pin_paths_env"; printf 'SENTINEL=kept\n' > "$tmp/pin-paths.before"; }
+pin_paths_kept() { if cmp -s "$tmp/pin-paths.before" "$pin_paths_env"; then echo 0; else echo 1; fi; }
+pin_paths() { (cd "$real" && env -u GITHUB_SHA GITHUB_REPOSITORY=example/apofis GITHUB_ENV="$pin_paths_env" \
+    APOFIS_COMMIT=inherited sh "$1" --check-paths); }
+pin_paths_noenv() { (cd "$real" && env -u GITHUB_SHA -u GITHUB_ENV GITHUB_REPOSITORY=example/apofis \
+    APOFIS_COMMIT=inherited sh "$1" --check-paths); }
+# From a directory that is no repository, with no env file: HEAD cannot be read.
+mkdir "$tmp/norepo"
+pin_paths_nohead() { (cd "$tmp/norepo" && env -u GITHUB_SHA -u GITHUB_ENV GIT_CEILING_DIRECTORIES="$tmp" \
+    GITHUB_REPOSITORY=example/apofis APOFIS_COMMIT=inherited sh "$1" --check-paths); }
+pin_paths_fresh
+check "pin paths: every input the pin reads is present at HEAD of this checkout" "$(rc pin_paths "$here/check-server-pin.sh")" 0
+check "  pin paths: complete output" "$(pin_output 'pin inputs present at HEAD')" 0
+check "  pin paths: nothing on stderr" "$(err_empty)" 0
+check "  pin paths: the env file is unchanged" "$(pin_paths_kept)" 0
+check "pin paths: no env file is needed" "$(rc pin_paths_noenv "$here/check-server-pin.sh")" 0
+check "  pin paths: complete output without an env file" "$(pin_output 'pin inputs present at HEAD')" 0
+check "  pin paths: nothing on stderr without an env file" "$(err_empty)" 0
+pin_stale=app/src/main/kotlin/stale/media/AddonStatus.kt
+sed "s#^kotlin_path=.*#kotlin_path=$pin_stale#" "$here/check-server-pin.sh" > "$tmp/pin-stale.sh"
+check "  pin paths: the stale copy differs only in kotlin_path" \
+    "$(diff "$here/check-server-pin.sh" "$tmp/pin-stale.sh" | grep -c '^[<>]') $(diff "$here/check-server-pin.sh" "$tmp/pin-stale.sh" | grep -c '^[<>] kotlin_path=')" "2 2"
+pin_paths_fresh
+check "pin paths: a stale Kotlin path fails with status 1" "$(rc pin_paths "$tmp/pin-stale.sh")" 1
+check "  pin paths: complete output names the stale path" "$(pin_output "::error::pin input missing at HEAD: $pin_stale")" 0
+check "  pin paths: nothing on stderr after the failure" "$(err_empty)" 0
+check "  pin paths: the env file is unchanged after the failure" "$(pin_paths_kept)" 0
+check "pin paths: an unreadable HEAD fails with status 1" "$(rc pin_paths_nohead "$here/check-server-pin.sh")" 1
+check "  pin paths: complete output names the unreadable HEAD" "$(pin_output '::error::pin inputs: HEAD cannot be read')" 0
+check "  pin paths: nothing on stderr when HEAD cannot be read" "$(err_empty)" 0
 exit "$fail"
