@@ -102,8 +102,7 @@ def version_lines(body):
     100`) is not a line and is no evidence of anything.
     """
     codes, others = [], []
-    for line in (body or "").split("\n"):
-        text = line[:-1] if line.endswith("\r") else line
+    for text in (body or "").replace("\r\n", "\n").split("\n"):
         if not text.lstrip(" \t").startswith("versionCode:"):
             continue
         matched = VERSION_LINE.fullmatch(text)
@@ -130,6 +129,8 @@ def usable_publication_time(value):
             zone = timezone.utc
         else:
             sign, hours, minutes = matched.group(7), int(matched.group(8)), int(matched.group(9))
+            if hours > 23 or minutes > 59:
+                return False
             if sign == "-" and hours == 0 and minutes == 0:
                 return False
             offset = timedelta(hours=hours, minutes=minutes)
@@ -266,7 +267,7 @@ class Publication:
     def built_line(self):
         return "This run built %s: %d bytes, sha256 %s." % (self.asset_name, len(self.built), self.local)
 
-    def recovery(self, kind, created=False, made_by_run=False):
+    def recovery(self, kind, made_by_run=False):
         """One recovery line by what is known.
 
         Removal is advised in two states only, both proven by what this run read: a pre-release of the run proven
@@ -321,22 +322,14 @@ class Publication:
             return ["Recovery: the script removes nothing and the tag %s is never deleted or moved. The owner settles by hand "
                     "why the tag points at another commit; while it does, the failed jobs of this run are not rerun (a rerun "
                     "is refused the same way), and %s (%s)." % (tag, kept, where)]
-        if created:
-            return ["Recovery: the script removes nothing. The owner inspects %s by hand, the tag and the releases, against "
-                    "this run's message before any repair; a rerun of the failed jobs of this run reads the same facts first "
-                    "and publishes nothing new while they are unclear (%s)." % (tag, where)]
-        if self.kind == "tag":
-            return ["Recovery: the script removes nothing and the tag %s is never deleted or moved. The owner inspects %s by "
-                    "hand and repairs the release there, or publishes a newer release first and marks %s as a pre-release (%s)."
-                    % (tag, tag, tag, where)]
-        return ["Recovery: the script removes nothing. The owner inspects %s by hand against this run's message before any "
-                "repair; a rerun of the failed jobs of this run decides the same (%s)." % (tag, where)]
+        return ["Recovery: the script removes nothing. Inspect the release %s, its tag and its assets. "
+                "Preserve them while the evidence is uncertain (%s)." % (tag, where)]
 
-    def refuse(self, reason, kind, created=False, made_by_run=False):
+    def refuse(self, reason, kind, made_by_run=False):
         """A run refused after its inputs: the reason, what this run built, one recovery; exit 1."""
         say("::error::publish-release: " + reason)
         say(self.built_line())
-        for line in self.recovery(kind, created, made_by_run):
+        for line in self.recovery(kind, made_by_run):
             say(line)
         sys.exit(1)
 
@@ -613,6 +606,9 @@ class Publication:
         asset = assets[0]
         if asset["name"] != self.asset_name:
             found.append("its asset is named %s, expected %s" % (asset["name"], self.asset_name))
+            if asset.get("digest") is None:
+                found.append("its reported asset has no digest to establish its bytes")
+                return found, None, kind_of(kinds | {UNCERTAIN})
             kinds.add(INCOMPLETE)
         if asset["state"] != "uploaded":
             found.append("its asset %s is not uploaded (state %s)" % (self.asset_name, asset["state"]))
@@ -759,10 +755,10 @@ class Publication:
             found, digest, kind = self.verify(self.readback(), "the release read for %s" % self.tag)
         except Refused as error:
             self.refuse("%s was created but could not be verified: %s. Nothing further is changed: no release is "
-                        "edited or deleted." % (self.tag, error), OTHER, created=True)
+                        "edited or deleted." % (self.tag, error), OTHER)
         if found:
             self.refuse("%s was created but could not be verified: %s. Nothing further is changed: no release is "
-                        "edited or deleted." % (self.tag, "; ".join(found)), kind, created=True)
+                        "edited or deleted." % (self.tag, "; ".join(found)), kind)
         say("::notice::Published %s: %s verified." % (self.tag, self.describe(digest)))
 
 
