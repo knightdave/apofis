@@ -35,7 +35,6 @@ import xyz.rycerz.apofis.Connected
 import xyz.rycerz.apofis.api.ApiError
 import xyz.rycerz.apofis.chat.ComposerNote
 import xyz.rycerz.apofis.chat.NoteKind
-import xyz.rycerz.apofis.db.SessionListing
 import xyz.rycerz.apofis.db.SessionEntity
 import xyz.rycerz.apofis.sync.cleanTitle
 import xyz.rycerz.apofis.sync.isTemporaryKey
@@ -368,19 +367,19 @@ class DrawerViewModel(
     /** A chat that can be shown: its row exists here, is not hidden and is not being left. */
     private suspend fun usable(key: String) = key !in leavingFlow.value && db.sessionDao().get(key)?.hidden == false
 
-    /** Choose history from a fresh read when a hold changed or a stored draft lost its composer protection. */
+    /** A composer loss can hide a send that committed after the Room read began. */
     private suspend fun newestHistory(): String? {
-        var rows: List<SessionListing>
-        do {
+        while (true) {
             val holds = provisionalHolds()
-            val before = composer.protectedKeys.first()
-            rows = reads(emptyFlow()) { 0L }.first().rows
-            val stale = provisionalHolds().generation != holds.generation ||
-                rows.any { it.pristine && it.session.key in before && !composer.isProtected(it.session.key) }
-        } while (stale)
-        return rows.filter {
-            (!it.pristine || composer.isProtected(it.session.key)) && !isProvisional(it.session.key) && it.session.key !in leavingFlow.value
-        }.maxByOrNull { it.session.lastActiveAt ?: it.session.startedAt }?.session?.key
+            val before = composer.protectionSnapshot()
+            val rows = reads(emptyFlow()) { 0L }.first().rows
+            val after = composer.protectionSnapshot()
+            if (provisionalHolds().generation != holds.generation) continue
+            if (before.lastLoss !== after.lastLoss && rows.any { it.pristine && it.session.key !in after.keys }) continue
+            return rows.filter {
+                (!it.pristine || it.session.key in after.keys) && !isProvisional(it.session.key) && it.session.key !in leavingFlow.value
+            }.maxByOrNull { it.session.lastActiveAt ?: it.session.startedAt }?.session?.key
+        }
     }
 
     /** Opens the newest eligible blank or creates one. */

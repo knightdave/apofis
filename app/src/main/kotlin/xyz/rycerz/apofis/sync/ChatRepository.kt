@@ -412,7 +412,7 @@ class ChatRepository(
                     if (generation != landingGeneration) null
                     else candidates.firstOrNull { reuse(it, skip) } ?: db.withTransaction {
                         ensureOpen()
-                        mintBlank(skip)
+                        mintBlank(skip).also { ensureOpen() }
                     }
                 }
             }
