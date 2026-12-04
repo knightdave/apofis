@@ -1124,7 +1124,13 @@ class DrawerViewModelTest {
         assertNull(db.sessionDao().get(old))
         assertEquals("the committed replacement is the only selected and stored chat", setOf(next), keys())
         assertEquals(0, vm.busyActions())
-        assertFalse(vm.selectionLockHeld)
+        // A Room emission can be reconciling the replacement under the selection mutex.
+        // Reopening the same chat proves the next selection can acquire it and finish.
+        val reopened = withContext(Dispatchers.Default) {
+            withTimeoutOrNull(10_000) { vm.selectTapped(next) { true } }
+        }
+        assertEquals("the replacement can be reopened after the cancelled Delete", true, reopened)
+        assertEquals(next, vm.reopened.value?.key)
         connected.composer.edit(next, "Replacement draft")
         assertEquals("Replacement draft", connected.composer.current(next).draft)
         assertTrue(requests.isEmpty())
