@@ -3,7 +3,9 @@ package xyz.rycerz.apofis.share
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.os.Looper
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -19,6 +21,9 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import java.time.ZoneOffset
 import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import xyz.rycerz.apofis.api.fixture
 import xyz.rycerz.apofis.chat.AssistantReply
 import xyz.rycerz.apofis.chat.UserMessage
@@ -139,12 +144,16 @@ abstract class ShareFixture : TemporaryFixture() {
         ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) { if (shown) content() }
     }
 
-    /** The chat route of the container's current connection, with the image store and thumbnails MainActivity provides. */
-    protected fun compose() = show {
+    /**
+     * The chat route of the container's current connection, with the image store and thumbnails MainActivity provides.
+     * [before] is composed into the same composition, ahead of the route.
+     */
+    protected fun compose(before: @Composable () -> Unit = {}) = show {
         val conn = container.connection.collectAsState().value
         if (conn != null) {
             key(conn) {
                 CompositionLocalProvider(LocalImageStore provides container.imageStore, LocalThumbCache provides conn.thumbs) {
+                    before()
                     ChatRoute(container, conn, ownerOf(conn), 0, onSettings = {}, onConnection = {})
                 }
             }
@@ -673,6 +682,51 @@ class ShareSheetTest : ShareFixture() {
             connect(null)
             waitVisible(title)
             assertTrue(visible("waiting"))
+        } finally {
+            finish()
+        }
+    }
+
+    /**
+     * The fixture's rule queues the route's composition on its own clock: a share published from the app's Default
+     * scope reaches the composition only when the clock advances, on the main thread, never on the publishing worker
+     * (which, with an unconfined composition, recomposed the route and constructed the sheet's dialog there, issue #104).
+     */
+    @Test
+    fun shareReachesTheCompositionOnTheMainThreadWhenTheClockAdvances() {
+        val seen = CopyOnWriteArrayList<String>() // the thread of each share the composition observed
+        val main = Looper.getMainLooper().thread
+        fun thread() = "mainLooper=${Looper.myLooper() === Looper.getMainLooper()} mainThread=${Thread.currentThread() === main} ${Thread.currentThread().name.substringBefore(" @")}"
+        newContainer()
+        try {
+            connect(SHARED_A, seedA())
+            compose { LaunchedEffect(container) { container.pendingShare.collect { if (it != null) seen += thread() } } }
+            waitSelected { it == SHARED_A }
+            rule.waitForIdle()
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            rule.mainClock.autoAdvance = false // nothing but the step below advances the route's clock
+            try {
+                container.readSharedItems = {
+                    check(Thread.currentThread().name.startsWith("DefaultDispatcher-worker"))
+                    entered.countDown()
+                    check(release.await(10, TimeUnit.SECONDS))
+                    Share(0, "queued share", emptyList(), emptySet())
+                }
+                container.offerShare(ShareIntent.Text("prepared"))
+                check(entered.await(10, TimeUnit.SECONDS))
+                release.countDown()
+                bounded { container.shareJob!!.join() } // published from Default; the composition has not been told yet
+                check(container.pendingShare.value?.version == 1L)
+                assertEquals("observed before the clock advanced", emptyList<String>(), seen.toList())
+                rule.mainClock.advanceTimeByFrame()
+                assertEquals(listOf("mainLooper=true mainThread=true ${main.name.substringBefore(" @")}"), seen.toList())
+                rule.mainClock.autoAdvance = true
+                waitVisible("queued share") // the sheet's dialog was constructed on the test thread
+            } finally {
+                release.countDown()
+                rule.mainClock.autoAdvance = true
+            }
         } finally {
             finish()
         }
