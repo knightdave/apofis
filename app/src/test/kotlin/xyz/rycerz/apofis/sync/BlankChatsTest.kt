@@ -172,7 +172,9 @@ class BlankChatsTest {
     fun reuseSkipsHeldDeletingAndProvisionalBlanks() = runTest {
         val s1 = seed(t - 60)
         val s2 = seed()
-        order(s2, s1)
+        val seeds = db.sessionDao().listing()
+        assertTrue("both seeds are pristine", seeds.all { it.pristine })
+        assertEquals(mapOf(s1 to t - 60, s2 to t), seeds.associate { it.session.key to it.session.startedAt })
         suspend fun choose(skip: (String) -> Boolean = { false }): String {
             clock.addAndGet(1000)
             return repo.reuseOrCreate(skip)
