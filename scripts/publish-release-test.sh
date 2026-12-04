@@ -746,6 +746,8 @@ for kind in KINDS:
         ("a missing offset", "2026-12-01T00:00:00"),
         ("an unknown offset", "2026-12-01T00:00:00-00:00"),
         ("an impossible offset", "2026-12-01T00:00:00+24:00"),
+        ("positive offset minute 60", "2026-12-01T00:00:00+00:60"),
+        ("negative offset minute 60", "2026-12-01T00:00:00-00:60"),
     )
     for label, value in bad_times:
         audited(kind, "supersession: %s publication time refuses before create or skip" % label,
@@ -833,18 +835,19 @@ for kind in KINDS:
             ["Skipping pre-release:" if is_main else "versionCode 9 is not higher than the published"], "",
             unwanted=NO_DESTRUCTION)
 
-    audited(kind, "retry: multiple terminal carriage returns are not a canonical version line",
-            lambda repo, kind: (complete(repo, kind), repo.admin("set", tag,
-                                json.dumps({"body": "versionCode: 9\r\r"}))), 1,
-            [ERROR, tag, LOCAL, "not canonical"], "")
-    audited(kind, "fresh: multiple terminal carriage returns refuse the readback after one creation",
-            lambda repo, kind: repo.admin("hook", "CREATE", tag, "--then", "set", tag,
-                                          json.dumps({"body": "versionCode: 9\r\r"})), 1,
-            [ERROR, tag, LOCAL, "created", "not canonical"], created(kind))
-    audited(kind, "supersession: multiple terminal carriage returns cannot authorize a stale outcome",
-            lambda repo, kind: repo.admin("release", "v0.2.0", "--code", 9, "--stable", "--set",
-                                          json.dumps({"body": "versionCode: 9\r\r"})), 1,
-            [ERROR, tag, LOCAL, "v0.2.0", "not canonical"], "")
+    for ending, label in (("\r", "unpaired carriage returns at EOF"), ("\r\r", "multiple terminal carriage returns")):
+        audited(kind, "retry: %s are not a canonical version line" % label,
+                lambda repo, kind, ending=ending: (complete(repo, kind), repo.admin("set", tag,
+                                    json.dumps({"body": "versionCode: 9" + ending}))), 1,
+                [ERROR, tag, LOCAL, "not canonical"], "")
+        audited(kind, "fresh: %s refuse the readback after one creation" % label,
+                lambda repo, kind, ending=ending: repo.admin("hook", "CREATE", tag, "--then", "set", tag,
+                                              json.dumps({"body": "versionCode: 9" + ending})), 1,
+                [ERROR, tag, LOCAL, "created", "not canonical"], created(kind))
+        audited(kind, "supersession: %s cannot authorize a stale outcome" % label,
+                lambda repo, kind, ending=ending: repo.admin("release", "v0.2.0", "--code", 9, "--stable", "--set",
+                                              json.dumps({"body": "versionCode: 9" + ending})), 1,
+                [ERROR, tag, LOCAL, "v0.2.0", "not canonical"], "")
     audited(kind, "control: one CRLF version line remains canonical",
             lambda repo, kind: (complete(repo, kind), repo.admin("set", tag,
                                 json.dumps({"body": "versionCode: 9\r\n"}))), 0,
@@ -889,6 +892,38 @@ for kind in KINDS:
             lambda repo, kind: repo.admin("fail", "CREATE", tag, "--after", "--then", "patch-asset", tag,
                                           json.dumps({"state": None, "digest": OTHER_DIGEST})), 1,
             [ERROR, tag, LOCAL, "was not made", "not a release record", "state", "null"], created(kind))
+
+    for suffix in ("+00:60", "-00:60"):
+        audited(kind, "retry: invalid offset %s cannot justify incomplete-release recovery" % suffix,
+                lambda repo, kind, suffix=suffix: own(repo, kind, patch={"published_at": "2026-12-01T00:00:00" + suffix}),
+                1, [ERROR, tag, LOCAL, "publication time", "no asset"], "")
+
+    # Report the wrong name through the API, while the actual downloadable APK keeps the expected name.
+    wrong_name = dict(other, tag_name=tag, assets=[{"name": "other.apk", "state": "uploaded", "size": len(APK)}])
+    wrong_list = ("answer", "GET", "releases?", json.dumps([wrong_name]))
+    for place, setup, changes in (
+            ("retry", lambda repo, kind: (complete(repo, kind), repo.admin(*wrong_list)), ""),
+            ("fresh readback", readback_answers(json.dumps(wrong_name)), created(kind)),
+            ("failed create", lambda repo, kind: repo.admin("fail", "CREATE", tag, "--after", "--then",
+                                                           *wrong_list), created(kind))):
+        repo, result = audited(kind, place + ": wrong asset name without digest requires inspection",
+                               setup, 1, [ERROR, tag, LOCAL, "other.apk"], changes,
+                               unwanted=INSPECTION_ONLY + ("repairs the release", "as a pre-release ("))
+        check("%s: %s: no download of a different asset" % (kind, place), downloads(repo), 0, result)
+
+    if not is_main:
+        unknown = '{"published_at": null, "assets": []}'
+        for place, setup, changes in (
+                ("retry", lambda repo, kind: own(repo, kind, patch=json.loads(unknown)), ""),
+                ("failed create", lambda repo, kind: repo.admin("fail", "CREATE", tag, "--after", "--then",
+                                                               "set", tag, unknown), created(kind))):
+            repo, result = audited(kind, place + ": unknown stable publication is preserved",
+                                   setup, 1, [ERROR, tag, LOCAL, "publication time"], changes)
+            lines = [line for line in result.out.splitlines() if line.startswith("Recovery:")]
+            check("%s: %s: inspection is the only recovery action" % (kind, place), lines,
+                  ["Recovery: the script removes nothing. Inspect the release %s, its tag and its assets. "
+                   "Preserve them while the evidence is uncertain (RELEASING.md, \"Recover a failed publication\")." % tag],
+                  result)
 
     ### The script's own inputs
     case(kind, "inputs: the release tag must match the run", None, 1, ([ERROR, "pre-8" if is_main else "v0.2.2"], []), "",
