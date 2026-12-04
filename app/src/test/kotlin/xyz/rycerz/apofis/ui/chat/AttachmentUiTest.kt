@@ -1110,7 +1110,7 @@ class AttachmentUiTest {
     }
 
     @Test
-    fun tagOnlyCopyAndSelectGiveRawTagLine() {
+    fun tagOnlyCopyGivesRawTagLine() {
         val text = "MEDIA:$chart"
         val fake = FakeAttachments()
         fake.bind(chart, put(png(300, 200)))
@@ -1122,9 +1122,7 @@ class AttachmentUiTest {
         rule.onNodeWithContentDescription("Copy").performClick()
         rule.waitForIdle()
         assertEquals(listOf<String?>(text), clipboard.writes)
-        rule.onNodeWithContentDescription("Select text").performClick()
-        rule.waitForIdle()
-        assertEquals(1, count(hasText(text) and hasAnyAncestor(isDialog())))
+        assertEquals("the hidden tag has no separate Select route", 0, count(hasContentDescription("Select text")))
     }
 
     @Test

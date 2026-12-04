@@ -1,5 +1,7 @@
 # Milestone 6, P09: the path S2 spike (record)
 
+This is a historical Milestone 6 experiment. Milestone 7 revisits conversation selection. The measurements and decision below describe the earlier build.
+
 Path S2 is native in-place selection of reply text. This record is the outcome of a time-boxed, disposable, production-shaped prototype that an ordered list of exact local checks was to judge. The decision line is the last line of this file. It follows from the verdict rules of the specification; it was not chosen.
 
 ## Summary

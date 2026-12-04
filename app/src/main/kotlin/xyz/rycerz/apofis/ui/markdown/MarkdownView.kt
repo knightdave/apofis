@@ -26,7 +26,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.compositionLocalOf
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.delay
 import androidx.compose.ui.semantics.liveRegion
@@ -89,7 +88,6 @@ import xyz.rycerz.apofis.ui.theme.ApofisIconButton
 import xyz.rycerz.apofis.ui.theme.ApofisTheme
 import xyz.rycerz.apofis.ui.theme.ChatText
 import xyz.rycerz.apofis.ui.theme.scaled
-import xyz.rycerz.apofis.ui.theme.textLongPress
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -106,18 +104,12 @@ import xyz.rycerz.apofis.ui.image.ReplyLimits
 import xyz.rycerz.apofis.ui.image.ViewerImage
 import xyz.rycerz.apofis.ui.image.rememberDecoded
 import xyz.rycerz.apofis.ui.image.fitSize
+import xyz.rycerz.apofis.ui.chat.LocalSelectableBody
+import xyz.rycerz.apofis.ui.chat.rememberExcerptLayout
+import xyz.rycerz.apofis.ui.chat.accessibleExcerpt
 import xyz.rycerz.apofis.ui.chat.Work
 import xyz.rycerz.apofis.BuildConfig
 import androidx.compose.ui.unit.DpSize
-
-/**
- * The long press of the text under it, from whoever provides one (the transcript's rows): it says whether the screen
- * accepted the press ([textLongPress]). None provided: no detector is installed and nothing about a text changes.
- */
-internal val LocalTextLongPress = compositionLocalOf<(() -> Boolean)?> { null }
-
-/** [press] on this text; none provided: no detector at all. */
-private fun Modifier.longPressed(press: (() -> Boolean)?): Modifier = if (press == null) this else textLongPress(press)
 
 /**
  * One display chunk of a reply. Links open only through [onLink], on a tap; nothing is fetched. [tableScroll] is
@@ -137,14 +129,22 @@ fun MarkdownChunk(
     when (chunk) {
         is DisplayChunk.Blocks -> Blocks(chunk.blocks, body, MaterialTheme.colorScheme.onSurface, false, open, modifier)
         is DisplayChunk.TableSlice -> Table(chunk.table, chunk.from, chunk.to, chunk.widths, chunk.first, chunk.last, tableScroll, open, source, modifier)
-        is DisplayChunk.Literal -> Text(chunk.text, modifier.fillMaxWidth().longPressed(LocalTextLongPress.current), style = body, color = MaterialTheme.colorScheme.onSurface)
-        is DisplayChunk.Code -> Text(
-            chunk.text,
-            modifier.sidewaysScroll(rememberScrollState(), LocalDensity.current),
-            style = scaled(ChatText.code),
-            color = MaterialTheme.colorScheme.onSurface,
-            softWrap = false,
-        )
+        is DisplayChunk.Literal -> {
+            val layout = rememberExcerptLayout(chunk.text)
+            Text(chunk.text, modifier.accessibleExcerpt(layout).fillMaxWidth(), style = body,
+                color = MaterialTheme.colorScheme.onSurface, onTextLayout = { layout.result = it })
+        }
+        is DisplayChunk.Code -> {
+            val layout = rememberExcerptLayout(chunk.text)
+            Text(
+                chunk.text,
+                modifier.accessibleExcerpt(layout).sidewaysScroll(rememberScrollState(), LocalDensity.current),
+                style = scaled(ChatText.code),
+                color = MaterialTheme.colorScheme.onSurface,
+                softWrap = false,
+                onTextLayout = { layout.result = it },
+            )
+        }
     }
 }
 
@@ -207,53 +207,71 @@ private fun MdTextView(text: MdText, style: TextStyle, color: Color, strike: Boo
     val primary = MaterialTheme.colorScheme.primary
     val pressed = ApofisTheme.colors.pressWash
     val focused = ApofisTheme.colors.selectedRow
-    val annotated = remember(text, primary, pressed, focused, strike) { annotate(text, LinkTones(primary, pressed, focused), strike, onLink) }
+    val selectable = LocalSelectableBody.current != null
+    val linkSpans = remember(text, selectable) {
+        if (selectable) text.spans.filter { it.kind == SpanKind.LINK && it.url != null } else emptyList()
+    }
+    val tones = LinkTones(primary, pressed, focused)
+    val annotated = remember(text, tones, strike, linkSpans) {
+        annotate(text, tones, strike, if (linkSpans.isEmpty()) onLink else null)
+    }
     val codes = remember(text) { text.spans.filter { it.kind == SpanKind.CODE } }
-    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val excerpt = rememberExcerptLayout(text.text)
+    val layout = excerpt.result
     val fill = ApofisTheme.colors.inlineCodeFill
     val border = ApofisTheme.colors.hairline
     val codeSize = with(LocalDensity.current) { (style.fontSize * 0.86f).toPx() }
-    Text(
-        annotated,
-        modifier
-            .fillMaxWidth()
-            .longPressed(LocalTextLongPress.current)
-            .then(
-                if (codes.isEmpty()) Modifier else Modifier.drawBehind {
-                    val l = layout ?: return@drawBehind
-                    val padX = 4.dp.toPx()
-                    val padY = 3.dp.toPx()
-                    val radius = CornerRadius(6.dp.toPx())
-                    val stroke = Stroke(1.dp.toPx())
-                    for (span in codes) {
-                        if (span.end > l.layoutInput.text.length) continue
-                        for (line in l.getLineForOffset(span.start)..l.getLineForOffset(span.end - 1)) {
-                            val a = maxOf(span.start, l.getLineStart(line))
-                            val z = minOf(span.end, l.getLineEnd(line, visibleEnd = true))
-                            if (a >= z) continue
-                            val left = l.getBoundingBox(a).left - padX
-                            val right = l.getBoundingBox(z - 1).right + padX
-                            val baseline = l.getLineBaseline(line)
-                            // Glyph bounds of the code font: about 0.9 em above the baseline and 0.25 em below.
-                            val top = baseline - codeSize * 0.9f - padY
-                            val bottom = baseline + codeSize * 0.25f + padY
-                            drawRoundRect(fill, Offset(left, top), Size(right - left, bottom - top), radius)
-                            drawRoundRect(border, Offset(left, top), Size(right - left, bottom - top), radius, style = stroke)
+    val drawText: @Composable (Modifier) -> Unit = { textModifier ->
+        Text(
+            annotated,
+            textModifier
+                .accessibleExcerpt(excerpt)
+                .fillMaxWidth()
+                .then(
+                    if (codes.isEmpty()) Modifier else Modifier.drawBehind {
+                        val l = layout ?: return@drawBehind
+                        val padX = 4.dp.toPx()
+                        val padY = 3.dp.toPx()
+                        val radius = CornerRadius(6.dp.toPx())
+                        val stroke = Stroke(1.dp.toPx())
+                        for (span in codes) {
+                            if (span.end > l.layoutInput.text.length) continue
+                            for (line in l.getLineForOffset(span.start)..l.getLineForOffset(span.end - 1)) {
+                                val a = maxOf(span.start, l.getLineStart(line))
+                                val z = minOf(span.end, l.getLineEnd(line, visibleEnd = true))
+                                if (a >= z) continue
+                                val left = l.getBoundingBox(a).left - padX
+                                val right = l.getBoundingBox(z - 1).right + padX
+                                val baseline = l.getLineBaseline(line)
+                                // Glyph bounds of the code font: about 0.9 em above the baseline and 0.25 em below.
+                                val top = baseline - codeSize * 0.9f - padY
+                                val bottom = baseline + codeSize * 0.25f + padY
+                                drawRoundRect(fill, Offset(left, top), Size(right - left, bottom - top), radius)
+                                drawRoundRect(border, Offset(left, top), Size(right - left, bottom - top), radius, style = stroke)
+                            }
                         }
-                    }
-                },
-            ),
-        style = style,
-        color = color,
-        textAlign = align,
-        onTextLayout = { layout = it },
-    )
+                    },
+                ),
+            style = style,
+            color = color,
+            textAlign = align,
+            onTextLayout = { excerpt.result = it },
+        )
+    }
+    if (linkSpans.isEmpty()) {
+        drawText(modifier)
+    } else {
+        // Android converts these semantic link annotations to ClickableSpans for screen readers.
+        // Only the visual Text omits them, to avoid installing pointer-consuming link children.
+        val accessible = remember(text, tones, strike) { annotate(text, tones, strike, onLink = onLink) }
+        SelectableLinkText(text, linkSpans, { layout }, tones, accessible, onLink, modifier, drawText)
+    }
 }
 
 /** Link text, and the backgrounds that show a held press and keyboard focus (the link handler draws no indication). */
 internal data class LinkTones(val text: Color, val pressed: Color, val focused: Color)
 
-internal fun annotate(text: MdText, tones: LinkTones, strike: Boolean, onLink: (String) -> Unit): AnnotatedString = buildAnnotatedString {
+internal fun annotate(text: MdText, tones: LinkTones, strike: Boolean, onLink: ((String) -> Unit)?): AnnotatedString = buildAnnotatedString {
     append(text.text)
     for (span in text.spans) {
         when (span.kind) {
@@ -264,6 +282,10 @@ internal fun annotate(text: MdText, tones: LinkTones, strike: Boolean, onLink: (
             SpanKind.LINK -> {
                 val url = span.url ?: continue
                 val link = SpanStyle(color = tones.text, textDecoration = TextDecoration.Underline)
+                if (onLink == null) {
+                    addStyle(link, span.start, span.end)
+                    continue
+                }
                 val styles = TextLinkStyles(
                     style = link,
                     focusedStyle = link.copy(background = tones.focused),

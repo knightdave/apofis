@@ -831,7 +831,7 @@ class ImageBubbleTest {
         rule.setContent {
             ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
                 CompositionLocalProvider(LocalThumbCache provides cache, LocalImageStore provides store, LocalImageOpen provides { opened += it }) {
-                    Column(Modifier.width(360.dp)) { UserBubble(message, onRetry = {}, onCancel = {}, actions = RowActions({ listOf(message) }, {})) }
+                    Column(Modifier.width(360.dp)) { UserBubble(message, onRetry = {}, onCancel = {}, actions = RowActions({ listOf(message) })) }
                 }
             }
         }
@@ -874,7 +874,7 @@ class ImageBubbleTest {
         rule.setContent {
             ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
                 CompositionLocalProvider(LocalThumbCache provides thumbs(1)) {
-                    Column(Modifier.width(360.dp)) { UserBubble(message, onRetry = {}, onCancel = {}, actions = RowActions({ listOf(message) }, {})) }
+                    Column(Modifier.width(360.dp)) { UserBubble(message, onRetry = {}, onCancel = {}, actions = RowActions({ listOf(message) })) }
                 }
             }
         }
@@ -897,7 +897,7 @@ class ImageBubbleTest {
         rule.setContent {
             ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
                 CompositionLocalProvider(LocalThumbCache provides thumbs(1)) {
-                    Column(Modifier.width(360.dp)) { UserBubble(message, onRetry = {}, onCancel = {}, actions = RowActions({ listOf(message) }, {})) }
+                    Column(Modifier.width(360.dp)) { UserBubble(message, onRetry = {}, onCancel = {}, actions = RowActions({ listOf(message) })) }
                 }
             }
         }
@@ -1445,7 +1445,7 @@ class ImageSendScreenshotTest {
     private fun Bubble(message: UserMessage) {
         CompositionLocalProvider(LocalThumbCache provides thumbs(3)) {
             Column(Modifier.width(360.dp).background(MaterialTheme.colorScheme.surface)) {
-                UserBubble(message, onRetry = {}, onCancel = {}, actions = RowActions({ listOf(message) }, {}))
+                UserBubble(message, onRetry = {}, onCancel = {}, actions = RowActions({ listOf(message) }))
             }
         }
     }
