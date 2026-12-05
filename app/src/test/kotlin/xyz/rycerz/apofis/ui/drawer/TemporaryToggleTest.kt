@@ -278,12 +278,15 @@ class TemporaryToggleTest : TemporaryFixture() {
         val (vm, old) = fresh()
         composer.edit(old, "half", composer.current(old).revision)
         val shown = vm.shown(NewChatState.TEMPORARY_OFF)
-        val lock = heldLock()
-        val storing = gate() // the send's store waits for it: opened below, in finally and at teardown
+        val storing = gate()
         try {
-            val toggle = vm.startAlone { vm.toggleTemporary(shown) } // holds the selection lock, waits for the repository lock
-            composer.sendWithImages(old) { text, _ -> storing.hold(); connected.repo.send(old, text) }!! // claimed now
-            lock.release()
+            val toggle = withTimeout(10_000) {
+                withRepositoryLock {
+                    val pending = vm.startAlone { vm.toggleTemporary(shown) }
+                    composer.sendWithImages(old) { text, _ -> storing.hold(); connected.repo.send(old, text) }!!
+                    pending
+                }
+            }
             until { db.sessionDao().all().any { isTemporaryKey(it.key) } } // the replacement committed
             // Committed, not finished: its move waits for this chat's send, which waits for `storing`.
             assertTrue("the send still holds the old chat", composer.current(old).sending)
@@ -300,7 +303,6 @@ class TemporaryToggleTest : TemporaryFixture() {
             assertFalse(old in composer.keys)
         } finally {
             storing.countDown()
-            lock.release()
         }
     }
 
