@@ -657,8 +657,9 @@ class ChatViewModel(
     /** A choice button: answers with its exact label, only while the live run still displays exactly that request. */
     override fun onClarify(runId: String, requestId: String, executionGeneration: Long, answer: String) {
         val live = follower.live(sessionKey).value ?: return
+        if (live.runId != runId) return // drawn for another run
         if (live.pending?.let { it.kind == "clarify" && it.requestId == requestId && it.executionGeneration == executionGeneration } != true) return
-        answerClarify(live.runId, requestId, executionGeneration, choice = answer)
+        answerClarify(runId, requestId, executionGeneration, choice = answer)
     }
 
     override fun onResolveUnknown() = request { follower.resolveUnknown(sessionKey) }
@@ -741,10 +742,10 @@ class ChatViewModel(
                     AnswerResult.SENT -> null
                     AnswerResult.GONE -> AnswerNote(AnswerResult.GONE)
                     // Recorded once, now: the request displayed right after the refusal, never a later one.
-                    AnswerResult.CHANGED -> follower.live(sessionKey).value?.pending
+                    AnswerResult.CHANGED -> follower.live(sessionKey).value?.takeIf { it.runId == runId }?.pending
                         ?.let { RequestRef(it.requestId, it.executionGeneration) }
                         ?.takeIf { it != answered }
-                        ?.let { AnswerNote(AnswerResult.CHANGED, it) }
+                        ?.let { AnswerNote(AnswerResult.CHANGED, it, run = runId) }
                 }
                 if (note != null) local.update { it.copy(notes = it.notes + (answered to note)) }
             } finally {

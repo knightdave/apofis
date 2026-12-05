@@ -174,9 +174,9 @@ internal fun ReplyFooter(
                 val clock = LocalAnswerClock.current
                 val settle = LocalViewConfiguration.current.doubleTapTimeoutMillis
                 val overlays = LocalOverlays.current ?: remember { Overlays() }
-                val gate = remember(pending.requestId, pending.executionGeneration) { AnswerGate(clock, settle, overlays) }
-                // A request with another id or generation is a new block: an open menu or typed answer never carries over.
-                key(pending.requestId, pending.executionGeneration) {
+                val gate = remember(run, pending.requestId, pending.executionGeneration) { AnswerGate(clock, settle, overlays) }
+                // Another run, id or generation is a new block: a held press, an open menu or a typed answer never carries over.
+                key(run, pending.requestId, pending.executionGeneration) {
                     when (pending.kind) {
                         "approval" -> ApprovalBlock(pending, changed, answering, gate) { id, gen, choice -> actions.onApproval(run, id, gen, choice) }
                         "clarify" -> ClarifyBlock(pending, changed, answering, gate) { id, gen, answer -> actions.onClarify(run, id, gen, answer) }
@@ -204,10 +204,13 @@ internal fun ReplyFooter(
 /** Monotonic milliseconds for the answer guard in [ReplyFooter]; tests provide their manual clock. */
 internal val LocalAnswerClock = staticCompositionLocalOf<() -> Long> { SystemClock::uptimeMillis }
 
-/** True when [pending] is the request that replaced an answered one (same id with a new generation included). */
+/**
+ * True when [pending] is the request that replaced an answered one (same id with a new generation included), in a block
+ * drawn for the run the note was recorded for ([run]).
+ */
 internal fun showsChanged(notes: Map<RequestRef, AnswerNote>, pending: PendingControl, run: String): Boolean {
     val shown = RequestRef(pending.requestId, pending.executionGeneration)
-    return notes.any { (answered, note) -> note.result == AnswerResult.CHANGED && note.successor == shown && answered != shown }
+    return notes.any { (answered, note) -> note.run == run && note.result == AnswerResult.CHANGED && note.successor == shown && answered != shown }
 }
 
 /** The three-dot wave ([dotWave]; static under reduced motion); [label] is shown beside it. Not a live region. */
