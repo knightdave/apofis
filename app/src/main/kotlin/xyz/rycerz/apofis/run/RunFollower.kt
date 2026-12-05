@@ -209,12 +209,12 @@ class RunFollower(
      * Answers the approval the user saw ([requestId], [executionGeneration]) only if the server still waits for
      * exactly that request; otherwise nothing is sent and [live] shows what is pending now.
      */
-    suspend fun answerApproval(sessionKey: String, requestId: String, executionGeneration: Long, choice: ApprovalChoice): AnswerResult =
-        answer(sessionKey, requestId, executionGeneration) { api.approve(it, requestId, executionGeneration, choice) }
+    suspend fun answerApproval(sessionKey: String, runId: String, requestId: String, executionGeneration: Long, choice: ApprovalChoice): AnswerResult =
+        answer(sessionKey, runId, requestId, executionGeneration) { api.approve(it, requestId, executionGeneration, choice) }
 
     /** Same rule as [answerApproval], for a clarify request shown in [LiveReply.pending]. */
-    suspend fun answerClarify(sessionKey: String, requestId: String, executionGeneration: Long, answer: String): AnswerResult =
-        answer(sessionKey, requestId, executionGeneration) { api.clarify(it, requestId, executionGeneration, answer) }
+    suspend fun answerClarify(sessionKey: String, runId: String, requestId: String, executionGeneration: Long, answer: String): AnswerResult =
+        answer(sessionKey, runId, requestId, executionGeneration) { api.clarify(it, requestId, executionGeneration, answer) }
 
     /** For a run whose status is `unknown`: resolves it with the ids from the status, then ends it as interrupted. */
     suspend fun resolveUnknown(sessionKey: String) {
@@ -227,7 +227,7 @@ class RunFollower(
         start(run.runId, Next.Finish("interrupted"), replace = true)
     }
 
-    private suspend fun answer(sessionKey: String, requestId: String, generation: Long, post: suspend (runId: String) -> ControlResult): AnswerResult {
+    private suspend fun answer(sessionKey: String, runId: String, requestId: String, generation: Long, post: suspend (runId: String) -> ControlResult): AnswerResult {
         val run = db.activeRunDao().forSession(sessionKey) ?: return AnswerResult.GONE
         val refresher = refresher(run)
         fun same(c: PendingControl) = c.requestId == requestId && c.executionGeneration == generation

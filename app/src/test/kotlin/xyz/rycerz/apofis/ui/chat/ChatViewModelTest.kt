@@ -363,7 +363,7 @@ class ChatViewModelTest {
         heldRun(release, first = listOf(approvalEvent), runStatus = status("waiting_for_approval", control))
         vm.await { it.live?.pending?.requestId == "ctl_1" }
 
-        vm.onApproval("ctl_1", 2, ApprovalChoice.ONCE)
+        vm.onApproval(RUN, "ctl_1", 2, ApprovalChoice.ONCE)
         vm.await { !it.answering && approvals.isNotEmpty() }
         assertTrue(approvals.single().contains("\"request_id\":\"ctl_1\""))
         assertTrue(vm.state.value.notes.isEmpty())
@@ -378,16 +378,89 @@ class ChatViewModelTest {
         heldRun(latch(), first = listOf(approvalEvent), runStatus = status("waiting_for_approval", replacement))
         vm.await { it.live?.pending?.requestId == "ctl_2" } // the screen has moved on; the tap was for ctl_1
 
-        vm.onApproval("ctl_1", 2, ApprovalChoice.ONCE)
+        vm.onApproval(RUN, "ctl_1", 2, ApprovalChoice.ONCE)
         val after = vm.await { !it.answering && it.notes.isNotEmpty() }
         assertTrue(requests.none { it.target.endsWith("/approval") })
-        assertEquals(mapOf(RequestRef("ctl_1", 2) to AnswerNote(AnswerResult.CHANGED, RequestRef("ctl_2", 2))), after.notes) // shown with the block now waiting
+        assertEquals(mapOf(RequestRef("ctl_1", 2) to AnswerNote(AnswerResult.CHANGED, RequestRef("ctl_2", 2), RUN)), after.notes) // shown with the block now waiting
 
         routes[STATUS] = status("running")
-        vm.onApproval("ctl_2", 2, ApprovalChoice.DENY) // settled meanwhile elsewhere
+        vm.onApproval(RUN, "ctl_2", 2, ApprovalChoice.DENY) // settled meanwhile elsewhere
         val gone = vm.await { it.notes[RequestRef("ctl_2", 2)]?.result == AnswerResult.GONE }
         assertTrue(requests.none { it.target.endsWith("/approval") })
         assertEquals(AnswerNote(AnswerResult.GONE), gone.notes[RequestRef("ctl_2", 2)])
+    }
+
+    /** An approval drawn for a run that was replaced posts nothing, though this run waits for the same ids; the drawn run gets it. */
+    @Test
+    fun approvalForAReplacedRunPostsNothing() = runTest {
+        addSession()
+        val approvals = CopyOnWriteArrayList<String>()
+        val resolved = { r: RecordedRequest ->
+            approvals += r.target
+            json("""{"run_id":"$RUN","status":"resolved","prompt_id":"ctl_1"}""")(r)
+        }
+        routes["/v1/runs/$RUN/approval"] = resolved
+        routes["/v1/runs/run_0/approval"] = resolved // a misrouted answer would be taken
+        val vm = vm()
+        heldRun(latch(), first = listOf(approvalEvent), runStatus = status("waiting_for_approval", control))
+        vm.await { it.live?.pending?.requestId == "ctl_1" }
+        val before = requests.size
+
+        vm.onApproval("run_0", "ctl_1", 2, ApprovalChoice.ONCE) // the same ids, drawn for the run before this one
+        // The GONE note is written only after the follower returned: the operation's finish receipt.
+        val after = vm.await { !it.answering && (it.notes.isNotEmpty() || approvals.isNotEmpty()) }
+        assertEquals("an answer for a replaced run was posted", emptyList<String>(), approvals.toList())
+        assertEquals("a POST was made for a replaced run", emptyList<String>(), requests.drop(before).filter { it.method == "POST" }.map { it.target })
+        assertEquals(AnswerNote(AnswerResult.GONE), after.notes[RequestRef("ctl_1", 2)])
+
+        vm.onApproval(RUN, "ctl_1", 2, ApprovalChoice.ONCE) // the own twin: the run the block was drawn for
+        vm.await { !it.answering && approvals.isNotEmpty() }
+        assertEquals(listOf("/v1/runs/$RUN/approval"), approvals.toList())
+        assertEquals(listOf("/v1/runs/$RUN/approval"), requests.drop(before).filter { it.method == "POST" }.map { it.target })
+    }
+
+    private val clarifyControl = """{"kind":"clarify","prompt_id":"cl_1","execution_generation":2,"command":null,"question":"Which folder?","choices":["Desktop","Downloads"]}"""
+    private val clarifyEvent = "id: 0\ndata: {\"event\":\"clarify.request\",\"seq\":0}\n\n"
+
+    /** A clarify choice drawn for another run claims nothing and posts nothing; one drawn for the run on screen answers it once. */
+    @Test
+    fun clarifyChoiceForAnotherRunClaimsNothing() = runTest {
+        addSession()
+        val posts = CopyOnWriteArrayList<String>()
+        val entered = CompletableDeferred<String>() // a clarify POST reached the server
+        val release = latch() // holds the resolving answer: bounded at 10 s of real time, opened in tearDown
+        val resolving = { r: RecordedRequest ->
+            posts += r.target
+            entered.complete(r.target)
+            if (!release.await(10, TimeUnit.SECONDS)) latchTimeouts.incrementAndGet()
+            routes[STATUS] = status("running")
+            json("""{"run_id":"$RUN","status":"resolved","prompt_id":"cl_1"}""")(r)
+        }
+        routes["/v1/runs/$RUN/clarify"] = resolving
+        routes["/v1/runs/run_0/clarify"] = resolving
+        val vm = vm()
+        heldRun(latch(), first = listOf(clarifyEvent), runStatus = status("waiting_for_approval", clarifyControl))
+        vm.await { it.answer?.requestId == "cl_1" && it.live?.runId == RUN }
+        awaitTrue { connected.composer.current(KEY).answer?.requestId == "cl_1" }
+        assertFalse("the buffer is free before the tap", connected.composer.current(KEY).answer!!.sending)
+        val before = requests.size
+
+        vm.onClarify("run_0", "cl_1", 2, "Desktop") // the same ids, drawn for another run
+        // A claim is taken synchronously inside onClarify and its POST would wait at the held route: it could not have
+        // resolved and cleared the buffer before this read.
+        assertFalse("a choice for another run claimed the answer", connected.composer.current(KEY).answer!!.sending)
+        // Finished: onClarify returned without a claim, and an answer starts its request only after its claim.
+        assertEquals("a POST was made for another run", emptyList<String>(), requests.drop(before).filter { it.method == "POST" }.map { it.target })
+
+        vm.onClarify(RUN, "cl_1", 2, "Desktop") // the own twin: the run the block was drawn for
+        assertTrue("the own choice claimed the answer", connected.composer.current(KEY).answer!!.sending)
+        assertEquals("/v1/runs/$RUN/clarify", withContext(Dispatchers.Default) { withTimeout(10_000) { entered.await() } })
+        assertTrue("the answer settled before its POST was released", connected.composer.current(KEY).answer!!.sending)
+        release.countDown()
+        // The settle runs in the job's finally, after the follower returned; false until then, since the claim was seen above.
+        awaitTrue { connected.composer.current(KEY).answer?.sending != true }
+        assertEquals(listOf("/v1/runs/$RUN/clarify"), requests.drop(before).filter { it.method == "POST" }.map { it.target })
+        assertEquals(listOf("/v1/runs/$RUN/clarify"), posts.toList())
     }
 
     @Test
@@ -756,7 +829,7 @@ class ChatViewModelTest {
         heldRun(release, first = listOf(approvalEvent), runStatus = status("waiting_for_approval", control))
         vm.await { it.live?.pending?.requestId == "ctl_1" }
         routes[STATUS] = status("running") // settled elsewhere before the answer
-        vm.onApproval("ctl_1", 2, ApprovalChoice.DENY)
+        vm.onApproval(RUN, "ctl_1", 2, ApprovalChoice.DENY)
         vm.await { it.notes[RequestRef("ctl_1", 2)]?.result == AnswerResult.GONE }
         release.countDown()
 
@@ -863,11 +936,12 @@ class ChatViewModelTest {
 
     @Test
     fun changedShowsOnlyWithTheRequestThatReplacedTheAnsweredOne() {
-        val notes = mapOf(RequestRef("ctl_1", 2) to AnswerNote(AnswerResult.CHANGED, RequestRef("ctl_1", 3)))
+        val notes = mapOf(RequestRef("ctl_1", 2) to AnswerNote(AnswerResult.CHANGED, RequestRef("ctl_1", 3), "run_1"))
         fun control(id: String, generation: Long) = xyz.rycerz.apofis.api.PendingControl("approval", id, generation, "rm x", null)
-        assertTrue(showsChanged(notes, control("ctl_1", 3))) // only the generation changed: still another request
-        assertFalse(showsChanged(notes, control("ctl_1", 2)))
-        assertFalse(showsChanged(notes, control("ctl_9", 3))) // a later request is not labelled
+        assertTrue(showsChanged(notes, control("ctl_1", 3), "run_1")) // only the generation changed: still another request
+        assertFalse(showsChanged(notes, control("ctl_1", 2), "run_1"))
+        assertFalse(showsChanged(notes, control("ctl_9", 3), "run_1")) // a later request is not labelled
+        assertFalse("another run drawing the successor's ids is not labelled", showsChanged(notes, control("ctl_1", 3), "run_2"))
     }
 
     @Test

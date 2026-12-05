@@ -61,8 +61,10 @@ class ControlBlockTest {
 
     private val reply = AssistantReply("live", emptyList(), "Checking.", 0.0, live = true)
     private val choices = ArrayList<Triple<String, Long, ApprovalChoice>>()
+    private val runs = ArrayList<String>() // the run each answer was given for, in order
     private val actions = object : ChatActions {
-        override fun onApproval(requestId: String, executionGeneration: Long, choice: ApprovalChoice) {
+        override fun onApproval(runId: String, requestId: String, executionGeneration: Long, choice: ApprovalChoice) {
+            runs += runId
             choices += Triple(requestId, executionGeneration, choice)
         }
     }
@@ -106,6 +108,7 @@ class ControlBlockTest {
         rule.onNodeWithText("Allow for this chat").performClick()
         assertEquals(Triple("ctl_2", 2L, ApprovalChoice.SESSION), choices.last())
         assertEquals(3, choices.size)
+        assertEquals(listOf("run_1", "run_1", "run_1"), runs)
     }
 
     private fun androidx.compose.ui.test.junit4.ComposeContentTestRule.onAllNodesWithTextCount(text: String) =
@@ -248,6 +251,68 @@ class ControlBlockTest {
             assertTrue("$label answered the successor", choices.isEmpty())
             assertEquals("the old menu is closed", 0, rule.onAllNodesWithTextCount("Always allow"))
         }
+    }
+
+    /** The next run drawing the same request id and generation is another block: a press or menu of the old run answers nothing. */
+    @Test
+    fun aPressBegunOnOneRunNeverAnswersItsSuccessorWithTheSameIds() {
+        rule.mainClock.autoAdvance = false
+        val pending = PendingControl("approval", "ctl_1", 1, "rm a", null)
+        var run by mutableStateOf("run_1")
+        rule.setContent { Themed { ReplyFooter(reply, LiveReply(run, "running", "Checking.", emptyList(), pending, Connection.LIVE), emptyMap(), answering = false, actions) } }
+        advance(1000)
+        var n = 1
+        for (label in listOf("Deny", "Allow once")) {
+            rule.onNodeWithText(label).performTouchInput { down(center) }
+            advance(16)
+            run = "run_${++n}" // the same request id and generation
+            advance(1000)
+            rule.onRoot().performTouchInput { up() }
+            advance(16)
+            assertEquals("a press begun on one run answered another", emptyList<String>(), runs)
+        }
+        rule.onNodeWithContentDescription("More approval options").performClick()
+        advance(16)
+        assertEquals(1, rule.onAllNodesWithTextCount("Always allow"))
+        run = "run_${++n}"
+        advance(16)
+        assertEquals("the old run's menu is closed", 0, rule.onAllNodesWithTextCount("Always allow"))
+
+        // The own twin, a fresh physical answer: the fake records on the click itself, and nothing was recorded before it.
+        assertEquals(emptyList<String>(), runs)
+        advance(1000)
+        rule.onNodeWithText("Deny").performTouchInput { down(center); up() }
+        advance(16)
+        assertEquals(listOf("run_$n"), runs)
+        assertEquals(listOf(Triple("ctl_1", 1L, ApprovalChoice.DENY)), choices)
+    }
+
+    /** The clarify twin: a choice pressed on one run and released once the next run draws the same ids answers nothing. */
+    @Test
+    fun aClarifyChoicePressedOnOneRunNeverAnswersItsSuccessor() {
+        rule.mainClock.autoAdvance = false
+        val answers = ArrayList<Pair<String, String>>()
+        val clarifying = object : ChatActions {
+            override fun onClarify(runId: String, requestId: String, executionGeneration: Long, answer: String) {
+                answers += runId to answer
+            }
+        }
+        val pending = PendingControl("clarify", "cl_1", 1, null, "Which folder?", listOf("Desktop", "Downloads"))
+        var run by mutableStateOf("run_1")
+        rule.setContent { Themed { ReplyFooter(reply, LiveReply(run, "running", "Checking.", emptyList(), pending, Connection.LIVE), emptyMap(), answering = false, clarifying) } }
+        advance(1000)
+        rule.onNodeWithText("Desktop").performTouchInput { down(center) }
+        advance(16)
+        run = "run_2" // the same request id and generation
+        advance(1000)
+        rule.onRoot().performTouchInput { up() }
+        advance(16)
+        assertEquals("a choice pressed on one run answered another", emptyList<Pair<String, String>>(), answers)
+
+        // The own twin: a fresh tap answers the run drawn now, once.
+        rule.onNodeWithText("Desktop").performTouchInput { down(center); up() }
+        advance(16)
+        assertEquals(listOf("run_2" to "Desktop"), answers)
     }
 
     @Test

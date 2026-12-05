@@ -75,7 +75,7 @@ class PendingRevealTest {
         rule.mainClock.autoAdvance = false
         val choices = ArrayList<Triple<String, Long, ApprovalChoice>>()
         val actions = object : ChatActions {
-            override fun onApproval(requestId: String, executionGeneration: Long, choice: ApprovalChoice) {
+            override fun onApproval(runId: String, requestId: String, executionGeneration: Long, choice: ApprovalChoice) {
                 choices += Triple(requestId, executionGeneration, choice)
             }
         }

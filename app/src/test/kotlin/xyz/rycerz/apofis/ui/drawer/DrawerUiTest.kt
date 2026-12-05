@@ -174,7 +174,7 @@ class DrawerUiTest {
     private val approvals = ArrayList<ApprovalChoice>()
     private var sends = 0
     private val recording = object : ChatActions {
-        override fun onApproval(requestId: String, executionGeneration: Long, choice: ApprovalChoice) {
+        override fun onApproval(runId: String, requestId: String, executionGeneration: Long, choice: ApprovalChoice) {
             approvals += choice
         }
         override fun onSendClick(): Boolean {
