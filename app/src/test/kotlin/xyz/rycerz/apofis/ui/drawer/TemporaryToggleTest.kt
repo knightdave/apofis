@@ -45,8 +45,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -280,29 +278,30 @@ class TemporaryToggleTest : TemporaryFixture() {
         val (vm, old) = fresh()
         composer.edit(old, "half", composer.current(old).revision)
         val shown = vm.shown(NewChatState.TEMPORARY_OFF)
-        val caller = StandardTestDispatcher(TestCoroutineScheduler()) // runs only when the test says so
         val lock = heldLock()
-        val toggle = side.launch(caller) { vm.toggleTemporary(shown) }
-        caller.scheduler.runCurrent() // waits for the repository lock
-        lock.release()
-        // Driven step by step until the transaction has committed, checked before each step: its return then waits on
-        // the caller, and the cancellation lands before it.
-        until {
-            db.sessionDao().all().any { isTemporaryKey(it.key) } || run {
-                caller.scheduler.runCurrent()
-                false
-            }
+        val storing = gate() // the send's store waits for it: opened below, in finally and at teardown
+        try {
+            val toggle = vm.startAlone { vm.toggleTemporary(shown) } // holds the selection lock, waits for the repository lock
+            composer.sendWithImages(old) { text, _ -> storing.hold(); connected.repo.send(old, text) }!! // claimed now
+            lock.release()
+            until { db.sessionDao().all().any { isTemporaryKey(it.key) } } // the replacement committed
+            // Committed, not finished: its move waits for this chat's send, which waits for `storing`.
+            assertTrue("the send still holds the old chat", composer.current(old).sending)
+            assertEquals("the selection is not moved yet", old, vm.selected.value)
+            assertTrue("the toggle still runs after its commit", toggle.isActive)
+            toggle.cancel()
+            storing.countDown()
+            withTimeout(60_000) { toggle.join() }
+            assertTrue("the cancellation landed while it ran", toggle.isCancelled)
+            val new = vm.selected.value!!
+            assertTrue("the toggle finished its outcome after the cancellation: $new", isTemporaryKey(new))
+            assertEquals(listOf(new), db.sessionDao().all().map { it.key })
+            assertEquals("half", composer.current(new).unsent?.text)
+            assertFalse(old in composer.keys)
+        } finally {
+            storing.countDown()
+            lock.release()
         }
-        toggle.cancel()
-        until {
-            caller.scheduler.runCurrent()
-            toggle.isCompleted
-        }
-        val new = vm.selected.value!!
-        assertTrue(isTemporaryKey(new))
-        assertEquals(listOf(new), db.sessionDao().all().map { it.key })
-        assertEquals("half", composer.current(new).draft)
-        assertFalse(old in composer.keys)
     }
 
     @Test
