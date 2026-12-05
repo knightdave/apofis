@@ -944,6 +944,75 @@ class ChatViewModelTest {
         assertFalse("another run drawing the successor's ids is not labelled", showsChanged(notes, control("ctl_1", 3), "run_2"))
     }
 
+    /**
+     * A refusal read after the live run moved on records no successor: the request displayed then is another run's. The
+     * answer is tapped while its run is live; its status read is held at the server until the chat's next run is drawn
+     * with a request of its own, so the CHANGED read lands after the move. The next run's own refusal records its own.
+     */
+    @Test
+    fun aRefusalReadAfterTheLiveRunMovedRecordsNoSuccessor() = runTest {
+        addSession()
+        val next = "run_2"
+        val nextControl = """{"kind":"approval","prompt_id":"ctl_7","execution_generation":5,"command":"rm z","question":null}"""
+        val streams = latch() // each run's second stream, held so neither run ends before tearDown
+        val quiet = CompletableDeferred<Unit>() // run_1's follower waits on its held stream: it reads no status any more
+        val armed = AtomicBoolean(false)
+        val entered = CompletableDeferred<Unit>() // the answer's status read reached the server
+        val hold = latch() // holds that read: bounded at 10 s of real time, opened below and in tearDown
+        fun stream(onHeld: () -> Unit): (RecordedRequest) -> MockResponse {
+            val attaches = AtomicInteger()
+            return {
+                if (attaches.incrementAndGet() == 1) {
+                    sse(approvalEvent) // ends without a terminal event: a drop, a status read, then a resume
+                } else {
+                    onHeld()
+                    if (!streams.await(10, TimeUnit.SECONDS)) latchTimeouts.incrementAndGet()
+                    sse(terminal(99))
+                }
+            }
+        }
+        routes[STATUS] = { r ->
+            if (!armed.get()) {
+                status("waiting_for_approval", control)(r)
+            } else {
+                entered.complete(Unit)
+                if (!hold.await(10, TimeUnit.SECONDS)) latchTimeouts.incrementAndGet()
+                status("waiting_for_approval", control.replace("ctl_1", "ctl_3"))(r) // run_1 now waits for another request
+            }
+        }
+        routes[EVENTS] = stream { quiet.complete(Unit) }
+        routes["/v1/runs/$next"] = json(
+            """{"object":"hermes.run","run_id":"$next","status":"waiting_for_approval","session_id":"$KEY","admission_id":"adm_2",""" +
+                """"execution_generation":5,"output":"","pending_controls":[$nextControl]}""",
+        )
+        routes["/v1/runs/$next/events"] = stream {}
+        val vm = vm()
+        follower.resumeAll()
+        db.activeRunDao().upsert(ActiveRunEntity(RUN, KEY, null, "running", 1L))
+        db.pendingSendDao().upsert(PendingSendEntity("p1", KEY, "hello", "{}", System.currentTimeMillis(), "sending", RUN, null, attempted = true))
+        follower.onRunStarted(KEY, RUN)
+        vm.await { it.live?.runId == RUN && it.live?.pending?.requestId == "ctl_1" }
+        withContext(Dispatchers.Default) { withTimeout(10_000) { quiet.await() } }
+        armed.set(true) // from now on every status read of run_1 is the answer's
+        val before = requests.size
+
+        vm.onApproval(RUN, "ctl_1", 2, ApprovalChoice.ONCE) // drawn for run_1 while it is the live run
+        withContext(Dispatchers.Default) { withTimeout(10_000) { entered.await() } }
+        db.activeRunDao().upsert(ActiveRunEntity(next, KEY, null, "running", 2L)) // meanwhile the chat's next run starts
+        follower.onRunStarted(KEY, next)
+        vm.await { it.answering && it.live?.runId == next && it.live?.pending?.requestId == "ctl_7" } // moved; the answer still waits
+        hold.countDown() // run_1's status answers now: it waits for ctl_3, so the answer is refused as CHANGED
+        // Answering ends in the answer's finally, after any note was recorded: the operation's finish receipt.
+        val after = vm.await { !it.answering }
+        assertEquals("a refusal recorded another run's request as its successor", emptyMap<RequestRef, AnswerNote>(), after.notes)
+        assertEquals("a refused answer was posted", emptyList<String>(), requests.drop(before).filter { it.method == "POST" }.map { it.target })
+
+        vm.onApproval(next, "ctl_1", 2, ApprovalChoice.ONCE) // the own twin: refused by the run on screen, which waits for ctl_7
+        val own = vm.await { !it.answering && it.notes.isNotEmpty() }
+        assertEquals(mapOf(RequestRef("ctl_1", 2) to AnswerNote(AnswerResult.CHANGED, RequestRef("ctl_7", 5), next)), own.notes)
+        assertEquals(emptyList<String>(), requests.drop(before).filter { it.method == "POST" }.map { it.target })
+    }
+
     @Test
     fun stopStaysAvailableWhileASendIsInFlight() {
         assertTrue(primaryEnabled(ComposerMode.STOP, busy = true))

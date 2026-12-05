@@ -315,6 +315,42 @@ class ControlBlockTest {
         assertEquals(listOf("run_2" to "Desktop"), answers)
     }
 
+    /**
+     * The next run draws the same request, unchanged, between the two taps of a double tap: its block counts the interval
+     * from when it showed, so the trailing tap answers nothing, and a deliberate tap after the interval answers it once.
+     */
+    @Test
+    fun aSuccessorRunDoesNotTakeTheSecondTapOfADoubleTap() {
+        rule.mainClock.autoAdvance = false
+        val pending = PendingControl("approval", "ctl_1", 1, "rm a", null) // one control, unchanged throughout
+        var run by mutableStateOf("run_1")
+        var drawn: String? = null // the run of the last composition applied
+        rule.setContent {
+            Themed {
+                val shown = run
+                ReplyFooter(reply, LiveReply(shown, "running", "Checking.", emptyList(), pending, Connection.LIVE), emptyMap(), answering = false, actions)
+                androidx.compose.runtime.SideEffect { drawn = shown }
+            }
+        }
+        advance(1000)
+        rule.onNodeWithText("Allow once").performClick() // the first tap answers the run on screen
+        assertEquals(listOf("run_1"), runs)
+
+        run = "run_2" // appears between the two taps: the same request id, generation and command
+        advance(16)
+        assertEquals("the next run is drawn before the second tap", "run_2", drawn)
+        advance(100)
+        rule.onNodeWithText("Allow once").performClick() // the trailing tap: answers nothing
+        advance(16)
+        assertEquals("the second tap of a double tap answered the next run", listOf("run_1"), runs)
+
+        advance(400) // seen long enough: a deliberate tap answers the next run, once
+        rule.onNodeWithText("Allow once").performClick()
+        advance(16)
+        assertEquals(listOf("run_1", "run_2"), runs)
+        assertEquals(listOf(Triple("ctl_1", 1L, ApprovalChoice.ONCE), Triple("ctl_1", 1L, ApprovalChoice.ONCE)), choices)
+    }
+
     @Test
     fun answeringDisablesEveryChoice() {
         var pending by mutableStateOf(PendingControl("approval", "ctl_a", 1, "rm a", null))
