@@ -95,8 +95,9 @@ internal fun Modifier.accessibleExcerpt(layout: ExcerptLayout): Modifier {
         }
         if (local != null && !local.collapsed) copyText {
             if (owner?.available?.invoke() == false || range()?.collapsed != false) return@copyText false
-            val excerpt = state.selectedTexts.joinToString("\n") { it.text }
-            if (excerpt.isEmpty()) return@copyText false
+            // Same extractor as stock keyboard and toolbar Copy: no separator after the last nonempty leaf.
+            val excerpt = state.manager?.getSelectedText()?.text
+            if (excerpt.isNullOrEmpty()) return@copyText false
             try {
                 context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(null, excerpt))
                 state.clear()
