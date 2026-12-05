@@ -991,7 +991,7 @@ class ChatViewModelTest {
         db.activeRunDao().upsert(ActiveRunEntity(RUN, KEY, null, "running", 1L))
         db.pendingSendDao().upsert(PendingSendEntity("p1", KEY, "hello", "{}", System.currentTimeMillis(), "sending", RUN, null, attempted = true))
         follower.onRunStarted(KEY, RUN)
-        vm.await { it.live?.runId == RUN && it.live?.pending?.requestId == "ctl_1" }
+        vm.await { it.live?.runId == RUN && it.live.pending?.requestId == "ctl_1" }
         withContext(Dispatchers.Default) { withTimeout(10_000) { quiet.await() } }
         armed.set(true) // from now on every status read of run_1 is the answer's
         val before = requests.size
@@ -1000,7 +1000,7 @@ class ChatViewModelTest {
         withContext(Dispatchers.Default) { withTimeout(10_000) { entered.await() } }
         db.activeRunDao().upsert(ActiveRunEntity(next, KEY, null, "running", 2L)) // meanwhile the chat's next run starts
         follower.onRunStarted(KEY, next)
-        vm.await { it.answering && it.live?.runId == next && it.live?.pending?.requestId == "ctl_7" } // moved; the answer still waits
+        vm.await { it.answering && it.live?.runId == next && it.live.pending?.requestId == "ctl_7" } // moved; the answer still waits
         hold.countDown() // run_1's status answers now: it waits for ctl_3, so the answer is refused as CHANGED
         // Answering ends in the answer's finally, after any note was recorded: the operation's finish receipt.
         val after = vm.await { !it.answering }
