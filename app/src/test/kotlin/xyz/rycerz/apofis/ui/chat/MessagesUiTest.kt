@@ -1,16 +1,21 @@
 package xyz.rycerz.apofis.ui.chat
 
+import android.app.Activity
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ContextWrapper
 import android.os.Bundle
 import android.text.Spanned
 import android.text.style.ClickableSpan
+import android.view.ActionMode
 import android.view.View
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.platform.LocalView
 import android.os.Looper
 import android.view.ViewConfiguration
+import android.view.Window
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
@@ -24,6 +29,7 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -82,6 +88,7 @@ import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import xyz.rycerz.apofis.ui.markdown.BlockKind
 import xyz.rycerz.apofis.ui.markdown.DisplayChunk
@@ -96,6 +103,7 @@ import java.time.Duration
 import java.time.ZoneOffset
 import java.util.IdentityHashMap
 import org.robolectric.Shadows.shadowOf
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -1497,6 +1505,367 @@ class MessagesUiTest {
         }
         settle()
         rule.runOnIdle { assertFalse(provider.performAction(first, AccessibilityNodeInfo.ACTION_COPY, null)) }
+    }
+
+    // ---- the trailing collapsed leaf (the review's F6)
+    //
+    // A stock selection whose far handle rests on the leading caret of a later leaf keeps that leaf as a collapsed (0, 0)
+    // entry behind the last selected text. Keyboard and toolbar Copy join the leaves up to the last non-collapsed one; the
+    // provider's Copy must write the same bytes. Every selection here is read back leaf by leaf through the Android
+    // provider and is copied by all three routes; after a route that releases it the selection is made again for the next
+    // route, and what the three wrote is compared at the end, so that one failure shows every route's bytes.
+
+    /** Foundation 1.13 exposes its handle popups in unmerged semantics with this property name. */
+    private val handleMatcher = SemanticsMatcher("native selection handle") { node ->
+        node.config.any { it.key.name == "SelectionHandleInfo" }
+    }
+
+    /** What one Copy route wrote: to the Compose clipboard, and to the platform's, before and after. */
+    private class Writes(val compose: List<ByteArray?>, val platformBefore: ByteArray?, val platformAfter: ByteArray?) { }
+
+    /** A clipboard's text as the bytes it holds, with line breaks shown. */
+    private fun shown(bytes: ByteArray?): String =
+        bytes?.toString(Charsets.UTF_8)?.replace("\r", "\\r")?.replace("\n", "\\n") ?: "nothing"
+
+    private fun assertSameText(what: String, expected: ByteArray?, actual: ByteArray?) {
+        assertTrue("$what: expected ${shown(expected)}, nothing was written", actual != null)
+        assertArrayEquals("$what: expected ${shown(expected)}, wrote ${shown(actual)}", expected, actual)
+    }
+
+    /** What the platform clipboard holds until a route writes to it. */
+    private val sentinel = "untouched"
+
+    /** The activity behind a view of the composition: its window's callback reports the floating toolbar. */
+    private fun activityOf(view: View): Activity? =
+        generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }.filterIsInstance<Activity>().firstOrNull()
+
+    /**
+     * The SDK leaves of [providerUsesLeafLocalBoundaryAndCopiesAcrossNativeLeaves], one under the other and named by their
+     * text, on the rule's own clock. The stock Copy routes write to [keyboard], the provider's Copy to the real platform
+     * clipboard, and the window callback keeps the floating toolbar.
+     */
+    private inner class Leaves(val words: List<String>) {
+        val first = words[0]
+        val second = words[1]
+        lateinit var host: View
+        lateinit var stock: androidx.compose.foundation.text.selection.SelectionState
+        val keyboard = FakeClipboard()
+        var toolbar: ActionMode? = null
+        private var holds = 0
+
+        fun mount() {
+            rule.setContent {
+                Pressed(keyboard) {
+                    Box(Modifier.fillMaxSize().receiver()) {
+                        host = LocalView.current
+                        ConversationSelection {
+                            stock = requireNotNull(LocalSelectableBody.current)
+                            Column {
+                                for (word in words) {
+                                    val excerpt = rememberExcerptLayout(word)
+                                    Text(word, Modifier.testTag(word).accessibleExcerpt(excerpt), onTextLayout = { excerpt.result = it })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            rule.waitForIdle()
+            val activity = checkNotNull(activityOf(host)) { "fixture: the host view has no activity" }
+            rule.runOnUiThread {
+                val window = activity.window
+                val original = checkNotNull(window.callback)
+                window.callback = object : Window.Callback by original {
+                    override fun onActionModeStarted(mode: ActionMode) {
+                        original.onActionModeStarted(mode)
+                        if (mode.type == ActionMode.TYPE_FLOATING) toolbar = mode
+                    }
+
+                    override fun onActionModeFinished(mode: ActionMode) {
+                        if (toolbar === mode) toolbar = null
+                        original.onActionModeFinished(mode)
+                    }
+                }
+                platform().setPrimaryClip(ClipData.newPlainText(null, sentinel))
+            }
+            val manager = host.context.getSystemService(AccessibilityManager::class.java)
+            shadowOf(manager).setEnabled(true)
+            shadowOf(manager).setTouchExplorationEnabled(true)
+            rule.waitForIdle()
+        }
+
+        private fun node(tag: String) = rule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode()
+
+        private fun layout(tag: String): TextLayoutResult =
+            ArrayList<TextLayoutResult>().also { node(tag).config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
+
+        private fun provider() = requireNotNull(host.accessibilityNodeProvider) { "fixture: the host serves no accessibility nodes" }
+
+        private fun info(tag: String) =
+            requireNotNull(provider().createAccessibilityNodeInfo(node(tag).id)) { "fixture: Android has no node for the $tag leaf" }
+
+        private fun range(tag: String) = info(tag).let { it.textSelectionStart to it.textSelectionEnd }
+
+        private fun hasCopy(tag: String) = info(tag).actionList.any { it.id == AccessibilityNodeInfo.ACTION_COPY }
+
+        private fun handles() = rule.onAllNodes(handleMatcher, useUnmergedTree = true).fetchSemanticsNodes().size
+
+        fun platform() = host.context.getSystemService(ClipboardManager::class.java)
+
+        private fun platformBytes(): ByteArray? = platform().primaryClip?.let { clip ->
+            assertEquals("fixture: one item on the platform clipboard", 1, clip.itemCount)
+            assertEquals("fixture: plain text on the platform clipboard", ClipDescription.MIMETYPE_TEXT_PLAIN, clip.description.getMimeType(0))
+            clip.getItemAt(0).text?.toString()?.toByteArray(Charsets.UTF_8)
+        }
+
+        /** The selection as the stock and the Android sides hold it: two handles, the leaves in order, each range, the stock list. */
+        fun assertSelection(firstRange: Pair<Int, Int>, secondRange: Pair<Int, Int>, entries: List<String>) {
+            assertEquals("fixture: one pair of native handles", 2, handles())
+            assertEquals("fixture: the measured leaves in layout order", words, stock.getSelectableTexts().map { it.text })
+            assertEquals("fixture: Android reads the first leaf", first, info(first).text.toString())
+            assertEquals("fixture: Android reads the second leaf", second, info(second).text.toString())
+            assertEquals("fixture: the first leaf's range", firstRange, range(first))
+            assertEquals("fixture: the second leaf's range", secondRange, range(second))
+            assertEquals("the stock list of the selected texts", entries, stock.selectedTexts.map { it.text })
+        }
+
+        /** A hold on glyph [at] of leaf [tag]: the stock word selection, with its handles and toolbar. */
+        private fun hold(tag: String, at: Int) {
+            val point = layout(tag).getBoundingBox(at).center
+            rule.onNodeWithTag(tag, useUnmergedTree = true).performTouchInput {
+                if (holds++ > 0) advanceEventTime(viewConfiguration.doubleTapTimeoutMillis + 50)
+                longClick(point)
+            }
+            rule.waitForIdle()
+        }
+
+        /**
+         * A point of leaf [tag] whose nearest caret is [offset]: a quarter of a glyph inside that caret, at the middle of
+         * its line. The stock drag reader rounds a position to the nearest caret; half a glyph each way is the margin.
+         */
+        private fun caretPoint(tag: String, offset: Int): Offset {
+            val l = layout(tag)
+            val line = l.getLineForOffset(offset)
+            val caret = l.getCursorRect(offset).left
+            val last = offset == l.layoutInput.text.length
+            val quarter = (if (last) caret - l.getCursorRect(offset - 1).left else l.getCursorRect(offset + 1).left - caret) / 4
+            return node(tag).layoutInfo.coordinates.localToRoot(Offset(if (last) caret - quarter else caret + quarter, (l.getLineTop(line) + l.getLineBottom(line)) / 2))
+        }
+
+        /** A point past the last glyph of the line of [offset] in leaf [tag]: the stock drag reader rounds it to the end of the leaf. */
+        private fun beyondPoint(tag: String, offset: Int): Offset {
+            val l = layout(tag)
+            val line = l.getLineForOffset(offset)
+            return node(tag).layoutInfo.coordinates.localToRoot(Offset(l.size.width + 16f, (l.getLineTop(line) + l.getLineBottom(line)) / 2))
+        }
+
+        /**
+         * Where the stock drag of a handle of leaf [tag] parked at [offset] begins. The stock handle sits at the caret, at the
+         * bottom of its line whichever handle it is, and the drag starts a pixel above that.
+         */
+        private fun handleAnchor(tag: String, offset: Int): Offset {
+            val l = layout(tag)
+            val y = l.getLineBottom(l.getLineForOffset(offset)) - 1f
+            return node(tag).layoutInfo.coordinates.localToRoot(Offset(l.getCursorRect(offset).left, y))
+        }
+
+        /** A native handle popup. Both are on one line of left-to-right text here: the end handle's is the farther right. */
+        private fun handle(end: Boolean): SemanticsNodeInteraction {
+            val popups = rule.onAllNodes(handleMatcher, useUnmergedTree = true)
+            val found = popups.fetchSemanticsNodes()
+            assertEquals("fixture: one pair of native handles", 2, found.size)
+            val byX = found.indices.sortedBy { found[it].layoutInfo.coordinates.localToScreen(Offset.Zero).x }
+            return popups[if (end) byX.last() else byX.first()]
+        }
+
+        /**
+         * Drags the handle [popup] so that the edge it moves ends at the last of [stops], points of the root. The first
+         * move crosses the touch slop of the handle's own root along its line, one pixel past it; each later move lands
+         * where it is sent, because the drag reader sums what the slop let through.
+         */
+        private fun dragHandle(popup: SemanticsNodeInteraction, anchor: Offset, stops: List<Offset>) {
+            popup.performTouchInput {
+                down(center)
+                moveTo(center + Offset(viewConfiguration.touchSlop + 1f, 0f))
+                for (stop in stops) moveTo(center + Offset(viewConfiguration.touchSlop, 0f) + (stop - anchor))
+                up()
+            }
+            rule.waitForIdle()
+        }
+
+        /**
+         * A touch selection of "fore" in the first leaf whose end handle rests on the leading caret of the second leaf:
+         * the stock ranges are (2, 6) and (0, 0). The hold takes the first word whole; its start handle is dragged into
+         * the word (a shrinking drag keeps the character it lands on); its end handle is dragged onto the second leaf,
+         * which snaps to that word whole, then back to the leaf's first caret.
+         */
+        fun selectEndingOnTheLeadingCaret() {
+            hold(first, at = 4)
+            assertSelection(0 to 6, -1 to -1, listOf("before"))
+            dragHandle(handle(end = false), handleAnchor(first, 0), listOf(caretPoint(first, 2)))
+            assertSelection(2 to 6, -1 to -1, listOf("fore"))
+            dragHandle(handle(end = true), handleAnchor(first, 6), listOf(beyondPoint(second, 0), caretPoint(second, 2), caretPoint(second, 0)))
+            assertSelection(2 to 6, 0 to 0, listOf("fore", ""))
+        }
+
+        /**
+         * The same two ranges with the handles reversed: the hold takes the second word whole, and its end handle is
+         * dragged up into the first leaf, which that word takes whole, then back to the "fore" of it. The stock ranges are
+         * (6, 2) and (0, 0). While the handles are crossed the stock adjustment takes a move of that handle towards the
+         * smaller offsets of the leaf as growing by word (the range stays the whole word) and only a move towards the
+         * larger offsets as shrinking by character, so the handle passes the first caret before it goes to the second.
+         */
+        fun selectReversedOntoTheLeadingCaret() {
+            hold(second, at = 2)
+            assertSelection(-1 to -1, 0 to 5, listOf("after"))
+            dragHandle(handle(end = true), handleAnchor(second, second.length), listOf(caretPoint(first, 4), caretPoint(first, 1), caretPoint(first, 2)))
+            assertSelection(6 to 2, 0 to 0, listOf("fore", ""))
+        }
+
+        /** The stock programmatic range [a, b) of the leaves' joined texts, on a container a hold has focused: only a focused one shows its toolbar. */
+        fun selectRange(a: Int, b: Int) {
+            hold(first, at = 4)
+            rule.runOnIdle { stock.select(TextRange(a, b)) }
+            rule.waitForIdle()
+        }
+
+        /** The leaf [tag] serves no Copy, and a Copy asked of it is refused without a write. */
+        fun assertNoCopyOn(tag: String) {
+            assertFalse("fixture: the $tag leaf serves no Copy", hasCopy(tag))
+            val before = platformBytes()
+            assertFalse("fixture: a Copy asked of the $tag leaf is refused", copyByProvider(tag))
+            assertSameText("fixture: the refused Copy writes nothing", before, platformBytes())
+        }
+
+        private fun copyByKeyboard(tag: String) {
+            rule.onNodeWithTag(tag, useUnmergedTree = true).performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.C) } }
+            rule.waitForIdle()
+        }
+
+        private fun copyByProvider(tag: String): Boolean {
+            val id = node(tag).id
+            var copied = false
+            rule.runOnIdle { copied = provider().performAction(id, AccessibilityNodeInfo.ACTION_COPY, null) }
+            rule.waitForIdle()
+            return copied
+        }
+
+        private fun copyByToolbar() {
+            rule.runOnIdle {
+                val mode = checkNotNull(toolbar) { "fixture: the selection has no floating toolbar" }
+                val item = checkNotNull(mode.menu.findItem(android.R.id.copy)) { "fixture: the toolbar has no Copy item" }
+                assertTrue("fixture: the toolbar's Copy is enabled and visible", item.isEnabled && item.isVisible)
+                assertTrue("fixture: the toolbar's Copy takes its action", mode.menu.performIdentifierAction(item.itemId, 0))
+            }
+            rule.waitForIdle()
+        }
+
+        /**
+         * A Copy route that releases the selection did: nothing of it stays, a further Copy is refused, and that refused
+         * Copy writes nothing more to either clipboard. The Compose count is taken here, after the route's own write: the
+         * toolbar's Copy writes to the Compose clipboard before it releases.
+         */
+        private fun assertReleased() {
+            assertEquals("fixture: no handle stays", 0, handles())
+            for (tag in listOf(first, second)) {
+                assertEquals("fixture: no range stays on the $tag leaf", -1 to -1, range(tag))
+                assertFalse("fixture: no Copy action stays on the $tag leaf", hasCopy(tag))
+            }
+            assertEquals("the stock list is empty", 0, stock.selectedTexts.size)
+            val before = platformBytes()
+            val count = keyboard.writes.size
+            assertFalse("a second provider Copy is refused", copyByProvider(first))
+            assertEquals("the refused Copy writes nothing to the Compose clipboard", count, keyboard.writes.size)
+            assertSameText("the refused Copy leaves the platform clipboard as it was", before, platformBytes())
+        }
+
+        /**
+         * [select] makes the selection and checks it; each Copy route then runs on a selection it has just made, the
+         * provider's on [first]. What the three wrote is compared at the end, so that one failure shows all of it.
+         */
+        fun compareEveryRoute(what: String, expected: String, select: () -> Unit) {
+            val writes = LinkedHashMap<String, Writes>()
+            fun composeSince(from: Int) = keyboard.writes.drop(from).map { it?.toByteArray(Charsets.UTF_8) }
+            select()
+            var mark = keyboard.writes.size
+            val untouched = platformBytes()
+            copyByKeyboard(first)
+            writes["keyboard"] = Writes(composeSince(mark), untouched, platformBytes())
+            assertEquals("$what: the keyboard Copy keeps the selection", 2, handles())
+            select()
+            mark = keyboard.writes.size
+            val held = platformBytes()
+            assertTrue("$what: the provider's Copy of the first leaf succeeds", copyByProvider(first))
+            writes["provider"] = Writes(composeSince(mark), held, platformBytes())
+            assertReleased()
+            select()
+            mark = keyboard.writes.size
+            val kept = platformBytes()
+            copyByToolbar()
+            writes["toolbar"] = Writes(composeSince(mark), kept, platformBytes())
+            assertReleased()
+            val report = writes.entries.joinToString(" | ") { (route, w) ->
+                "$route: Compose clipboard ${w.compose.map { shown(it) }}, platform ${shown(w.platformBefore)} then ${shown(w.platformAfter)}"
+            }
+            val want = expected.toByteArray(Charsets.UTF_8)
+            for ((route, w) in writes) {
+                if (route == "provider") {
+                    assertEquals("$what: the provider writes to the platform clipboard alone; $report", 0, w.compose.size)
+                    assertSameText("$what: the provider's Copy writes what the stock routes write; $report", want, w.platformAfter)
+                } else {
+                    // One Ctrl+C makes the stock key handler copy on the key down and once more on the key up, so the
+                    // keyboard route writes twice and the toolbar's Copy once. The count is exact, and every write must
+                    // hold the stock bytes.
+                    val times = if (route == "keyboard") 2 else 1
+                    assertEquals("$what: the $route Copy writes $times times; $report", times, w.compose.size)
+                    for (bytes in w.compose) assertSameText("$what: the $route Copy; $report", want, bytes)
+                    assertSameText("$what: the $route Copy leaves the platform clipboard as it was; $report", w.platformBefore, w.platformAfter)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun copyRoutesWriteAlikeOnOneLeafAndOnTwoNonemptyLeaves() {
+        val leaves = Leaves(listOf("before", "after")).also { it.mount() }
+        // Global offset 6 is the end of "before" and the start of "after" alike: the stock programmatic range takes the end
+        // of the first leaf, so no range of that kind can hold the second leaf collapsed. The touch selections can.
+        leaves.compareEveryRoute("the stock range 2..6, one leaf", "fore") {
+            leaves.selectRange(2, 6)
+            leaves.assertSelection(2 to 6, -1 to -1, listOf("fore"))
+        }
+        leaves.compareEveryRoute("the stock range 2..9, two nonempty leaves", "fore\naft") {
+            leaves.selectRange(2, 9)
+            leaves.assertSelection(2 to 6, 0 to 3, listOf("fore", "aft"))
+        }
+    }
+
+    @Test
+    fun copyRoutesKeepALineBreakThatEndsASelectedLeaf() {
+        val leaves = Leaves(listOf("before", "aft\ner")).also { it.mount() }
+        // The line break that ends the second leaf's selected text is content of that leaf, not a separator between leaves.
+        leaves.compareEveryRoute("the stock range 2..10, a selected leaf ending in its line break", "fore\naft\n") {
+            leaves.selectRange(2, 10)
+            leaves.assertSelection(2 to 6, 0 to 4, listOf("fore", "aft\n"))
+        }
+    }
+
+    @Test
+    fun aTrailingCollapsedLeafCopiesAsForeFromTheProviderTheKeyboardAndTheToolbar() {
+        val leaves = Leaves(listOf("before", "after")).also { it.mount() }
+        leaves.compareEveryRoute("F6, a trailing collapsed leaf: before (2, 6), after (0, 0)", "fore") {
+            leaves.selectEndingOnTheLeadingCaret()
+            leaves.assertNoCopyOn("after")
+        }
+    }
+
+    @Test
+    fun aReversedTrailingCollapsedLeafCopiesAsForeFromEveryCopyRoute() {
+        val leaves = Leaves(listOf("before", "after")).also { it.mount() }
+        leaves.compareEveryRoute("F6 with the handles reversed: before (6, 2), after (0, 0)", "fore") {
+            leaves.selectReversedOntoTheLeadingCaret()
+            leaves.assertNoCopyOn("after")
+        }
     }
 
     @Test
