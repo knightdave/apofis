@@ -65,6 +65,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.junit.runners.model.MultipleFailureException
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import xyz.rycerz.apofis.AppContainer
@@ -156,19 +157,29 @@ abstract class TemporaryFixture {
 
     @After
     fun tearDownGraph() {
+        val failures = mutableListOf<Throwable>()
+        fun cleanup(action: () -> Unit) {
+            try {
+                action()
+            } catch (failure: Throwable) {
+                failures.add(failure)
+            }
+        }
+
         gates.forEach { it.countDown() }
-        assertFalse("a held response timed out", gaveUp.get())
         val scopes = created.map { it.viewModelScope.coroutineContext.job }
-        store.clear()
-        stores.forEach { it.clear() }
-        runBlocking { withTimeout(60_000) { scopes.joinAll() } }
-        side.coroutineContext.job.cancel()
-        follower.pauseAll()
-        runBlocking { withTimeout(60_000) { scope.coroutineContext.job.cancelAndJoin() } }
-        db.close()
-        roomThread.shutdown()
-        server.close()
-        Dispatchers.resetMain()
+        cleanup { store.clear() }
+        stores.forEach { cleanup { it.clear() } }
+        cleanup { runBlocking { withTimeout(60_000) { scopes.joinAll() } } }
+        cleanup { side.coroutineContext.job.cancel() }
+        cleanup { follower.pauseAll() }
+        cleanup { runBlocking { withTimeout(60_000) { scope.coroutineContext.job.cancelAndJoin() } } }
+        cleanup { db.close() }
+        cleanup { roomThread.shutdown() }
+        cleanup { server.close() }
+        cleanup { Dispatchers.resetMain() }
+        cleanup { assertFalse("a held response timed out", gaveUp.get()) }
+        MultipleFailureException.assertEmpty(failures)
     }
 
     /**
