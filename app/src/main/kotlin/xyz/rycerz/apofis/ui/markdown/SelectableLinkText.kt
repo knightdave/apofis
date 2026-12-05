@@ -39,14 +39,22 @@ import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import xyz.rycerz.apofis.ui.chat.LocalSelectableBody
 
+/**
+ * The link drawn under [point]: a character of the link, on the line at [point], whose own box holds it. Every box of
+ * the link's part of that line is tested, not only the boxes beside the nearest caret: a cluster drawn as one glyph may
+ * give its whole width to one character and none to the others, and bidi reorders boxes. The gap between the parts of
+ * a wrapped or reordered link, the space at a soft break, and plain text inside the link's bounds hold no box of it.
+ */
 private fun TextLayoutResult.linkAt(point: Offset, links: List<MdSpan>): MdSpan? {
-    // The nearest caret can sit on either side of the glyph, or on a line far from the tap.
-    val caret = getOffsetForPosition(point)
-    for (index in caret - 1..caret) {
-        if (index !in layoutInput.text.indices || !getBoundingBox(index).contains(point)) continue
-        return links.firstOrNull { index >= it.start && index < it.end }
+    val length = layoutInput.text.length
+    if (length == 0 || lineCount == 0) return null
+    val line = getLineForVerticalPosition(point.y)
+    if (point.y < getLineTop(line) || point.y >= getLineBottom(line)) return null
+    val start = getLineStart(line)
+    val end = minOf(getLineEnd(line, visibleEnd = true), length)
+    return links.firstOrNull { link ->
+        (maxOf(link.start, start) until minOf(link.end, end)).any { getBoundingBox(it).contains(point) }
     }
-    return null
 }
 
 // The stock text detector sees Main before this modifier and consumes a repeat-tap up.
@@ -85,19 +93,21 @@ internal fun SelectableLinkText(
 ) {
     val selection = LocalSelectableBody.current
     val open by rememberUpdatedState(onLink)
+    // The gesture loop outlives a composition: read the layout of the latest one, not the one it started in.
+    val laidOut by rememberUpdatedState(layout)
     var pressed by remember(text) { mutableStateOf<MdSpan?>(null) }
     var focused by remember(text) { mutableStateOf<MdSpan?>(null) }
     Box(modifier) {
         drawText(Modifier.semantics { semanticsText = accessibleText }.pointerInput(text, selection) {
             awaitEachGesture {
                 val down = awaitFirstDown()
-                val link = layout()?.linkAt(down.position, links) ?: return@awaitEachGesture
+                val link = laidOut()?.linkAt(down.position, links) ?: return@awaitEachGesture
                 pressed = link
                 try {
                     val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                         linkRelease(down)
                     }
-                    if (up != null && layout()?.linkAt(up.position, links) == link) {
+                    if (up != null && laidOut()?.linkAt(up.position, links) == link) {
                         up.consume()
                         selection?.clear()
                         open(checkNotNull(link.url))
