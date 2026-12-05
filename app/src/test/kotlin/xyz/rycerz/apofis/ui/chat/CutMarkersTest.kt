@@ -34,7 +34,7 @@ class CutMarkersTest {
     private fun Footer(reply: AssistantReply) = ReplyFooter(reply, null, emptyMap(), answering = false, actions = object : ChatActions {})
 
     @Composable
-    private fun Bubble(message: UserMessage) = UserBubble(message, onRetry = {}, onCancel = {}, actions = RowActions({ listOf(message) }, {}))
+    private fun Bubble(message: UserMessage) = UserBubble(message, onRetry = {}, onCancel = {}, actions = RowActions({ listOf(message) }))
 
     @Test
     fun replyShowsDroppedCallsAndShortened() {

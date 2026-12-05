@@ -286,7 +286,6 @@ class ImageBindingTest {
         assertEquals(listOf(D1), message.images)
         assertEquals(content, message.raw)
         assertEquals("a caption", actionable(items, "u1")) // Copy
-        assertEquals("a caption", actionable(items, "u1", fullMessage = true)) // Select and the full reader
     }
 
     @Test

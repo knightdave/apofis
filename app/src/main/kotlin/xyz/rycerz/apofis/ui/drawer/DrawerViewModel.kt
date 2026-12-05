@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -38,6 +39,10 @@ import xyz.rycerz.apofis.db.SessionEntity
 import xyz.rycerz.apofis.sync.cleanTitle
 import xyz.rycerz.apofis.sync.isTemporaryKey
 import xyz.rycerz.apofis.sync.ListRead
+import xyz.rycerz.apofis.sync.isProvisional
+import xyz.rycerz.apofis.sync.provisionalHolds
+import xyz.rycerz.apofis.sync.settleProvisional
+import xyz.rycerz.apofis.sync.tryHoldProvisional
 import xyz.rycerz.apofis.sync.newSessionId
 
 private const val REFRESH_INTERVAL_MS = 30_000L
@@ -214,7 +219,7 @@ class DrawerViewModel(
                 }
             }
         }
-        viewModelScope.launch { selectedFlow.filterNotNull().collect { onSelected(it) } }
+        viewModelScope.launch { selectedFlow.filterNotNull().collect { if (connection.isOpen) onSelected(it) } }
         // The toggle applies only to a never-created empty chat (messages need no observer: such a chat is never synced).
         viewModelScope.launch {
             selectedFlow.collectLatest { key ->
@@ -266,10 +271,15 @@ class DrawerViewModel(
             try {
                 ops.withLock {
                     if (selectedFlow.value != null) return@withLock
-                    val restored = lastChat?.takeIf { usable(it) }
-                    val listed = restored ?: repo.sessions().first().maxByOrNull { it.lastActiveAt ?: it.startedAt }?.key
-                    if (listed != null) firstShown.await() // the first ordinary authority snapshot exists before this selection is shown (I03)
-                    selectedFlow.value = listed ?: repo.createLocalSession()
+                    val restored = lastChat?.takeIf { !isProvisional(it) && usable(it) && !isProvisional(it) }
+                    val chosen = restored ?: newestHistory()
+                    if (chosen == null) {
+                        openBlank()
+                        return@withLock
+                    }
+                    firstShown.await()
+                    check(connection.isOpen) { "closed" }
+                    selectedFlow.value = chosen
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -315,8 +325,10 @@ class DrawerViewModel(
         viewModelScope.launch {
             try {
                 ops.withLock {
+                    val usable = usable(key)
                     when {
-                        !usable(key) -> if (selectedFlow.value == key) openNew()
+                        isProvisional(key) -> Unit
+                        !usable -> if (selectedFlow.value == key) openBlank()
                         selectedFlow.value == key -> reopenedFlow.value = Reopen(key, tokens.incrementAndGet())
                         else -> {
                             val previous = selectedFlow.value
@@ -339,7 +351,7 @@ class DrawerViewModel(
      */
     suspend fun selectTapped(key: String, current: () -> Boolean): Boolean = try {
         ops.withLock {
-            if (!usable(key) || !current()) return@withLock false
+            if (!usable(key) || isProvisional(key) || !connection.isOpen || !current()) return@withLock false
             val previous = selectedFlow.value
             if (previous == key) reopenedFlow.value = Reopen(key, tokens.incrementAndGet()) else selectedFlow.value = key
             leaveIf(previous, key)
@@ -355,21 +367,25 @@ class DrawerViewModel(
     /** A chat that can be shown: its row exists here, is not hidden and is not being left. */
     private suspend fun usable(key: String) = key !in leavingFlow.value && db.sessionDao().get(key)?.hidden == false
 
-    /**
-     * Reuses the open chat while it is an ordinary never-created empty chat, else creates a local chat (no request) and
-     * opens it; a temporary chat left this way is deleted ([leaveIf]).
-     */
+    /** A composer loss can hide a send that committed after the Room read began. */
+    private suspend fun newestHistory(): String? {
+        while (true) {
+            val holds = provisionalHolds()
+            val before = composer.protectionSnapshot()
+            val rows = reads(emptyFlow()) { 0L }.first().rows
+            val after = composer.protectionSnapshot()
+            if (provisionalHolds().generation != holds.generation) continue
+            if (before.lastLoss !== after.lastLoss && rows.any { it.pristine && it.session.key !in after.keys }) continue
+            return rows.filter {
+                (!it.pristine || it.session.key in after.keys) && !isProvisional(it.session.key) && it.session.key !in leavingFlow.value
+            }.maxByOrNull { it.session.lastActiveAt ?: it.session.startedAt }?.session?.key
+        }
+    }
+
+    /** Opens the newest eligible blank or creates one. */
     suspend fun onNewChat(): String = ops.withLock {
         val previous = selectedFlow.value
-        previous?.let { current ->
-            val s = db.sessionDao().get(current)
-            if (s != null && !isTemporaryKey(current) && !s.existsOnServer && !s.createStarted && !s.archived &&
-                !repo.hasCachedMessages(current) && db.pendingSendDao().rows(current).isEmpty() && !composer.current(current).sending
-            ) {
-                return@withLock current
-            }
-        }
-        openNew().also { leaveIf(previous, it) }
+        openBlank().also { leaveIf(previous, it) }
     }
 
     /**
@@ -402,27 +418,40 @@ class DrawerViewModel(
      */
     suspend fun openFreshChatIf(selected: String, claim: () -> Boolean, fill: suspend (newKey: String) -> Unit): String? = ops.withLock {
         if (selectedFlow.value != selected) return@withLock null
-        // Not cancellable from the insert to the claim's outcome: a fresh row is either claimed and selected or removed.
-        val k = withContext(NonCancellable) {
-            val k = try {
-                repo.createLocalSession()
-            } catch (_: Exception) {
-                return@withContext null // closed by a server switch
-            }
-            if (!claim()) {
-                db.sessionDao().delete(k) // the DAO: it works while the repository is closed
-                return@withContext null
-            }
-            selectedFlow.value = k
-            k
-        } ?: return@withLock null
-        val leave = leaveIf(selected, k, startNow = false) // set aside now, with the selection; deleted after fill
+        val k = newSessionId()
+        // Before the insert: no drawer of this cache opens k until this step is decided (B2N). Refused: another step owns k;
+        // nothing is inserted, claimed, filled, compensated or released (review 3 I01).
+        if (!tryHoldProvisional(k)) return@withLock null
         try {
-            fill(k)
+            // Not cancellable from the insert to the claim's outcome: a fresh row is either claimed and selected or removed.
+            val claimed = withContext(NonCancellable) {
+                try {
+                    repo.createLocalSession(k)
+                } catch (_: Exception) {
+                    return@withContext false // closed by a server switch
+                }
+                if (!claim()) {
+                    try {
+                        db.sessionDao().delete(k) // the DAO: it works while the repository is closed
+                    } catch (_: Exception) {
+                        // Kept: pristine and unlisted, reusable once settled; never deleted later (no retry against a reused key).
+                    }
+                    return@withContext false
+                }
+                selectedFlow.value = k
+                true
+            }
+            if (!claimed) return@withLock null
+            val leave = leaveIf(selected, k, startNow = false) // set aside now, with the selection; deleted after fill
+            try {
+                fill(k)
+            } finally {
+                leave?.start()
+            }
+            k
         } finally {
-            leave?.start()
+            settleProvisional(k) // this step's own hold, on every outcome: filled, failed, cancelled, lost, compensated or not
         }
-        k
     }
 
     /**
@@ -484,7 +513,7 @@ class DrawerViewModel(
     override fun archive(token: Long, archived: Boolean) = act(token, PromptKind.ACTIONS) { p ->
         ops.withLock {
             repo.setArchived(p.key, archived)
-            if (archived && selectedFlow.value == p.key) openNew() // its draft stays for when it is unarchived
+            if (archived && selectedFlow.value == p.key) openBlank() // its draft stays for when it is unarchived
         }
     }
 
@@ -499,8 +528,9 @@ class DrawerViewModel(
     override fun confirmDelete(token: Long) = act(token, PromptKind.DELETE) { p ->
         ops.withLock {
             if (p.key in leavingFlow.value) throw IllegalArgumentException("being left") // its leave owns the Delete
-            if (!deleteNeverSent(p.key)) deleteChat(p.key, p.running)
-            if (selectedFlow.value == p.key) openNew()
+            if (deleteNeverSent(p.key)) return@withLock
+            deleteChat(p.key, p.running)
+            if (selectedFlow.value == p.key) openBlank()
         }
     }
 
@@ -512,9 +542,11 @@ class DrawerViewModel(
      * is deleted; false, nothing changed, when it is not such a chat.
      */
     private suspend fun deleteNeverSent(key: String): Boolean = withContext(NonCancellable) {
-        val fresh = if (selectedFlow.value == key) newSessionId() else null
-        if (!repo.deleteNeverSent(key, replacement = fresh)) return@withContext false
-        if (fresh != null) selectedFlow.value = fresh
+        if (selectedFlow.value == key) {
+            val destination = repo.deleteNeverSentAndLand(key) { composer.isProtected(it) || it in leavingFlow.value }
+                ?: return@withContext false
+            if (connection.isOpen) selectedFlow.value = destination
+        } else if (!repo.deleteNeverSent(key)) return@withContext false
         composer.remove(key)
         true
     }
@@ -593,14 +625,18 @@ class DrawerViewModel(
         private set
 
     /** Under [ops]: a new local chat, opened. */
-    private suspend fun openNew(): String = repo.createLocalSession().also { selectedFlow.value = it }
+    private suspend fun openBlank(): String =
+        repo.reuseOrCreate { composer.isProtected(it) || it in leavingFlow.value }.also {
+            check(connection.isOpen) { "closed" }
+            selectedFlow.value = it
+        }
 
     /** The open chat is gone from this phone (not merely archived): a new local chat replaces it. */
     private suspend fun reconcile() {
         try {
             ops.withLock {
                 val current = selectedFlow.value ?: return@withLock
-                if (!usable(current)) openNew()
+                if (!usable(current)) openBlank()
             }
         } catch (e: CancellationException) {
             throw e
@@ -632,6 +668,7 @@ class DrawerViewModel(
     }
 
     private fun promptFor(kind: PromptKind, key: String): Prompt? {
+        if (isProvisional(key)) return null
         val s = subject(key) ?: return null
         return Prompt(kind, key, s.title.orEmpty(), s.pinned, s.archived, running = runs.value[key] != null, token = tokens.incrementAndGet())
     }

@@ -122,7 +122,6 @@ class UserContentTest {
                 val items = buildTranscript(listOf(MessageDto(1, "user", kind, content, null, null, null, null, 1.0, null)))
                 assertEquals("cap", (items.single() as UserMessage).text)
                 assertEquals("cap", actionable(items, "u1")) // Copy
-                assertEquals("cap", actionable(items, "u1", fullMessage = true)) // Select and the full reader
             }
         }
     }

@@ -51,12 +51,11 @@ import xyz.rycerz.apofis.ui.markdown.MAX_CLIP_CHARS
 import xyz.rycerz.apofis.ui.markdown.copyText
 import xyz.rycerz.apofis.ui.theme.ApofisIconButton
 import xyz.rycerz.apofis.ui.theme.ApofisTheme
-import xyz.rycerz.apofis.ui.theme.Haptics
 import xyz.rycerz.apofis.ui.theme.wash
 
 // ---- bounded pieces of long text
 
-/** The most characters one composable is given of a message (an expanded bubble, one piece of the Select view). */
+/** Character budget for one expanded bubble part or approval reader piece, before grapheme slack. */
 internal const val PAGE_CHARS = 8000
 
 /**
@@ -72,11 +71,11 @@ internal fun hasText(text: String) = text.length > PAGE_CHARS || text.isNotBlank
 
 /**
  * The one eligibility rule, at draw time and at action time, from the transcript as it is now: the raw text of item
- * [key] in [items] if it is a sent user message (any user message when [fullMessage]: the reader opened by Show full
- * message), or a reply with text while the chat has no live or unsettled run ([running] or [unsettled]); else null.
- * One reverse pass per call: there is no key index, and this runs once per tap or per transcript change.
+ * [key] in [items] if it is a sent user message, or a reply with text while the chat has no live or unsettled run
+ * ([running] or [unsettled]); else null. One reverse pass per call: there is no key index, and this runs once per tap or
+ * per transcript change.
  */
-internal fun actionable(items: List<ChatItem>, key: String, fullMessage: Boolean = false, running: Boolean = false): String? {
+internal fun actionable(items: List<ChatItem>, key: String, running: Boolean = false): String? {
     // One traversal finds the item and, for a reply, checks the whole chat for a live or unsettled run.
     var found: AssistantReply? = null
     var open = running
@@ -84,7 +83,7 @@ internal fun actionable(items: List<ChatItem>, key: String, fullMessage: Boolean
         val item = items[i]
         if (found == null && item.key == key) {
             when (item) {
-                is UserMessage -> return item.text.takeIf { fullMessage || item.state == SendState.SENT }
+                is UserMessage -> return item.text.takeIf { item.state == SendState.SENT }
                 is AssistantReply -> if (item.live || !hasText(item.text)) return null else found = item
                 else -> return null
             }
@@ -104,9 +103,6 @@ private fun isOpen(item: ChatItem) = (item is AssistantReply && item.live) || (i
  */
 internal fun unsettled(items: List<ChatItem>): Boolean =
     items.any(::isOpen)
-
-/** The Select key prefix of the full-message reader (Show full message); item keys never contain a colon. */
-internal const val FULL = "full:"
 
 /** What Copy does with [current] (the text now, by [actionable]) for a press on [drawn]: length first, then content. */
 internal sealed interface CopyPlan {
@@ -159,40 +155,18 @@ internal class TapGuard(
     }
 }
 
-/**
- * What the action rows of one list need: the transcript as the owner holds it now (read at action time), Select, the
- * guard, and [accept], the screen's answer to a Select (tests and previews accept).
- */
+/** What the action rows of one list need: the transcript as the owner holds it now and Copy's double-tap guard. */
 internal class RowActions(
     val current: () -> List<ChatItem>,
-    val onSelect: (String) -> Unit,
     val guard: TapGuard = TapGuard(),
-    val accept: (String) -> Boolean = { onSelect(it); true },
 )
-
-/**
- * The one Select step of the footer button and the long press. False, and nothing spent, unless the guard allows it,
- * the message qualifies now ([actionable]) and the screen accepts it ([RowActions.accept]); only then does the guard
- * run. So a refusal on either path never suppresses an immediate valid action on either.
- */
-internal fun RowActions.selectNow(key: String): Boolean {
-    val id = "select:$key"
-    if (!guard.allows(id)) return false
-    if (actionable(current(), key) == null) return false
-    if (!accept(key)) return false
-    guard.ran(id)
-    return true
-}
-
-/** A long press on message [key]: Select as above, and the platform's long-press feedback once, only when accepted. */
-internal fun RowActions.longPressSelect(key: String, haptics: Haptics): Boolean = selectNow(key).also { if (it) haptics.longPress() }
 
 // ---- the row
 
 /**
- * Copy then Select under [drawn], 48 dp apart. A press is bound to the message its button showed when it began; at
- * the tap, Copy checks it against the owner's transcript by [actionable] and [copyPlan] in one step and writes exactly
- * that text. A Copy result shows below the buttons for [COPY_NOTE_MS], never taking their room.
+ * Copy under [drawn]. A press is bound to the message its button showed when it began; at the tap, Copy checks it
+ * against the owner's transcript by [actionable] and [copyPlan] in one step and writes exactly that text. A Copy result
+ * shows below the button for [COPY_NOTE_MS], never taking its room. Selecting an excerpt is native to the text itself.
  */
 @Composable
 internal fun MessageActionRow(drawn: ChatItem, actions: RowActions, modifier: Modifier = Modifier, alignEnd: Boolean = false) {
@@ -217,7 +191,6 @@ internal fun MessageActionRow(drawn: ChatItem, actions: RowActions, modifier: Mo
                     taps++
                 }
             }
-            ActionButton(R.drawable.lucide_text_select, R.string.chat_select, drawn) { item -> actions.selectNow(item.key) }
         }
         note?.let {
             Text(
