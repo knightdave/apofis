@@ -638,7 +638,7 @@ class ClarifyComposerTest {
         assertTrue(vm.ended { vm.onSendClick() })
         val s = vm.await { it.answer?.expired == true }
         assertEquals("q_a", s.live?.pending?.requestId)
-        vm.onClarify("q_a", 3, "Desktop")
+        vm.onClarify(RUN, "q_a", 3, "Desktop")
         assertFalse(vm.onSendClick())
         assertFalse(composer().answer!!.sending)
         assertEquals(1, posts("/clarify").size)
@@ -767,7 +767,7 @@ class ClarifyComposerTest {
         vm.type("my draft, edited") // the field is the draft again
         assertEquals("my draft, edited", composer().draft)
         assertNull(composer().answer)
-        assertFalse(vm.ended { vm.onClarify("q_a", 3, "Desktop"); false }) // a choice tap: nothing to claim
+        assertFalse(vm.ended { vm.onClarify(RUN, "q_a", 3, "Desktop"); false }) // a choice tap: nothing to claim
         assertTrue(vm.ended { vm.onSendClick() }) // a submit sends the draft as a message, never as an answer
         assertEquals(1, posts("/clarify").size)
         assertEquals("my draft, edited", rows().single().text)
@@ -866,7 +866,7 @@ class ClarifyComposerTest {
         val c = connected.composer
         c.showQuestion(KEY, RUN, "q_a", 3) // B's blank buffer goes, A's is there; the follower stays on B
         val readsBefore = reads()
-        assertFalse(vm.ended { vm.onClarify("q_a", 3, "Desktop"); false })
+        assertFalse(vm.ended { vm.onClarify(RUN, "q_a", 3, "Desktop"); false })
         assertEquals(Answer(RUN, "q_a", 3, ""), composer().answer)
         assertEquals(readsBefore, reads())
         assertTrue(posts("/clarify").isEmpty())
@@ -977,7 +977,7 @@ class ClarifyComposerTest {
     @Test
     fun choiceWithBlankFieldSends() = runBlocking<Unit> {
         val vm = answering(clarify(choices = twoChoices))
-        vm.onClarify("q_a", 3, "Desktop")
+        vm.onClarify(RUN, "q_a", 3, "Desktop")
         vm.await { it.answer == null && it.live?.pending == null }
         assertTrue(answers().single().contains("\"answer\":\"Desktop\""))
     }
@@ -987,7 +987,7 @@ class ClarifyComposerTest {
         val vm = answering(clarify(choices = twoChoices))
         vm.type("my own words")
         val post = holdClarify()
-        vm.onClarify("q_a", 3, "Desktop")
+        vm.onClarify(RUN, "q_a", 3, "Desktop")
         until { posts("/clarify").size == 1 }
         assertEquals("my own words", vm.state.value.draft) // a choice never edits the field
         post.complete { pendingJson = ""; resolved() }
@@ -1000,9 +1000,9 @@ class ClarifyComposerTest {
     fun duplicateChoiceTapSendsOnce() = runBlocking<Unit> {
         val vm = answering(clarify(choices = twoChoices))
         val post = holdClarify()
-        vm.onClarify("q_a", 3, "Desktop")
-        vm.onClarify("q_a", 3, "Desktop")
-        vm.onClarify("q_a", 3, "Downloads")
+        vm.onClarify(RUN, "q_a", 3, "Desktop")
+        vm.onClarify(RUN, "q_a", 3, "Desktop")
+        vm.onClarify(RUN, "q_a", 3, "Downloads")
         until { posts("/clarify").size == 1 }
         post.complete { pendingJson = ""; resolved() }
         vm.await { it.answer == null && it.live?.pending == null }
@@ -1020,13 +1020,13 @@ class ClarifyComposerTest {
         show(clarify("q_b", choices = twoChoices))
         val s = vm.await { it.live?.pending?.requestId == "q_b" && it.answer?.expired == true }
         assertEquals("q_a", s.answer?.requestId) // one answer per chat (ruling 10)
-        vm.onClarify("q_b", 3, "Desktop")
-        vm.onClarify("q_a", 3, "Desktop")
+        vm.onClarify(RUN, "q_b", 3, "Desktop")
+        vm.onClarify(RUN, "q_a", 3, "Desktop")
         assertFalse(composer().answer!!.sending)
         assertTrue(posts("/clarify").isEmpty())
         vm.type("") // emptied: B, displayed now, gets its buffer and its choice answers it
         vm.await { it.answer?.requestId == "q_b" }
-        vm.onClarify("q_b", 3, "Desktop")
+        vm.onClarify(RUN, "q_b", 3, "Desktop")
         vm.await { it.answer?.sending == false || it.answer == null }
         until { posts("/clarify").size == 1 }
         assertTrue(answers().single().contains("\"request_id\":\"q_b\""))
@@ -1393,7 +1393,7 @@ class ClarifyComposerTest {
         tick(400)
         vm.after { choice("Desktop").performTouchInput { up() } }
         tick()
-        vm.after { vm.onClarify("q_a", 3, "Desktop") } // the view model also re-reads the displayed request
+        vm.after { vm.onClarify(RUN, "q_a", 3, "Desktop") } // the view model also re-reads the displayed request
         nothingSent()
         vm.after { choice("Desktop").performClick() } // B's own press
         sentOnce("Desktop", request = "q_b")

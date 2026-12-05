@@ -800,7 +800,7 @@ class RunFollowerTest {
         val pending = f.live(KEY).first { it?.pending != null }!!.pending!!
         assertEquals("ctl_prompt", pending.requestId)
         assertEquals("waiting_for_approval", db.activeRunDao().forSession(KEY)!!.status) // stored before it is shown
-        assertEquals(AnswerResult.SENT, f.answerApproval(KEY, pending.requestId, pending.executionGeneration, ApprovalChoice.ONCE))
+        assertEquals(AnswerResult.SENT, f.answerApproval(KEY, RUN, pending.requestId, pending.executionGeneration, ApprovalChoice.ONCE))
 
         val body = requestsTo("/v1/runs/$RUN/approval").single().body!!.utf8()
         assertTrue(body, body.contains("\"request_id\":\"ctl_prompt\""))
@@ -835,7 +835,7 @@ class RunFollowerTest {
         started(f)
 
         val pending = f.live(KEY).first { it?.pending != null }!!.pending!!
-        assertEquals(AnswerResult.GONE, f.answerApproval(KEY, pending.requestId, pending.executionGeneration, ApprovalChoice.DENY))
+        assertEquals(AnswerResult.GONE, f.answerApproval(KEY, RUN, pending.requestId, pending.executionGeneration, ApprovalChoice.DENY))
 
         val live = f.live(KEY).value!!
         assertNull(live.pending)
@@ -1007,12 +1007,12 @@ class RunFollowerTest {
         on(STATUS, status("waiting_for_approval", otherControl))
         heldOpen(f, release)
 
-        assertEquals(AnswerResult.CHANGED, f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE))
+        assertEquals(AnswerResult.CHANGED, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
         assertTrue(requestsTo("/v1/runs/$RUN/approval").isEmpty())
         assertEquals("ctl_other", f.live(KEY).value!!.pending!!.requestId)
         // Same id but another generation is a different request too.
         on(STATUS, status("waiting_for_approval", pendingControl.replace("\"execution_generation\":2", "\"execution_generation\":5")))
-        assertEquals(AnswerResult.CHANGED, f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE))
+        assertEquals(AnswerResult.CHANGED, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
         assertTrue(requestsTo("/v1/runs/$RUN/approval").isEmpty())
         release.countDown()
     }
@@ -1024,7 +1024,7 @@ class RunFollowerTest {
         on(STATUS, status("running"))
         heldOpen(f, release)
 
-        assertEquals(AnswerResult.GONE, f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE))
+        assertEquals(AnswerResult.GONE, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
         assertTrue(requestsTo("/v1/runs/$RUN/approval").isEmpty())
         assertNull(f.live(KEY).value!!.pending)
         release.countDown()
@@ -1039,11 +1039,84 @@ class RunFollowerTest {
         on("/v1/runs/$RUN/clarify", json("""{"run_id":"$RUN","status":"resolved","prompt_id":"cl_1"}"""))
         heldOpen(f, release)
 
-        assertEquals(AnswerResult.CHANGED, f.answerClarify(KEY, "cl_old", 2, "this one"))
-        assertEquals(AnswerResult.SENT, f.answerClarify(KEY, "cl_1", 2, "this one"))
+        assertEquals(AnswerResult.CHANGED, f.answerClarify(KEY, RUN, "cl_old", 2, "this one"))
+        assertEquals(AnswerResult.SENT, f.answerClarify(KEY, RUN, "cl_1", 2, "this one"))
         val body = requestsTo("/v1/runs/$RUN/clarify").single().body!!.utf8()
         assertTrue(body, body.contains("\"request_id\":\"cl_1\"") && body.contains("\"answer\":\"this one\""))
         release.countDown()
+    }
+
+    /**
+     * An approval drawn for a run that was replaced, or for another chat's run, posts nothing, though the run followed now
+     * waits for a request with the same id and generation; the exact run, of its own chat, gets exactly one answer.
+     */
+    @Test
+    fun answersForAReplacedRunPostNothing() = runFollowerTest {
+        val f = follower()
+        val release = gate()
+        on(STATUS, status("waiting_for_approval", pendingControl))
+        on("/v1/runs/$RUN/approval", json("""{"run_id":"$RUN","status":"resolved","prompt_id":"ctl_prompt"}"""))
+        // A misrouted answer would be accepted and recorded.
+        on("/v1/runs/run_0/approval", json("""{"run_id":"run_0","status":"resolved","prompt_id":"ctl_prompt"}"""))
+        heldOpen(f, release)
+        try { // the stream is released whatever fails, so a red reports only its own assertion
+            addSession("apofis-other")
+            addRun("run_x", "apofis-other") // active, another chat's
+            // Its own status lists the same request and its own route accepts: without the session check it would be read and answered.
+            on(
+                "/v1/runs/run_x",
+                json(
+                    """{"object":"hermes.run","run_id":"run_x","status":"waiting_for_approval","session_id":"apofis-other","admission_id":"adm_x",""" +
+                        """"execution_generation":3,"output":"","pending_controls":[$pendingControl]}""",
+                ),
+            )
+            on("/v1/runs/run_x/approval", json("""{"run_id":"run_x","status":"resolved","prompt_id":"ctl_prompt"}"""))
+
+            // Each answer returns only after its status read and its POST: its return is the operation's finish receipt.
+            val before = requests.size
+            assertEquals(AnswerResult.GONE, f.answerApproval(KEY, "run_0", "ctl_prompt", 2, ApprovalChoice.ONCE))
+            assertEquals("an answer for a replaced run was posted", emptyList<String>(), requests.drop(before).filter { it.method == "POST" }.map { it.target })
+            val beforeX = requests.size
+            assertEquals(AnswerResult.GONE, f.answerApproval(KEY, "run_x", "ctl_prompt", 2, ApprovalChoice.ONCE))
+            assertEquals("another chat's run was read or answered", emptyList<String>(), requests.drop(beforeX).map { it.target }.filter { it.startsWith("/v1/runs/run_x") })
+            assertEquals("an answer for another chat's run was posted", emptyList<String>(), requests.drop(beforeX).filter { it.method == "POST" }.map { it.target })
+
+            // run_x's own twin: answered from its own chat, it is read and posted.
+            val beforeOwnX = requests.size
+            assertEquals(AnswerResult.SENT, f.answerApproval("apofis-other", "run_x", "ctl_prompt", 2, ApprovalChoice.ONCE))
+            assertEquals(listOf("/v1/runs/run_x/approval"), requests.drop(beforeOwnX).filter { it.method == "POST" }.map { it.target })
+            // The own twin: the run the user saw gets exactly one answer, with the request's own ids.
+            val beforeOwn = requests.size
+            assertEquals(AnswerResult.SENT, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
+            val posts = requests.drop(beforeOwn).filter { it.method == "POST" }
+            assertEquals(listOf("/v1/runs/$RUN/approval"), posts.map { it.target })
+            val body = posts.single().body!!.utf8()
+            assertTrue(body, body.contains("\"request_id\":\"ctl_prompt\"") && body.contains("\"execution_generation\":2"))
+        } finally {
+            release.countDown()
+        }
+    }
+
+    /** The clarify twin: an answer drawn for a replaced run is GONE with no POST; the run the user saw gets exactly one. */
+    @Test
+    fun clarifyForAReplacedRunPostsNothing() = runFollowerTest {
+        val f = follower()
+        val release = gate()
+        val clarify = """{"kind":"clarify","prompt_id":"cl_1","execution_generation":2,"command":null,"question":"Which?"}"""
+        on(STATUS, status("waiting_for_approval", clarify))
+        on("/v1/runs/$RUN/clarify", json("""{"run_id":"$RUN","status":"resolved","prompt_id":"cl_1"}"""))
+        on("/v1/runs/run_0/clarify", json("""{"run_id":"run_0","status":"resolved","prompt_id":"cl_1"}""")) // a misrouted answer would be accepted
+        heldOpen(f, release)
+        try { // the stream is released whatever fails, so a red reports only its own assertion
+            val before = requests.size
+            assertEquals(AnswerResult.GONE, f.answerClarify(KEY, "run_0", "cl_1", 2, "this one"))
+            assertEquals("an answer for a replaced run was posted", emptyList<String>(), requests.drop(before).filter { it.method == "POST" }.map { it.target })
+            val beforeOwn = requests.size
+            assertEquals(AnswerResult.SENT, f.answerClarify(KEY, RUN, "cl_1", 2, "this one"))
+            assertEquals(listOf("/v1/runs/$RUN/clarify"), requests.drop(beforeOwn).filter { it.method == "POST" }.map { it.target })
+        } finally {
+            release.countDown()
+        }
     }
 
     @Test
@@ -1357,7 +1430,7 @@ class RunFollowerTest {
         }
         heldOpen(f, release)
 
-        assertEquals(AnswerResult.SENT, f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE))
+        assertEquals(AnswerResult.SENT, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
         awaitUntil { f.live(KEY).value!!.pending?.requestId == "ctl_other" } // the follow-up read runs after SENT
         release.countDown()
     }
@@ -1373,7 +1446,7 @@ class RunFollowerTest {
         }
         heldOpen(f, release)
 
-        assertEquals(AnswerResult.GONE, f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE))
+        assertEquals(AnswerResult.GONE, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
         assertNull(f.live(KEY).value!!.pending)
         release.countDown()
     }
@@ -1389,7 +1462,7 @@ class RunFollowerTest {
         }
         heldOpen(f, release)
 
-        assertEquals(AnswerResult.CHANGED, f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE))
+        assertEquals(AnswerResult.CHANGED, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
         assertEquals("ctl_other", f.live(KEY).value!!.pending!!.requestId)
         release.countDown()
     }
@@ -1570,7 +1643,7 @@ class RunFollowerTest {
         on("/v1/runs/$RUN/approval", json("""{"run_id":"$RUN","status":"resolved","prompt_id":"ctl_prompt"}"""))
         heldOpen(f, release)
 
-        assertEquals(AnswerResult.SENT, f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE))
+        assertEquals(AnswerResult.SENT, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
         assertEquals("ctl_prompt", f.live(KEY).value!!.pending!!.requestId) // never cleared on a failed read
         assertEquals("ctl_other", f.live(KEY).first { it?.pending?.requestId == "ctl_other" }!!.pending!!.requestId)
         assertEquals(listOf(1000L), delays)
@@ -1586,7 +1659,7 @@ class RunFollowerTest {
         heldOpen(f, release)
 
         try {
-            f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE)
+            f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE)
             fail("expected Protocol")
         } catch (_: ApiError.Protocol) {
         }
@@ -1605,7 +1678,7 @@ class RunFollowerTest {
         }
         heldOpen(f, release)
 
-        assertEquals(AnswerResult.GONE, f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE))
+        assertEquals(AnswerResult.GONE, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
         release.countDown()
     }
 
@@ -1708,7 +1781,7 @@ class RunFollowerTest {
         on("/v1/runs/$RUN/approval", json("""{"run_id":"$RUN","status":"resolved","prompt_id":"ctl_prompt"}"""))
         heldOpen(f, release)
 
-        assertEquals(AnswerResult.SENT, f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE))
+        assertEquals(AnswerResult.SENT, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
         awaitUntil { f.credentialsRejected.value }
         assertEquals("ctl_prompt", f.live(KEY).value!!.pending!!.requestId)
         release.countDown()
@@ -1723,7 +1796,7 @@ class RunFollowerTest {
         heldOpen(f, release)
 
         try {
-            f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE)
+            f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE)
             fail("expected the read's error")
         } catch (e: ApiError.Http) {
             assertEquals(500, e.status)
@@ -1758,7 +1831,7 @@ class RunFollowerTest {
         }
         started(f)
 
-        val answer = backgroundScope.async { f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE) }
+        val answer = backgroundScope.async { f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE) }
         awaitUntil { requestsTo(STATUS).size == 2 }
         emit.countDown()
         f.live(KEY).first { it?.pending?.requestId == "ctl_other" }
@@ -1781,7 +1854,7 @@ class RunFollowerTest {
         }
         heldOpen(f, release)
 
-        assertEquals(AnswerResult.GONE, f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE))
+        assertEquals(AnswerResult.GONE, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
         assertNull(f.live(KEY).value!!.pending)
         release.countDown()
     }
@@ -1841,7 +1914,7 @@ class RunFollowerTest {
         on("/v1/runs/$RUN/approval", resolvedBody)
         heldOpen(f, release)
 
-        assertEquals(AnswerResult.SENT, f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE))
+        assertEquals(AnswerResult.SENT, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
         awaitUntil { f.live(KEY).value?.pending == null }
         assertEquals(listOf(1000L, 2000L, 4000L, 8000L, 16000L, 30000L), delays)
         release.countDown()
@@ -1866,7 +1939,7 @@ class RunFollowerTest {
         on("/v1/runs/$RUN/approval", resolvedBody)
         heldOpen(f, release)
 
-        assertEquals(AnswerResult.SENT, f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE))
+        assertEquals(AnswerResult.SENT, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
         awaitUntil { paused.get() }
         resumed.set(true)
         f.resumeAll()
@@ -1895,7 +1968,7 @@ class RunFollowerTest {
             }
         }
 
-        assertEquals(AnswerResult.CHANGED, f.answerApproval(KEY, "ctl_gone", 2, ApprovalChoice.ONCE))
+        assertEquals(AnswerResult.CHANGED, f.answerApproval(KEY, RUN, "ctl_gone", 2, ApprovalChoice.ONCE))
         assertTrue(once.get()) // the rejection did land between the read and its apply
         assertTrue(f.credentialsRejected.value)
         release.countDown()
@@ -1910,7 +1983,7 @@ class RunFollowerTest {
         heldOpen(f, release)
         awaitUntil { requestsTo(EVENTS).isNotEmpty() }
 
-        assertEquals(AnswerResult.SENT, f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE))
+        assertEquals(AnswerResult.SENT, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
         awaitUntil { f.following.isEmpty() }
         assertTrue(f.credentialsRejected.value)
         release.countDown()
@@ -1956,7 +2029,7 @@ class RunFollowerTest {
             }
         }
 
-        assertEquals(AnswerResult.SENT, f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE))
+        assertEquals(AnswerResult.SENT, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
         awaitUntil { cancelled.get() }
         assertEquals("ctl_prompt", f.live(KEY).value!!.pending!!.requestId)
         assertTrue(f.refreshOwed(RUN))
@@ -2103,7 +2176,7 @@ class RunFollowerTest {
         }
         started(f)
 
-        val answer = backgroundScope.async { f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE) }
+        val answer = backgroundScope.async { f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE) }
         awaitUntil { requestsTo(STATUS).size == 1 }
         emit.countDown()
         awaitUntil { f.live(KEY).value?.status == "completed" }
@@ -2131,7 +2204,7 @@ class RunFollowerTest {
         on(STATUS, status("running"))
         started(f)
 
-        assertEquals(AnswerResult.GONE, f.answerApproval(KEY, "ctl_prompt", 2, ApprovalChoice.ONCE))
+        assertEquals(AnswerResult.GONE, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
         assertEquals("running", f.live(KEY).value!!.status)
         emit.countDown()
         awaitUntil { f.live(KEY).value?.status == "completed" }

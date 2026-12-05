@@ -107,9 +107,10 @@ data class RequestRef(val requestId: String, val executionGeneration: Long)
 
 /**
  * What came of an answer that was not sent. CHANGED names the request displayed right after the refusal
- * ([successor]); the note shows only with that request's block.
+ * ([successor]); the note shows only with that request's block. [run]: for CHANGED, the run whose block the note
+ * belongs to.
  */
-data class AnswerNote(val result: AnswerResult, val successor: RequestRef? = null)
+data class AnswerNote(val result: AnswerResult, val successor: RequestRef? = null, val run: String? = null)
 
 enum class StatusLine { IDLE, WORKING, QUEUED, OFFLINE, UNREACHABLE, KEY_REJECTED, SERVER_ERROR, CHAT_GONE, LOAD_FAILED }
 
@@ -164,9 +165,9 @@ interface ChatActions {
     fun onConfirmDiscard(id: Long) {}
     fun onDismissDiscard() {}
 
-    /** Answers the request the block was drawing, by its own ids. */
-    fun onApproval(requestId: String, executionGeneration: Long, choice: ApprovalChoice) {}
-    fun onClarify(requestId: String, executionGeneration: Long, answer: String) {}
+    /** Answers the request the block was drawing, by its run and ids. */
+    fun onApproval(runId: String, requestId: String, executionGeneration: Long, choice: ApprovalChoice) {}
+    fun onClarify(runId: String, requestId: String, executionGeneration: Long, answer: String) {}
     fun onResolveUnknown() {}
 
     /** Opens the model sheet and asks the server for its models; again while open, asks again (Retry). */
@@ -537,7 +538,7 @@ class ChatViewModel(
             try {
                 withContext(NonCancellable) {
                     result = try {
-                        if (follower.answerClarify(sessionKey, requestId, generation, text) == AnswerResult.SENT) AnswerSettle.SENT else AnswerSettle.EXPIRED
+                        if (follower.answerClarify(sessionKey, runId, requestId, generation, text) == AnswerResult.SENT) AnswerSettle.SENT else AnswerSettle.EXPIRED
                     } catch (_: ApiError.NotFound) {
                         AnswerSettle.EXPIRED // the run is gone
                     }
@@ -650,14 +651,15 @@ class ChatViewModel(
         local.update { it.copy(confirmCancel = it.confirmCancel.takeIf { k -> k != idempotencyKey }) }
     }
 
-    override fun onApproval(requestId: String, executionGeneration: Long, choice: ApprovalChoice) =
-        answer(requestId, executionGeneration) { follower.answerApproval(sessionKey, requestId, executionGeneration, choice) }
+    override fun onApproval(runId: String, requestId: String, executionGeneration: Long, choice: ApprovalChoice) =
+        answer(runId, requestId, executionGeneration) { follower.answerApproval(sessionKey, runId, requestId, executionGeneration, choice) }
 
     /** A choice button: answers with its exact label, only while the live run still displays exactly that request. */
-    override fun onClarify(requestId: String, executionGeneration: Long, answer: String) {
+    override fun onClarify(runId: String, requestId: String, executionGeneration: Long, answer: String) {
         val live = follower.live(sessionKey).value ?: return
+        if (live.runId != runId) return // drawn for another run
         if (live.pending?.let { it.kind == "clarify" && it.requestId == requestId && it.executionGeneration == executionGeneration } != true) return
-        answerClarify(live.runId, requestId, executionGeneration, choice = answer)
+        answerClarify(runId, requestId, executionGeneration, choice = answer)
     }
 
     override fun onResolveUnknown() = request { follower.resolveUnknown(sessionKey) }
@@ -729,7 +731,7 @@ class ChatViewModel(
      * Sends one answer at a time. Notes are kept by the answered request (the one drawn when tapped). CHANGED records
      * the request waiting once the answer was refused, so it shows with that block only, never with a later one.
      */
-    private fun answer(requestId: String, executionGeneration: Long, post: suspend () -> AnswerResult) {
+    private fun answer(runId: String, requestId: String, executionGeneration: Long, post: suspend () -> AnswerResult) {
         if (local.value.answering) return
         if (follower.live(sessionKey).value == null) return
         local.update { it.copy(answering = true) }
@@ -740,10 +742,10 @@ class ChatViewModel(
                     AnswerResult.SENT -> null
                     AnswerResult.GONE -> AnswerNote(AnswerResult.GONE)
                     // Recorded once, now: the request displayed right after the refusal, never a later one.
-                    AnswerResult.CHANGED -> follower.live(sessionKey).value?.pending
+                    AnswerResult.CHANGED -> follower.live(sessionKey).value?.takeIf { it.runId == runId }?.pending
                         ?.let { RequestRef(it.requestId, it.executionGeneration) }
                         ?.takeIf { it != answered }
-                        ?.let { AnswerNote(AnswerResult.CHANGED, it) }
+                        ?.let { AnswerNote(AnswerResult.CHANGED, it, run = runId) }
                 }
                 if (note != null) local.update { it.copy(notes = it.notes + (answered to note)) }
             } finally {

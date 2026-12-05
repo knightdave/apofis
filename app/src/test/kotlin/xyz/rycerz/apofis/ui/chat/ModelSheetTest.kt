@@ -620,7 +620,7 @@ class ModelSheetTest {
     private fun pressAcross(sheet: ChoiceSheet) {
         val approvals = ArrayList<ApprovalChoice>()
         val actions = object : ChatActions {
-            override fun onApproval(requestId: String, executionGeneration: Long, choice: ApprovalChoice) {
+            override fun onApproval(runId: String, requestId: String, executionGeneration: Long, choice: ApprovalChoice) {
                 approvals += choice
             }
         }
