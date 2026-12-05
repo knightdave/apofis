@@ -821,8 +821,8 @@ internal class CoveredActions(private val actions: () -> ChatActions, private va
     override fun onDiscardUnsent() = gate.pass { actions().onDiscardUnsent() }
     override fun onConfirmDiscard(id: Long) = actions().onConfirmDiscard(id)
     override fun onDismissDiscard() = actions().onDismissDiscard()
-    override fun onApproval(requestId: String, executionGeneration: Long, choice: ApprovalChoice) = gate.pass { actions().onApproval(requestId, executionGeneration, choice) }
-    override fun onClarify(requestId: String, executionGeneration: Long, answer: String) = gate.pass { actions().onClarify(requestId, executionGeneration, answer) }
+    override fun onApproval(runId: String, requestId: String, executionGeneration: Long, choice: ApprovalChoice) = gate.pass { actions().onApproval(runId, requestId, executionGeneration, choice) }
+    override fun onClarify(runId: String, requestId: String, executionGeneration: Long, answer: String) = gate.pass { actions().onClarify(runId, requestId, executionGeneration, answer) }
     override fun onResolveUnknown() = gate.pass { actions().onResolveUnknown() }
     override fun openModelSheet() = gate.pass { actions().openModelSheet() }
     override fun openReasoningSheet() = gate.pass { actions().openReasoningSheet() }

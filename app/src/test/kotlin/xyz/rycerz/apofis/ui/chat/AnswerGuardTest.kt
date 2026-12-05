@@ -93,7 +93,7 @@ class AnswerGuardTest {
     }
     private val approvals = ArrayList<Triple<String, Long, ApprovalChoice>>()
     private val actions = object : ChatActions {
-        override fun onApproval(requestId: String, executionGeneration: Long, choice: ApprovalChoice) {
+        override fun onApproval(runId: String, requestId: String, executionGeneration: Long, choice: ApprovalChoice) {
             approvals += Triple(requestId, executionGeneration, choice)
         }
     }

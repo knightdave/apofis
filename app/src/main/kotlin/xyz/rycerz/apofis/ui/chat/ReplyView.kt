@@ -165,7 +165,8 @@ internal fun ReplyFooter(
             if ((shownText.isEmpty() && pending == null) || polling) Dots(if (polling) R.string.chat_catching_up else null)
             if (live.connection == Connection.RECONNECTING) Label(R.string.chat_reconnecting)
             if (pending != null) {
-                val changed = showsChanged(notes, pending)
+                val run = live.runId // the run this block is drawn for: its answers, gate, menu and note belong to it
+                val changed = showsChanged(notes, pending, run)
                 // Double-tap protection (see [AnswerGate]): the interval counts from when this block first showed this
                 // request, or the request changed. Accepted limit: a request that waited behind a sheet or out of view
                 // accepts an answer as soon as it is revealed. A press begun before a window opened over the chat
@@ -173,12 +174,12 @@ internal fun ReplyFooter(
                 val clock = LocalAnswerClock.current
                 val settle = LocalViewConfiguration.current.doubleTapTimeoutMillis
                 val overlays = LocalOverlays.current ?: remember { Overlays() }
-                val gate = remember(pending.requestId, pending.executionGeneration) { AnswerGate(clock, settle, overlays) }
-                // A request with another id or generation is a new block: an open menu or typed answer never carries over.
-                key(pending.requestId, pending.executionGeneration) {
+                val gate = remember(run, pending.requestId, pending.executionGeneration) { AnswerGate(clock, settle, overlays) }
+                // Another run, id or generation is a new block: a held press, an open menu or a typed answer never carries over.
+                key(run, pending.requestId, pending.executionGeneration) {
                     when (pending.kind) {
-                        "approval" -> ApprovalBlock(pending, changed, answering, gate, actions::onApproval)
-                        "clarify" -> ClarifyBlock(pending, changed, answering, gate, actions::onClarify)
+                        "approval" -> ApprovalBlock(pending, changed, answering, gate) { id, gen, choice -> actions.onApproval(run, id, gen, choice) }
+                        "clarify" -> ClarifyBlock(pending, changed, answering, gate) { id, gen, answer -> actions.onClarify(run, id, gen, answer) }
                         else -> UnsupportedBlock()
                     }
                 }
@@ -203,10 +204,13 @@ internal fun ReplyFooter(
 /** Monotonic milliseconds for the answer guard in [ReplyFooter]; tests provide their manual clock. */
 internal val LocalAnswerClock = staticCompositionLocalOf<() -> Long> { SystemClock::uptimeMillis }
 
-/** True when [pending] is the request that replaced an answered one (same id with a new generation included). */
-internal fun showsChanged(notes: Map<RequestRef, AnswerNote>, pending: PendingControl): Boolean {
+/**
+ * True when [pending] is the request that replaced an answered one (same id with a new generation included), in a block
+ * drawn for the run the note was recorded for ([run]).
+ */
+internal fun showsChanged(notes: Map<RequestRef, AnswerNote>, pending: PendingControl, run: String): Boolean {
     val shown = RequestRef(pending.requestId, pending.executionGeneration)
-    return notes.any { (answered, note) -> note.result == AnswerResult.CHANGED && note.successor == shown && answered != shown }
+    return notes.any { (answered, note) -> note.run == run && note.result == AnswerResult.CHANGED && note.successor == shown && answered != shown }
 }
 
 /** The three-dot wave ([dotWave]; static under reduced motion); [label] is shown beside it. Not a live region. */
