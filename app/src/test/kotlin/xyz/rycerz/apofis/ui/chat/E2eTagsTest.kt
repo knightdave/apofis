@@ -98,7 +98,7 @@ class E2eTagsTest {
         assertEquals(1, count("notice:n3"))
         val itemTag = Regex("(user|reply|step|notice):.*")
         val actions = rule.onAllNodes(hasContentDescription("Copy") or hasContentDescription("Select text"), useUnmergedTree = true).fetchSemanticsNodes()
-        assertEquals("a user row and a reply row, two actions each", 4, actions.size)
+        assertEquals("a user row and a reply row, whole-message Copy on each", 2, actions.size)
         for (node in actions) assertEquals(null, node.config.getOrElseNullable(SemanticsProperties.TestTag) { null })
         val tagged = rule.onAllNodes(SemanticsMatcher("tagged") { it.config.contains(SemanticsProperties.TestTag) }, useUnmergedTree = true)
             .fetchSemanticsNodes().map { it.config[SemanticsProperties.TestTag] }.filter { itemTag.matches(it) }

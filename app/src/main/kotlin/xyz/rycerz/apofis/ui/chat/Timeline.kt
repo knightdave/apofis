@@ -354,18 +354,28 @@ internal fun MiniDots(modifier: Modifier = Modifier, animate: Boolean = true) {
 /**
  * [text] one page at a time, with Previous and Next buttons and "Part k". The only saved state is the page index,
  * clamped on every read. Page boundaries are walked forward from offset 0 ([pageEnd], one page per step) and kept in
- * memory for this text; showing page k measures at most k+1 pages, once. [page] draws a page's text with the
- * modifier it is given (tagged "[tag].page"); the pager is tagged [tag].
+ * memory for this text; showing page k measures at most k+1 pages, once. [charLimit] and [lineLimit] bound each part.
+ * [page] draws a page's text with the modifier it is given (tagged "[tag].page"); the pager is tagged [tag]. Page-local
+ * state is keyed by the shown index, so native selection cannot leak into another part.
  */
 @Composable
-internal fun PagedText(text: String, tag: String, labelColor: Color, page: @Composable (String, Modifier) -> Unit) {
-    val pages = remember { TextPages() }
+internal fun PagedText(
+    text: String,
+    tag: String,
+    labelColor: Color,
+    charLimit: Int = TEXT_PAGE_CHARS,
+    lineLimit: Int? = TEXT_PAGE_LINES,
+    page: @Composable (String, Modifier) -> Unit,
+) {
+    val pages = remember(charLimit, lineLimit) { TextPages(charLimit, lineLimit) }
     pages.follow(text)
     var index by rememberSaveable(tag) { mutableIntStateOf(0) }
     val shown = pages.reach(index)
     val end = pages.endOf(shown)
     Column(Modifier.testTag(tag)) {
-        page(text.substring(pages.startOf(shown), end), Modifier.testTag("$tag.page"))
+        key(shown) { // page-local state, including native selection, never leaks into another part
+            page(text.substring(pages.startOf(shown), end), Modifier.testTag("$tag.page"))
+        }
         if (shown > 0 || end < text.length) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // Pure functions of the page shown: activations queued before the next frame land on the same page.
@@ -385,7 +395,7 @@ internal fun PagedText(text: String, tag: String, labelColor: Color, page: @Comp
  * The page starts of one text, found walking forward from 0. The same text keeps them; an appended text keeps those
  * whose measurement saw enough of it to be final; any other change starts over.
  */
-private class TextPages {
+private class TextPages(private val charLimit: Int, private val lineLimit: Int?) {
     private var text = ""
     private val starts = arrayListOf(0) // starts[k + 1] is where page k ends
     private var complete = false // the walk has reached the end of the text
@@ -395,7 +405,7 @@ private class TextPages {
         if (next.length > text.length && next.startsWith(text)) {
             // A page end depends on the text up to one code point past its limit: earlier ends are final.
             var keep = 1
-            while (keep < starts.size && starts[keep - 1] + TEXT_PAGE_CHARS + 2 <= text.length) keep++
+            while (keep < starts.size && starts[keep - 1] + charLimit + 2 <= text.length) keep++
             starts.subList(keep, starts.size).clear()
         } else {
             starts.subList(1, starts.size).clear()
@@ -407,7 +417,7 @@ private class TextPages {
     /** Measures pages up to [k] (or the end of the text) and returns the page index to show, clamped. */
     fun reach(k: Int): Int {
         while (!complete && starts.size <= k + 1) {
-            val end = pageEnd(text, starts.last())
+            val end = pageEnd(text, starts.last(), charLimit, lineLimit)
             if (end >= text.length) complete = true else starts += end
         }
         return k.coerceIn(0, starts.size - 1)
@@ -419,15 +429,17 @@ private class TextPages {
 }
 
 /**
- * The end of the page of [text] that starts at [start] (a grapheme boundary): at most [TEXT_PAGE_CHARS] characters
- * and [TEXT_PAGE_LINES] line breaks (CR, LF and CRLF each count once), after the last line break in reach, else at
+ * The end of the page of [text] that starts at [start] (a grapheme boundary): at most [charLimit] characters
+ * and [lineLimit] line breaks (CR, LF and CRLF each count once), after the last line break in reach, else at
  * the last grapheme boundary at or before the cap ([graphemeCut] down). Reads at most the page and one code point
- * past it.
+ * past it. With no line bound, take the whole character budget and finish its grapheme within the usual slack.
  */
-internal fun pageEnd(text: CharSequence, start: Int): Int {
+internal fun pageEnd(text: CharSequence, start: Int, charLimit: Int = TEXT_PAGE_CHARS, lineLimit: Int? = TEXT_PAGE_LINES): Int {
     if (BuildConfig.DEBUG) Work.pageEnds++
-    val cap = start + minOf(TEXT_PAGE_CHARS, text.length - start) // never past Int range
-    val limit = minOf(text.length, cap)
+    val cap = start + minOf(charLimit, text.length - start) // never past Int range
+    // User bubbles expand by characters, so an early newline cannot shorten the collapsed excerpt.
+    if (lineLimit == null) return graphemeCut(text, start, cap, up = true)
+    val limit = cap
     var i = start
     var lines = 0
     var afterBreak = -1
@@ -439,7 +451,7 @@ internal fun pageEnd(text: CharSequence, start: Int): Int {
                 i++
             }
             afterBreak = i + 1
-            if (++lines == TEXT_PAGE_LINES) return afterBreak
+            if (++lines == lineLimit) return afterBreak
         }
         i++
     }

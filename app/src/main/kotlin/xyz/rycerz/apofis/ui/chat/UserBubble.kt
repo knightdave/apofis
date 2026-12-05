@@ -47,7 +47,6 @@ import xyz.rycerz.apofis.ui.theme.ApofisTheme
 import xyz.rycerz.apofis.ui.theme.ChatText
 import xyz.rycerz.apofis.ui.theme.Motion
 import xyz.rycerz.apofis.ui.theme.rememberTimeMs
-import xyz.rycerz.apofis.ui.theme.textLongPress
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.rotate
 import xyz.rycerz.apofis.ui.theme.scaled
@@ -85,9 +84,10 @@ internal fun collapsedPrefix(text: String): String {
 
 /**
  * Right aligned, at most 75 % wide, tinted with primary, collapsed to [USER_COLLAPSED_LINES] lines with Show more.
- * Expanded, it shows the first [PAGE_CHARS] piece, which always holds the collapsed prefix; a longer message then
- * offers Show full message, which opens the whole text in the Select view. A sent message with text has Copy and Select
- * below; unsent messages show their state and controls instead. The message's photos ([UserMessage.images], nothing
+ * Expanded, the existing in-row pager shows one bounded part at a time, with Previous part and Next part controls.
+ * Show less returns to the collapsed excerpt. The full text is reachable without leaving this conversation row. A sent
+ * message with text has Copy below; unsent messages show their state and controls instead. The visible text selects
+ * natively in place in every state. The message's photos ([UserMessage.images], nothing
  * else) sit above the bubble; an entry without a local photo shows the placeholder. A message of photos only has no
  * text bubble.
  */
@@ -105,13 +105,9 @@ internal fun UserBubble(
         var expanded by rememberSaveable(message.key) { mutableStateOf(initiallyExpanded) }
         val text = message.text
         val prefix = remember(text) { collapsedPrefix(text) }
-        val page = if (expanded) remember(text) { text.substring(0, graphemeCut(text, 0, PAGE_CHARS, up = true)) } else ""
-        val more = expanded && page.length < text.length
         // Decided by the latest layout, both ways (a wider window can make a long message fit).
         var long by remember(text) { mutableStateOf(prefix.length < text.length) }
         val queued = if (message.state == SendState.QUEUED) 0.7f else 1f // 0.7: the contrast floor
-        val haptics = ApofisTheme.haptics
-        val press = remember(message.key, haptics) { { actions.longPressSelect(message.key, haptics) } }
         if (message.images.isNotEmpty()) {
             val open = LocalImageOpen.current
             val n = message.images.size
@@ -126,26 +122,43 @@ internal fun UserBubble(
             }
         }
         if (hasText(text)) Box(Modifier.fillMaxWidth(0.75f), contentAlignment = Alignment.CenterEnd) {
-            Text(
-                if (expanded) page else prefix,
-                Modifier
-                    .alpha(queued)
-                    .background(ApofisTheme.colors.bubbleFill, bubbleShape)
-                    .then(if (message.state == SendState.SENT) Modifier.textLongPress(press) else Modifier) // before the padding: the whole tinted bubble is the target
-                    .padding(12.dp),
-                style = scaled(ChatText.user),
-                color = scheme.onSurface,
-                maxLines = if (expanded) Int.MAX_VALUE else USER_COLLAPSED_LINES,
-                overflow = TextOverflow.Ellipsis,
-                onTextLayout = {
-                    long = prefix.length < text.length || if (expanded) more || it.lineCount > USER_COLLAPSED_LINES else it.hasVisualOverflow
-                },
-            )
+            if (expanded) {
+                PagedText(text, "user:${message.key}/text", scheme.onSurfaceVariant, charLimit = PAGE_CHARS, lineLimit = null) { part, partModifier ->
+                    ConversationSelection {
+                        val layout = rememberExcerptLayout(part)
+                        Text(
+                            part,
+                            partModifier.accessibleExcerpt(layout).alpha(queued).background(ApofisTheme.colors.bubbleFill, bubbleShape).padding(12.dp),
+                            style = scaled(ChatText.user),
+                            color = scheme.onSurface,
+                            onTextLayout = {
+                                layout.result = it
+                                long = prefix.length < text.length || it.lineCount > USER_COLLAPSED_LINES
+                            },
+                        )
+                    }
+                }
+            } else {
+                ConversationSelection {
+                    val layout = rememberExcerptLayout(prefix)
+                    Text(
+                        prefix,
+                        Modifier.accessibleExcerpt(layout).alpha(queued).background(ApofisTheme.colors.bubbleFill, bubbleShape).padding(12.dp),
+                        style = scaled(ChatText.user),
+                        color = scheme.onSurface,
+                        maxLines = USER_COLLAPSED_LINES,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayout = {
+                            layout.result = it
+                            long = prefix.length < text.length || it.hasVisualOverflow
+                        },
+                    )
+                }
+            }
         }
         if (long && hasText(text)) { // a blank caption has no text box, so nothing to expand
             Row {
                 if (expanded) SmallTextButton(R.string.chat_show_less, { expanded = false })
-                if (more) SmallTextButton(R.string.chat_show_full, { actions.onSelect(FULL + message.key) })
                 if (!expanded) SmallTextButton(R.string.chat_show_more, { expanded = true })
             }
         }

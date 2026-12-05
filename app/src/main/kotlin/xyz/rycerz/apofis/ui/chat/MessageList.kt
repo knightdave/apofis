@@ -13,7 +13,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -58,7 +57,6 @@ import xyz.rycerz.apofis.run.LiveReply
 import xyz.rycerz.apofis.ui.markdown.BlockKind
 import xyz.rycerz.apofis.ui.markdown.BlockMode
 import xyz.rycerz.apofis.ui.markdown.DisplayChunk
-import xyz.rycerz.apofis.ui.markdown.LocalTextLongPress
 import xyz.rycerz.apofis.ui.markdown.LogicalBlock
 import xyz.rycerz.apofis.ui.markdown.OPEN_PARSE_LIMIT
 import xyz.rycerz.apofis.ui.markdown.TABLE_MAX_CELLS
@@ -1055,7 +1053,7 @@ internal class ChatRows(private val zone: ZoneId) {
                 val links = finish && !item.shortened && item.outcome == null // in a cut or unfinished text an address may be only part of the real one
                 if (scan?.tagOnly != true) addAll(replyRows(item.key, item.text, closeFences = !item.live, finish = finish, links = links))
                 scan?.attachments?.forEachIndexed { i, a -> add(AttachmentRow(item, i, a)) }
-                add(FooterRow(item)) // every reply: live indicators, notices, Copy and Select
+                add(FooterRow(item)) // every reply: live indicators, notices and whole-message Copy
             }
         }
         return Entry(rows, deferred = open && item is AssistantReply && !item.live)
@@ -1078,9 +1076,7 @@ internal fun MessageList(
     today: LocalDate,
     modifier: Modifier = Modifier,
     onLink: (String) -> Unit = {},
-    onSelect: (String) -> Unit = {},
     current: (() -> List<ChatItem>)? = null,
-    acceptSelect: ((String) -> Boolean)? = null, // the screen's answer to a Select of that key; none: every Select is taken (tests, previews)
     onRevealGrew: () -> Unit = {}, // what the run shows at the bottom grew (see below); called after the change is applied
 ) {
     val builder = remember(zone) { ChatRows(zone) }
@@ -1126,13 +1122,9 @@ internal fun MessageList(
         before[0] = bottom
     }
     val rows = builder.rows(items, liveText).let { if (gone) Joined(it, listOf(GoneRow)) else it }
-    // Copy and Select check the transcript as it is at action time: the owner's current state when given.
-    val onSelectNow by rememberUpdatedState(onSelect)
+    // Copy checks the transcript as it is at action time: the owner's current state when given.
     val currentNow by rememberUpdatedState(current)
-    val acceptNow by rememberUpdatedState(acceptSelect)
-    val rowActions = remember {
-        RowActions({ currentNow?.invoke() ?: latest }, { onSelectNow(it) }, accept = { acceptNow?.invoke(it) ?: run { onSelectNow(it); true } })
-    }
+    val rowActions = remember { RowActions(current = { currentNow?.invoke() ?: latest }) }
     // No reply has actions while a run is live or unsettled: once per transcript, not per token.
     val active = live != null || head.anyUnsettled
     Box(modifier.fillMaxSize()) {
@@ -1154,12 +1146,9 @@ internal fun MessageList(
                             })
                             is TextRow -> {
                                 val source = { copySource(latest, row.key) }
-                                // The long press of every text in a prose, quote, list or literal row, live or not: whether it
-                                // selects is decided at action time. Never code, a table slice, a marker or a tile.
-                                val haptics = ApofisTheme.haptics
-                                val press = remember(row.key, haptics) { { rowActions.longPressSelect(replyKeyOf(row.key), haptics) } }
-                                val takesPress = row.kind != BlockKind.CODE && (row.chunk is DisplayChunk.Blocks || row.chunk is DisplayChunk.Literal)
-                                CompositionLocalProvider(LocalTextLongPress provides press.takeIf { takesPress }) {
+                                // Native selection stays inside this bounded lazy row. Code and tables keep their own
+                                // scroll and whole-block Copy controls.
+                                ConversationSelection {
                                     if (row.kind == BlockKind.TABLE) {
                                         TextBlock(row, onLink, tableScrolls.getOrPut(row.key.substringBeforeLast("/c")) { ScrollState(0) }, source)
                                     } else {

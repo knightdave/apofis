@@ -424,7 +424,7 @@ class AttachmentRowsTest {
     }
 
     @Test
-    fun tagOnlyCopyAndSelectGiveTheRawText() {
+    fun tagOnlyCopyGivesTheRawText() {
         val text = "MEDIA:$chart"
         val clipboard = FakeClipboard()
         val items = listOf<ChatItem>(reply("r1", text, ts = FIXED_NOW))
@@ -440,8 +440,6 @@ class AttachmentRowsTest {
         rule.onNodeWithContentDescription("Copy").performClick()
         rule.waitForIdle()
         assertEquals(listOf<String?>(text), clipboard.writes)
-        rule.onNodeWithContentDescription("Select text").performClick()
-        rule.waitForIdle()
-        assertEquals(1, rule.onAllNodes(hasText(text) and hasAnyAncestor(isDialog())).fetchSemanticsNodes().size)
+        assertEquals("the hidden tag has no separate Select route", 0, rule.onAllNodes(hasContentDescription("Select text")).fetchSemanticsNodes().size)
     }
 }
