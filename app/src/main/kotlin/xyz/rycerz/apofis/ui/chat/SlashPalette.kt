@@ -50,7 +50,7 @@ internal fun scanPalette(draft: String): List<Command> {
  * keyed by its command, so a press begun on one row ends with that row when the matches change.
  */
 @Composable
-fun SlashPalette(matches: List<Command>, modelLabel: String, onRun: (Command) -> Unit, onFill: (Command) -> Unit, modifier: Modifier = Modifier) {
+fun SlashPalette(matches: List<Command>, modelLabel: String, onRun: (Command) -> Unit, onFill: (Command) -> Unit, modifier: Modifier = Modifier, stopRun: String? = null) {
     val shape = MaterialTheme.shapes.large
     val colors = ApofisTheme.colors
     val haptics = ApofisTheme.haptics

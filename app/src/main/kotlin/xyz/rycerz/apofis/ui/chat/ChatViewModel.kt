@@ -137,11 +137,8 @@ interface ChatActions {
     /** [onSendClick] for the field the screen drew: refused unless the holder is still on [drawnRevision]. */
     fun onSendClick(steerRun: String?, drawnRevision: Long): Boolean = onSendClick(steerRun)
 
-    /** A no-text command tapped in the palette: the same dispatch, claim, refusals and return value as [onSendClick]. */
-    fun onCommand(command: Command): Boolean = false
-
-    /** [onCommand] for the field the screen drew ([drawnRevision], as for [onSendClick]). */
-    fun onCommand(command: Command, drawnRevision: Long): Boolean = onCommand(command)
+    /** A no-text command tapped in the palette, for the field ([drawnRevision]) and the run ([drawnRun]) the palette was drawn with: the same dispatch, claim, refusals and return value as [onSendClick]. */
+    fun onCommand(command: Command, drawnRevision: Long, drawnRun: String?): Boolean = false
     /** [runId]: the run the Stop button was drawn for. */
     fun onStopClick(runId: String) {}
     fun onRetry(idempotencyKey: String) {}
@@ -393,9 +390,7 @@ class ChatViewModel(
 
     override fun onSendClick(steerRun: String?, drawnRevision: Long): Boolean = dispatch(steerRun, drawnRevision)
 
-    override fun onCommand(command: Command): Boolean = dispatch(state.value.live?.runId, composer.current(sessionKey).revision, command)
-
-    override fun onCommand(command: Command, drawnRevision: Long): Boolean = dispatch(state.value.live?.runId, drawnRevision, command)
+    override fun onCommand(command: Command, drawnRevision: Long, drawnRun: String?): Boolean = dispatch(state.value.live?.runId, drawnRevision, command)
 
     /**
      * The one submit path (button, IME action, hardware Enter, palette): reads the holder now and decides from the

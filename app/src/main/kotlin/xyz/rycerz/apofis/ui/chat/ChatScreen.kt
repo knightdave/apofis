@@ -351,7 +351,7 @@ fun ChatScreen(
                             SlashPalette(
                                 matches,
                                 input.model ?: stringResource(R.string.model_default),
-                                onRun = { c -> if (still(c) && actions.onCommand(c, input.draftRevision)) fieldFocus.requestFocus() },
+                                onRun = { c -> if (still(c) && actions.onCommand(c, input.draftRevision, input.runId)) fieldFocus.requestFocus() },
                                 onFill = { c ->
                                     gate.pass {
                                         if (still(c)) {
@@ -361,6 +361,7 @@ fun ChatScreen(
                                     }
                                 },
                                 modifier = Modifier.fillMaxSize().onPreviewKeyEvent { !paletteRoom.now }.semantics { traversalIndex = -2f },
+                                stopRun = input.runId, // the run a Stop row stops: the one drawn, as the Stop button's
                             )
                         }
                     }
@@ -808,8 +809,7 @@ internal class CoveredActions(private val actions: () -> ChatActions, private va
     override fun onSendClick(): Boolean = gate.passOr(false) { actions().onSendClick() } // covered: not accepted, nothing called
     override fun onSendClick(steerRun: String?): Boolean = gate.passOr(false) { actions().onSendClick(steerRun) }
     override fun onSendClick(steerRun: String?, drawnRevision: Long): Boolean = gate.passOr(false) { actions().onSendClick(steerRun, drawnRevision) }
-    override fun onCommand(command: Command): Boolean = gate.passOr(false) { actions().onCommand(command) }
-    override fun onCommand(command: Command, drawnRevision: Long): Boolean = gate.passOr(false) { actions().onCommand(command, drawnRevision) }
+    override fun onCommand(command: Command, drawnRevision: Long, drawnRun: String?): Boolean = gate.passOr(false) { actions().onCommand(command, drawnRevision, drawnRun) }
     override fun onStopClick(runId: String) = gate.pass { actions().onStopClick(runId) }
     override fun onRetry(idempotencyKey: String) = gate.pass { actions().onRetry(idempotencyKey) }
     override fun onConfirmRetry(idempotencyKey: String) = actions().onConfirmRetry(idempotencyKey)

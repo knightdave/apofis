@@ -563,7 +563,7 @@ class CommandDispatchTest {
         vm.type("/queue B")
         assertEquals("the field takes no edit while it stores", "/queue A", composer().draft)
         assertFalse("another send", vm.onSendClick())
-        assertFalse("another command", vm.onCommand(Command.MODEL))
+        assertFalse("another command", vm.onCommand(Command.MODEL, composer().revision, vm.state.value.live?.runId))
         storeGate!!.complete(Unit)
         settled()
         assertEquals(listOf("A"), rows().map { it.text })
@@ -809,20 +809,20 @@ class CommandDispatchTest {
         stopOk()
         val vm = vm()
         vm.type("/st")
-        assertFalse(vm.onCommand(Command.STOP))
+        assertFalse(vm.onCommand(Command.STOP, composer().revision, vm.state.value.live?.runId))
         val tapped = composer().note
         vm.type("/stop")
         assertFalse(vm.onSendClick())
         assertEquals(ComposerNote(NoteKind.CMD_NOTHING_RUNNING), tapped)
         assertEquals(tapped, composer().note)
         vm.type("/ti")
-        assertFalse(vm.onCommand(Command.TITLE)) // a text command from the palette needs its text
+        assertFalse(vm.onCommand(Command.TITLE, composer().revision, vm.state.value.live?.runId)) // a text command from the palette needs its text
         assertEquals(ComposerNote(NoteKind.CMD_NEEDS_TEXT), composer().note)
 
         heldRun()
         vm.await { it.live != null }
         vm.type("/st")
-        assertTrue(vm.ended { vm.onCommand(Command.STOP) })
+        assertTrue(vm.ended { vm.onCommand(Command.STOP, composer().revision, vm.state.value.live?.runId) })
         assertEquals("", composer().draft)
         assertEquals(1, lines().count { it.endsWith("/stop") })
     }
@@ -918,7 +918,7 @@ class CommandDispatchTest {
         assertFalse(vm.onSendClick())
         connected.composer.edit(KEY, "/queue later", composer().revision)
         assertFalse(vm.onSendClick())
-        assertFalse(vm.onCommand(Command.NEW))
+        assertFalse(vm.onCommand(Command.NEW, composer().revision, vm.state.value.live?.runId))
         settled()
         assertTrue(rows().isEmpty())
         assertEquals("/queue later", composer().draft)
