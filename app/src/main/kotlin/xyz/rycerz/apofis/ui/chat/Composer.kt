@@ -160,7 +160,7 @@ internal class ExpandRoom {
  * The text is the holder's [draft]; only user edits call [onDraftChange]. [onSend] asks the holder and returns whether
  * it took the draft; only then the composer collapses. The button, the IME action (only with [enterToSend]) and
  * hardware Enter (see [enterKey]) all go through it. [busy]: see [primaryEnabled]; the field also takes no edits then.
- * [subject]: what the primary action acts on (the run for Stop, Steer and Send after, the chat for Send); see [PrimaryButton].
+ * [subject]: what the primary action acts on (the run for Stop, Steer and Send after, the chat and draft revision for Send); see [PrimaryButton].
  * [stopRun]: the run [onStop] stops, which keys the Stop beside the primary button.
  * [focusRequester] focuses the field. [answerGate]: in [ComposerMode.ANSWER], the request's press rule ([AnswerGate]):
  * the button counts a press only by it, and the IME action and hardware Enter are judged by it when they arrive.
@@ -468,7 +468,7 @@ internal val MARGIN_X = 12.dp // the card's side margin; the slash palette uses 
 /**
  * The primary button: Send, Steer or Stop, one stable control (one focus target, one labelled node) whatever the mode.
  * Two times on [clock]: `changedAt`, when the shown action or its [subject] changed (the run for Stop and Steer, the
- * chat for Send), and `downAt`, the latest press-down on the button (a pointer, an indirect pointer, the first key-down
+ * chat and draft revision for Send), and `downAt`, the latest press-down on the button (a pointer, an indirect pointer, the first key-down
  * of an activation key). A click from a pointer or a key counts only when its press came after the change; an
  * accessibility click, which has no press, runs the action shown when it arrives. No press is tracked beyond that, so
  * a lost release or a cancelled pointer can never block a later press. With [answerGate] (Answer), a click counts only

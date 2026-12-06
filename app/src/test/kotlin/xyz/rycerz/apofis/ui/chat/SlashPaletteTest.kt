@@ -345,6 +345,65 @@ class SlashPaletteTest {
         assertEquals(listOf<String?>("run_a", "run_a", "run_b"), recorder.runs)
     }
 
+    /**
+     * A real pointer press on Send (down, then up) while the draft stays as drawn submits that draft once, with the
+     * revision it shows: the control that the touch hits Send on the physical path.
+     */
+    @Test
+    fun sendPressOnAnUnchangedDraftSends() {
+        val sends = ArrayList<Pair<String, Long>>()
+        actions = object : ChatActions { override fun onSendClick(steerRun: String?, drawnRevision: Long): Boolean { sends += ui.draft to drawnRevision; return true } }
+        val send = rule.onNode(hasTestTag(SEND_TAG))
+        host(state("first"))
+        send.performTouchInput { down(center) }
+        frames(5)
+        rule.onRoot().performTouchInput { up() }
+        frames(5)
+        assertEquals(listOf("first" to 3L), sends)
+    }
+
+    /**
+     * A press held on Send across the user's own keystroke (the draft edited, the revision unchanged) still submits once:
+     * the release sends the text drawn then. The control that an edit alone does not end a press.
+     */
+    @Test
+    fun sendPressHeldAcrossAKeystrokeStillSends() {
+        val sends = ArrayList<Pair<String, Long>>()
+        actions = object : ChatActions { override fun onSendClick(steerRun: String?, drawnRevision: Long): Boolean { sends += ui.draft to drawnRevision; return true } }
+        val send = rule.onNode(hasTestTag(SEND_TAG))
+        host(state("first"))
+        send.performTouchInput { down(center) }
+        frames(2)
+        ui = ui.copy(draft = "firsts") // the user's own keystroke: the draft changes, the revision stays
+        frames(5)
+        rule.onRoot().performTouchInput { up() }
+        frames(5)
+        assertEquals(listOf("firsts" to 3L), sends)
+    }
+
+    /**
+     * Put back replaces the draft in the same chat and gives it a new revision. A press begun before that change
+     * submits nothing on release. A fresh tap sends the replacement once.
+     */
+    @Test
+    fun sendPressBegunBeforeTheDraftWasReplacedSendsNothing() {
+        val sends = ArrayList<Pair<String, Long>>()
+        actions = object : ChatActions { override fun onSendClick(steerRun: String?, drawnRevision: Long): Boolean { sends += ui.draft to drawnRevision; return true } }
+        val send = rule.onNode(hasTestTag(SEND_TAG))
+        host(state("first"))
+        send.performTouchInput { down(center) }
+        frames(2)
+        ui = ui.copy(draft = "replaced", draftRevision = 4) // Put back replaces the draft and advances its revision.
+        frames(5)
+        rule.onRoot().performTouchInput { up() }
+        frames(5)
+        assertEquals("a press begun on another draft submitted it", emptyList<Pair<String, Long>>(), sends)
+        // The own twin: a fresh tap on Send submits the replaced draft once.
+        send.performTouchInput { down(center); up() }
+        frames(5)
+        assertEquals(listOf("replaced" to 4L), sends)
+    }
+
     @Test
     fun paletteBoundedAndScrolls() {
         host(state("/"))
