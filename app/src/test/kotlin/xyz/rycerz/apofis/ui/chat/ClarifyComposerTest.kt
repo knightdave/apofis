@@ -708,7 +708,7 @@ class ClarifyComposerTest {
         assertFalse(vm.ended { vm.onSendClick(RUN, drawnDraft) }) // an answer, submitted from the draft's drawing
         vm.type("/stop")
         assertFalse(vm.ended { vm.onSendClick(RUN, drawnDraft) }) // a typed command
-        assertFalse(vm.ended { vm.onCommand(Command.STOP, drawnDraft) }) // a palette row
+        assertFalse(vm.ended { vm.onCommand(Command.STOP, drawnDraft, RUN) }) // a palette row
         assertEquals("/stop", composer().answer?.text)
         assertFalse(composer().answer!!.sending)
         show("")

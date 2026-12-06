@@ -108,10 +108,12 @@ class SlashPaletteTest {
 
     private class Recorder : ChatActions {
         val commands = ArrayList<Command>()
+        val runs = ArrayList<String?>() // the run each command was drawn with
         val edits = ArrayList<Pair<String, Long>>()
         var sends = 0
 
-        override fun onCommand(command: Command): Boolean {
+        override fun onCommand(command: Command, drawnRevision: Long, drawnRun: String?): Boolean {
+            runs += drawnRun
             commands += command
             return true
         }
@@ -187,7 +189,7 @@ class SlashPaletteTest {
                 ui = synced()
             }
 
-            override fun onCommand(command: Command, drawnRevision: Long): Boolean {
+            override fun onCommand(command: Command, drawnRevision: Long, drawnRun: String?): Boolean {
                 val claim = holder.current("k")
                 if (claim.revision != drawnRevision) return false // as dispatch: nothing drawn from another line runs
                 commands += command
@@ -304,6 +306,43 @@ class SlashPaletteTest {
         frames(5)
         assertTrue(recorder.commands.isEmpty())
         assertTrue(recorder.edits.isEmpty())
+    }
+
+    /**
+     * The palette's Stop row passes the run the palette was drawn with, whatever run the owner's state names at tap time;
+     * a press begun on the row drawn for one run runs nothing once the palette is redrawn for another; a fresh tap on
+     * the row drawn for that other run passes it.
+     */
+    @Test
+    fun paletteStopCarriesTheDrawnRun() {
+        val runA = LiveReply("run_a", "running", "", emptyList(), null, Connection.LIVE)
+        val runB = LiveReply("run_b", "running", "", emptyList(), null, Connection.LIVE)
+        val runC = LiveReply("run_c", "running", "", emptyList(), null, Connection.LIVE)
+        host(state("/st", ComposerMode.STEER, runA))
+        tap(row("stop"))
+        assertEquals(listOf<String?>("run_a"), recorder.runs)
+
+        // The owner's state names another run at tap time, the drawn draft still matching: the drawn run is the one passed.
+        current = { ui.copy(live = runC) }
+        frames(3)
+        tap(row("stop"))
+        assertEquals(listOf<String?>("run_a", "run_a"), recorder.runs)
+
+        // A press begun on the Stop row drawn for run_a and released after the palette was redrawn for run_b: nothing runs.
+        current = null
+        frames(3)
+        rule.onNode(row("stop")).performTouchInput { down(center) }
+        frames(2)
+        ui = state("/st", ComposerMode.STEER, runB)
+        frames(5)
+        rule.onRoot().performTouchInput { up() }
+        frames(5)
+        assertEquals("a press begun for one run stopped another", listOf<String?>("run_a", "run_a"), recorder.runs)
+
+        // The own twin: a fresh tap on the row drawn for run_b passes run_b.
+        rule.onNode(row("stop")).performTouchInput { down(center); up() }
+        frames(5)
+        assertEquals(listOf<String?>("run_a", "run_a", "run_b"), recorder.runs)
     }
 
     @Test

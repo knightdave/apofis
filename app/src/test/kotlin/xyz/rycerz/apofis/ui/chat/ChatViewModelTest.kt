@@ -64,6 +64,7 @@ import xyz.rycerz.apofis.chat.ComposerNote
 import xyz.rycerz.apofis.chat.NoteKind
 import xyz.rycerz.apofis.chat.Composer
 import xyz.rycerz.apofis.chat.ChatItem
+import xyz.rycerz.apofis.chat.Command
 import xyz.rycerz.apofis.chat.Notice
 import xyz.rycerz.apofis.chat.ReasoningStep
 import xyz.rycerz.apofis.chat.SendState
@@ -461,6 +462,58 @@ class ChatViewModelTest {
         awaitTrue { connected.composer.current(KEY).answer?.sending != true }
         assertEquals(listOf("/v1/runs/$RUN/clarify"), requests.drop(before).filter { it.method == "POST" }.map { it.target })
         assertEquals(listOf("/v1/runs/$RUN/clarify"), posts.toList())
+    }
+
+    /**
+     * A palette Stop drawn with no run is refused with the "nothing running" note, though a run is live; one drawn for a
+     * run that is no longer this chat's active run claims and clears its line and posts nothing; one drawn for the live
+     * run posts to that run alone and clears its line only after its stop returned.
+     */
+    @Test
+    fun paletteStopStopsOnlyTheDrawnRun() = runTest {
+        addSession()
+        val stopped = json("""{"run_id":"$RUN","status":"stopping"}""")
+        routes["/v1/runs/$RUN/stop"] = stopped
+        routes["/v1/runs/run_0/stop"] = stopped // a misrouted stop would be taken
+        val vm = vm()
+        heldRun(latch())
+        vm.await { it.live?.runId == RUN }
+        val before = requests.size
+        fun posts() = requests.drop(before).filter { it.method == "POST" }.map { it.target } // every POST, not only stops
+        // The claimed line is read from the holder, not vm.state: the state can still show a draft from before the edit.
+
+        vm.onDraftChange("/stop")
+        assertFalse("a palette Stop drawn with no run ran", vm.onCommand(Command.STOP, connected.composer.current(KEY).revision, null)) // a run is live now
+        assertEquals(ComposerNote(NoteKind.CMD_NOTHING_RUNNING), connected.composer.current(KEY).note)
+
+        vm.onDraftChange("/stop")
+        val ended = connected.composer.current(KEY)
+        assertEquals("the claimed line before the tap", "/stop", ended.draft)
+        assertTrue(vm.onCommand(Command.STOP, ended.revision, "run_0")) // drawn for the run before this one
+        // The clear is the job's last step, after its follower.stop returned: every POST of the job was made before it.
+        awaitTrue { connected.composer.current(KEY).let { it.draft.isEmpty() && it.revision > ended.revision } }
+        assertEquals("a stop drawn for another run was posted", emptyList<String>(), posts())
+
+        val entered = CompletableDeferred<Unit>() // the stop POST reached the server
+        val held = latch() // holds that response: bounded at 10 s of real time, opened below and in tearDown
+        routes["/v1/runs/$RUN/stop"] = { r: RecordedRequest ->
+            entered.complete(Unit)
+            if (!held.await(10, TimeUnit.SECONDS)) latchTimeouts.incrementAndGet() // a timeout fails this test in tearDown
+            stopped(r)
+        }
+        try {
+            vm.onDraftChange("/stop")
+            val own = connected.composer.current(KEY)
+            assertEquals("the claimed line before the tap", "/stop", own.draft)
+            assertTrue(vm.onCommand(Command.STOP, own.revision, RUN)) // the own twin: drawn for the live run
+            withContext(Dispatchers.Default) { withTimeout(10_000) { entered.await() } }
+            assertEquals("the line cleared before its stop returned", "/stop", connected.composer.current(KEY).draft)
+            held.countDown()
+            awaitTrue { connected.composer.current(KEY).let { it.draft.isEmpty() && it.revision > own.revision } }
+            assertEquals(listOf("/v1/runs/$RUN/stop"), posts())
+        } finally {
+            held.countDown() // the held response never outlives the test, whatever failed above
+        }
     }
 
     @Test
