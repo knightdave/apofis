@@ -382,8 +382,8 @@ class SlashPaletteTest {
     }
 
     /**
-     * A press begun on Send before the draft was replaced by something that is not a keystroke (a put back or a share
-     * fill: the revision ticks) submits nothing at its release; a fresh tap afterwards submits the replaced draft once.
+     * Put back replaces the draft in the same chat and gives it a new revision. A press begun before that change
+     * submits nothing on release. A fresh tap sends the replacement once.
      */
     @Test
     fun sendPressBegunBeforeTheDraftWasReplacedSendsNothing() {
@@ -393,7 +393,7 @@ class SlashPaletteTest {
         host(state("first"))
         send.performTouchInput { down(center) }
         frames(2)
-        ui = ui.copy(draft = "replaced", draftRevision = 4) // a put back or a share fill: not a keystroke, the revision ticks
+        ui = ui.copy(draft = "replaced", draftRevision = 4) // Put back replaces the draft and advances its revision.
         frames(5)
         rule.onRoot().performTouchInput { up() }
         frames(5)
