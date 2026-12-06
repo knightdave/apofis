@@ -47,7 +47,8 @@ internal fun scanPalette(draft: String): List<Command> {
  * The slash palette: one row per command in [matches], its word and its description ([modelLabel] on the /model row). A
  * tap runs a command without text ([onRun]) or fills one that takes text ([onFill]), with one selection feedback. The
  * palette fills the height it is given and scrolls inside it; the chat's bottom area decides that height. Each row is
- * keyed by its command, so a press begun on one row ends with that row when the matches change.
+ * keyed by its command, so a press begun on one row ends with that row when the matches change. [stopRun] is the run a
+ * Stop row stops: that row is keyed by it, so a press begun for one run ends with that row when another is drawn.
  */
 @Composable
 fun SlashPalette(matches: List<Command>, modelLabel: String, onRun: (Command) -> Unit, onFill: (Command) -> Unit, modifier: Modifier = Modifier, stopRun: String? = null) {
@@ -63,7 +64,7 @@ fun SlashPalette(matches: List<Command>, modelLabel: String, onRun: (Command) ->
             .padding(1.dp)
             .verticalScroll(rememberScrollState()),
     ) {
-        for (command in matches) key(command) {
+        for (command in matches) key(command, if (command == Command.STOP) stopRun else null) {
             // SheetRow's metrics; the word is its own first text, so the row's label begins with "/word".
             Row(
                 Modifier

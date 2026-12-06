@@ -390,7 +390,7 @@ class ChatViewModel(
 
     override fun onSendClick(steerRun: String?, drawnRevision: Long): Boolean = dispatch(steerRun, drawnRevision)
 
-    override fun onCommand(command: Command, drawnRevision: Long, drawnRun: String?): Boolean = dispatch(state.value.live?.runId, drawnRevision, command)
+    override fun onCommand(command: Command, drawnRevision: Long, drawnRun: String?): Boolean = dispatch(drawnRun, drawnRevision, command)
 
     /**
      * The one submit path (button, IME action, hardware Enter, palette): reads the holder now and decides from the
