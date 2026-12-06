@@ -78,6 +78,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.hasClickAction
 import org.junit.Assert.assertFalse
 import xyz.rycerz.apofis.R
+import androidx.compose.ui.semantics.SemanticsNode
+import kotlin.math.roundToInt
 import xyz.rycerz.apofis.ui.theme.ApofisColors
 import xyz.rycerz.apofis.ui.theme.contrastRatio
 
@@ -265,11 +267,29 @@ class ScreenshotTest {
         return ArrayList<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
     }
 
-    /** The control card's glyph column, left of its heading [title] (ApprovalBlock.kt:206-208: 24 dp column, 8 dp gap). */
-    private fun glyphOf(root: Bitmap, title: String): IntArray {
-        val t = rule.onNodeWithText(title).fetchSemanticsNode().boundsInRoot
+    /**
+     * The element [node] as drawn in [root]: its intended rectangle in root pixels, from its unclipped layout bounds (its
+     * position in the root and its size), and the pixels of that rectangle taken from [root]. The rectangle must be
+     * nonempty, lie wholly inside the image and equal the node's clipped bounds in the root (no ancestor cut any of it);
+     * it is never intersected with the screen.
+     */
+    private fun wholeOf(root: Bitmap, node: SemanticsNode): Pair<Rect, IntArray> {
+        fun inPixels(left: Float, top: Float, right: Float, bottom: Float) = Rect(left.roundToInt(), top.roundToInt(), right.roundToInt(), bottom.roundToInt())
+        val at = node.positionInRoot
+        val whole = inPixels(at.x, at.y, at.x + node.size.width, at.y + node.size.height)
+        val shown = node.boundsInRoot.let { inPixels(it.left, it.top, it.right, it.bottom) }
+        assertTrue(
+            "element $whole is nonempty, wholly inside the ${root.width}x${root.height} image and not clipped by an ancestor (clipped bounds $shown)",
+            !whole.isEmpty && Rect(0, 0, root.width, root.height).contains(whole) && whole == shown,
+        )
+        return whole to pixels(root, whole)
+    }
+
+    /** The control card's glyph column, left of its [heading] rectangle as [wholeOf] validated it (ApprovalBlock.kt:206-208: 24 dp column, 8 dp gap). */
+    private fun glyphOf(root: Bitmap, heading: Rect): IntArray {
         val dp = rule.density.density
-        return pixels(root, Rect((t.left - 32 * dp).toInt(), (t.center.y - 10 * dp).toInt(), (t.left - 8 * dp).toInt(), (t.center.y + 10 * dp).toInt()))
+        val centerY = heading.exactCenterY()
+        return pixels(root, Rect((heading.left - 32 * dp).toInt(), (centerY - 10 * dp).toInt(), (heading.left - 8 * dp).toInt(), (centerY + 10 * dp).toInt()))
     }
 
     /** The clarify card with [choices]. */
@@ -293,13 +313,14 @@ class ScreenshotTest {
         }
         val root = rule.onRoot().captureToImage().asAndroidBitmap()
         val title = app.getString(R.string.chat_approval_title)
-        val warning = seen("approval warning glyph pixels", glyphOf(root, title).count(c.warning))
+        val (heading, headingPixels) = wholeOf(root, rule.onNodeWithText(title).fetchSemanticsNode())
+        val warning = seen("approval warning glyph pixels", glyphOf(root, heading).count(c.warning))
         assertTrue("warning glyph drawn in colors.warning: $warning", warning >= 10)
         val ratio = seen("approval warning contrast", contrastRatio(c.warning, c.timelineFill))
         assertTrue("warning glyph readable on the card: $ratio", ratio >= 3.0)
-        val fill = seen("approval heading majority", rule.onNodeWithText(title).captureToImage().asAndroidBitmap().all().majority())
+        val fill = seen("approval heading majority", headingPixels.majority())
         assertEquals("card fill", c.timelineFill.toArgb(), fill)
-        val once = rule.onNode(hasText(app.getString(R.string.chat_approval_once)) and hasClickAction()).captureToImage().asAndroidBitmap().all()
+        val once = wholeOf(root, rule.onNode(hasText(app.getString(R.string.chat_approval_once)) and hasClickAction()).fetchSemanticsNode()).second
         val primary = seen("approval once primary pixels", once.count(s.primary))
         assertTrue("Allow once filled in primary: $primary", primary > 0)
         val onPrimary = seen("approval once onPrimary pixels", once.count(s.onPrimary))
@@ -326,11 +347,12 @@ class ScreenshotTest {
         assertFalse("the three-line label is not clipped", seen("THREE_LINES clipped", THREE_LINES in clipped))
         val root = rule.onRoot().captureToImage().asAndroidBitmap()
         val title = app.getString(R.string.chat_clarify_title)
-        val info = seen("clarify info glyph pixels", glyphOf(root, title).count(c.timelineStrong))
+        val (heading, headingPixels) = wholeOf(root, rule.onNodeWithText(title).fetchSemanticsNode())
+        val info = seen("clarify info glyph pixels", glyphOf(root, heading).count(c.timelineStrong))
         assertTrue("info glyph drawn in colors.timelineStrong: $info", info >= 10)
-        val fill = seen("clarify heading majority", rule.onNodeWithText(title).captureToImage().asAndroidBitmap().all().majority())
+        val fill = seen("clarify heading majority", headingPixels.majority())
         assertEquals("card fill", c.timelineFill.toArgb(), fill)
-        val choice = rule.onNode(hasText(CUT) and hasClickAction()).captureToImage().asAndroidBitmap().all()
+        val choice = wholeOf(root, rule.onNode(hasText(CUT) and hasClickAction()).fetchSemanticsNode()).second
         val onSurface = seen("clarify CUT onSurface pixels", choice.count(s.onSurface))
         assertTrue("choice text in onSurface: $onSurface", onSurface > 0)
     }
