@@ -337,7 +337,7 @@ fun ChatScreen(
                         subject = when (input.mode) {
                             ComposerMode.ANSWER -> asked
                             ComposerMode.STOP, ComposerMode.STEER, ComposerMode.SEND_AFTER -> input.runId
-                            else -> input.sessionKey
+                            else -> input.sessionKey to input.draftRevision // a replaced draft is a new subject: a press begun on the old one sends nothing
                         },
                         images = input.images,
                         attachEnabled = !input.sending && !input.loadFailed && input.sessionKey.isNotEmpty() && input.answer == null,
