@@ -13,6 +13,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -219,6 +221,16 @@ class ChatViewModelTest {
             Thread.sleep(5)
         }
         throw AssertionError("condition not met within 10 s")
+    }
+
+    /** Main as one thread of its own whose queue the test can read (the fixture's Main is unconfined and runs anything anywhere). */
+    private fun ownMain(): ThreadPoolExecutor =
+        ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, LinkedBlockingQueue<Runnable>()) { Thread(it, "main-like") }
+            .also { executors += it; Dispatchers.setMain(it.asCoroutineDispatcher()) }
+
+    /** Returns once Main ran every task queued on it, those queued meanwhile included; bounded in real time. */
+    private suspend fun drainMain(main: ThreadPoolExecutor) = withContext(Dispatchers.Default) {
+        withTimeout(10_000) { while (!withContext(Dispatchers.Main) { main.queue.isEmpty() }) {} }
     }
 
     private suspend fun ChatViewModel.await(condition: (ChatUiState) -> Boolean): ChatUiState =
@@ -852,6 +864,179 @@ class ChatViewModelTest {
             assertSame(second, vm.opening)
             assertEquals(2, fetches.get()) // one conflated check, not one per trigger and not a loop
         }
+    }
+
+    /** The init open (A) succeeds after a stop (B) failed: B's failure stays. */
+    @Test
+    fun anOlderSuccessKeepsANewerFailure() = runTest {
+        val main = ownMain() // first, before any view model
+        addSession(onServer = true) // not stale, nothing cached
+        val arrivedA = CompletableDeferred<Unit>()
+        val heldA = latch() // bounded at 10 s of real time, opened below and in tearDown
+        routes[MESSAGES] = { arrivedA.complete(Unit); if (!heldA.await(10, TimeUnit.SECONDS)) latchTimeouts.incrementAndGet(); json(serverRows)(it) }
+        routes[STATUS] = status("running")
+        val refreshes = connected.repo.refreshed.value
+        val vm = vm() // its init open is A, a first load, held in its fetch
+        withContext(Dispatchers.Default) { withTimeout(10_000) { arrivedA.await() } }
+        val a = vm.opening!! // assigned before its fetch could start
+        routes["/v1/runs/$RUN/stop"] = json("{}", 500)
+        db.activeRunDao().upsert(ActiveRunEntity(RUN, KEY, null, "running", 1L)) // so the stop reaches api.stop
+        vm.onStopClick(RUN) // B
+        vm.await { it.status == StatusLine.SERVER_ERROR } // B's write is in state
+        heldA.countDown()
+        withContext(Dispatchers.Default) { withTimeout(10_000) { a.join() } }
+        drainMain(main)
+        assertEquals("an older success cleared a newer failure", StatusLine.SERVER_ERROR, vm.state.value.status)
+        assertSame("no other open started", a, vm.opening)
+        assertEquals(refreshes, connected.repo.refreshed.value)
+        assertFalse(db.sessionDao().get(KEY)!!.stale)
+        assertFalse(vm.state.value.firstLoad)
+    }
+
+    /** The init open (A) fails after a stop (B) succeeded with the value already shown: B's success stays. */
+    @Test
+    fun anOlderFailureKeepsANewerSuccessOfTheSameValue() = runTest {
+        val main = ownMain()
+        addSession(onServer = true)
+        val arrivedA = CompletableDeferred<Unit>()
+        val heldA = latch()
+        routes[MESSAGES] = { arrivedA.complete(Unit); if (!heldA.await(10, TimeUnit.SECONDS)) latchTimeouts.incrementAndGet(); json("{}", 500)(it) }
+        routes[STATUS] = status("running")
+        val refreshes = connected.repo.refreshed.value
+        val vm = vm()
+        withContext(Dispatchers.Default) { withTimeout(10_000) { arrivedA.await() } }
+        val a = vm.opening!!
+        val loaded = withContext(Dispatchers.Default) {
+            withTimeout(10_000) { vm.state.first { it.loaded && it.firstLoad } }
+        }
+        assertEquals("the first load already shows idle while A is parked", StatusLine.IDLE, loaded.status)
+        // B writes failure = null, the value already shown: its end is observed by joining its own request while A is
+        // still parked, never by an HTTP receipt (the follower's stop schedules a follow-up read and returns).
+        val arrivedB = CompletableDeferred<Unit>()
+        val heldB = latch()
+        routes["/v1/runs/$RUN/stop"] = { arrivedB.complete(Unit); if (!heldB.await(10, TimeUnit.SECONDS)) latchTimeouts.incrementAndGet(); json("""{"run_id":"$RUN","status":"stopping"}""")(it) }
+        db.activeRunDao().upsert(ActiveRunEntity(RUN, KEY, null, "running", 1L))
+        val scopeJob = vm.viewModelScope.coroutineContext.job
+        val before = scopeJob.children.toSet() // A, the two init collectors and the stateIn collector
+        vm.onStopClick(RUN) // B
+        withContext(Dispatchers.Default) { withTimeout(10_000) { arrivedB.await() } }
+        val started = scopeJob.children.filter { it !in before }.toList()
+        assertEquals("exactly one request started for the stop", 1, started.size)
+        val b = started.single()
+        assertSame("the init open is the only open", a, vm.opening)
+        assertTrue("A is still parked in its fetch", a.isActive)
+        heldB.countDown()
+        withContext(Dispatchers.Default) { withTimeout(10_000) { b.join() } }
+        heldA.countDown() // only now: B has ended before A can fail
+        withContext(Dispatchers.Default) { withTimeout(10_000) { a.join() } }
+        drainMain(main)
+        assertEquals("an older failure replaced a newer success", StatusLine.IDLE, vm.state.value.status)
+        assertSame("no other open started", a, vm.opening)
+        assertEquals(refreshes, connected.repo.refreshed.value)
+        assertFalse(db.sessionDao().get(KEY)!!.stale)
+    }
+
+    /** A first-load write (A) that runs after a stop's warning (B) keeps that warning; the skeleton still turns on and off. */
+    @Test
+    fun anEarlierFirstLoadClearKeepsANewerWarning() = runTest {
+        val main = ownMain()
+        addSession(onServer = true)
+        routes[MESSAGES] = { MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build() }
+        routes[STATUS] = status("running")
+        val vm = vm()
+        awaitTrue { vm.opening != null }
+        withContext(Dispatchers.Default) { withTimeout(10_000) { vm.opening!!.join() } }
+        vm.await { it.status == StatusLine.UNREACHABLE } // no rows cached
+        val atClear = CompletableDeferred<Unit>()
+        val arrivedFetch = CompletableDeferred<Unit>()
+        val clearHeld = latch()
+        val heldFetch = latch()
+        // Real time and off Main, so Main stays free for B.
+        vm.beforeFirstLoad = { atClear.complete(Unit); withContext(Dispatchers.IO) { if (!clearHeld.await(10, TimeUnit.SECONDS)) latchTimeouts.incrementAndGet() } }
+        routes[MESSAGES] = { arrivedFetch.complete(Unit); if (!heldFetch.await(10, TimeUnit.SECONDS)) latchTimeouts.incrementAndGet(); json(serverRows)(it) }
+        val refreshes = connected.repo.refreshed.value
+        try {
+            val a = withContext(Dispatchers.Main) { vm.onOpened(); vm.opening!! } // A, a first load, started on Main as the init collector starts opens
+            withContext(Dispatchers.Default) { withTimeout(10_000) { atClear.await() } }
+            routes["/v1/runs/$RUN/stop"] = json("{}", 500)
+            db.activeRunDao().upsert(ActiveRunEntity(RUN, KEY, null, "running", 1L))
+            vm.onStopClick(RUN) // B
+            vm.await { it.status == StatusLine.SERVER_ERROR }
+            clearHeld.countDown()
+            withContext(Dispatchers.Default) { withTimeout(10_000) { arrivedFetch.await() } }
+            val loading = vm.await { it.firstLoad } // the state holding A's first-load write
+            assertEquals("an earlier first-load clear erased a newer warning", StatusLine.SERVER_ERROR, loading.status)
+            heldFetch.countDown()
+            withContext(Dispatchers.Default) { withTimeout(10_000) { a.join() } }
+            drainMain(main)
+            assertEquals(StatusLine.SERVER_ERROR, vm.state.value.status)
+            assertFalse(vm.state.value.firstLoad)
+            assertSame("no other open started", a, vm.opening)
+            assertEquals(refreshes, connected.repo.refreshed.value)
+            assertFalse(db.sessionDao().get(KEY)!!.stale)
+        } finally {
+            clearHeld.countDown() // the held writes never outlive the test, whatever failed above
+            heldFetch.countDown()
+        }
+    }
+
+    /** Control: a newer success still clears an older failure. */
+    @Test
+    fun aNewerSuccessClearsAnOlderFailure() = runTest {
+        addSession(onServer = true)
+        routes[MESSAGES] = json(serverRows)
+        routes[STATUS] = status("running")
+        db.activeRunDao().upsert(ActiveRunEntity(RUN, KEY, null, "running", 1L))
+        val vm = vm()
+        awaitTrue { vm.opening != null }
+        withContext(Dispatchers.Default) { withTimeout(10_000) { vm.opening!!.join() } } // the init open
+        routes["/v1/runs/$RUN/stop"] = json("{}", 500)
+        vm.onStopClick(RUN) // C
+        vm.await { it.status == StatusLine.SERVER_ERROR }
+        routes["/v1/runs/$RUN/stop"] = json("""{"run_id":"$RUN","status":"stopping"}""")
+        vm.onStopClick(RUN) // B
+        vm.await { it.status == StatusLine.IDLE }
+    }
+
+    /** Control: an open that fetches nothing is the newest request and clears the failure. */
+    @Test
+    fun anOpenThatFetchesNothingStillOwnsTheStatus() = runTest {
+        addSession(onServer = true)
+        routes[MESSAGES] = json(serverRows)
+        routes[STATUS] = status("running")
+        db.activeRunDao().upsert(ActiveRunEntity(RUN, KEY, null, "running", 1L))
+        val vm = vm()
+        awaitTrue { vm.opening != null }
+        withContext(Dispatchers.Default) { withTimeout(10_000) { vm.opening!!.join() } }
+        assertEquals(1, requests.count { it.target.startsWith(MESSAGES) })
+        routes["/v1/runs/$RUN/stop"] = json("{}", 500)
+        vm.onStopClick(RUN)
+        vm.await { it.status == StatusLine.SERVER_ERROR }
+        vm.onOpened()
+        withContext(Dispatchers.Default) { withTimeout(10_000) { vm.opening!!.join() } }
+        assertEquals(1, requests.count { it.target.startsWith(MESSAGES) })
+        vm.await { it.status == StatusLine.IDLE }
+    }
+
+    /** Control: the follower's rejected-key flag stays outside local ownership. */
+    @Test
+    fun followerRejectionStaysOutsideLocalOwnership() = runTest {
+        val main = ownMain()
+        addSession(onServer = true)
+        routes[MESSAGES] = json(serverRows)
+        routes[STATUS] = status("running")
+        db.activeRunDao().upsert(ActiveRunEntity(RUN, KEY, null, "running", 1L))
+        val vm = vm()
+        awaitTrue { vm.opening != null }
+        withContext(Dispatchers.Default) { withTimeout(10_000) { vm.opening!!.join() } } // the init open
+        routes["/v1/runs/$RUN/stop"] = json("""{"error":{"code":"invalid_api_key"}}""", 401)
+        vm.onStopClick(RUN)
+        vm.await { it.status == StatusLine.KEY_REJECTED }
+        vm.onOpened()
+        withContext(Dispatchers.Default) { withTimeout(10_000) { vm.opening!!.join() } }
+        drainMain(main)
+        assertTrue(follower.credentialsRejected.value)
+        assertEquals(StatusLine.KEY_REJECTED, vm.state.value.status)
     }
 
     @Test

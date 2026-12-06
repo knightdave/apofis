@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -194,6 +195,7 @@ private enum class Failure { NETWORK, UNAUTHORIZED, SERVER, GONE }
 
 private data class Local(
     val failure: Failure? = null,
+    val started: Long = 0, // requests of this view model started so far; only the newest writes [failure]
     val notes: Map<RequestRef, AnswerNote> = emptyMap(),
     val answering: Boolean = false,
     val confirmRetry: UserMessage? = null,
@@ -305,6 +307,9 @@ class ChatViewModel(
     private var fetch: Job? = null // the model sheet's request
     @Volatile private var recheck = false // an open was asked for while one was running
 
+    /** Test-only: runs just before an open's first-load write. */
+    internal var beforeFirstLoad: suspend () -> Unit = {}
+
     init {
         // One check now, again whenever the chat turns stale, and again after every completed session refresh (on return
         // to the foreground, from the drawer, after a run): a chat still stale after a failed fetch is fetched then.
@@ -340,10 +345,11 @@ class ChatViewModel(
      * Decided by the session row alone; unsent bubbles say nothing about the cache. A local-only chat makes no request.
      * A failure shows on the status line. When it decides to fetch a chat with no stored rows, [ChatUiState.firstLoad]
      * (the skeleton) is set until that fetch ends (success, failure or cancellation), the wait for the repository's lock
-     * included, and the last failure of this view model's own requests is retired so a retry does not pulse under the old
-     * error (a 401 of such a request too); the device's connectivity and the follower's rejected-key flag come from
-     * elsewhere and stay. A stale chat with stored rows is fetched without either. As before, any request of this view
-     * model that ends without a failure clears that last failure as well, an open that fetches nothing included.
+     * included. When the skeleton is set, the open clears the previous local failure (including a 401) only if it is
+     * still the newest request. Device connectivity and the follower's rejected-key flag are tracked separately and
+     * stay in effect. A stale chat with stored rows is fetched without either. The newest request this view model
+     * started owns the last failure: its end, a failure or none, replaces it (an open that fetches nothing included); an
+     * older request ending later leaves the local failure unchanged.
      */
     fun onOpened() {
         // One load at a time; a trigger during it asks for one more check when it ends (a cancelled load asks for none).
@@ -352,12 +358,12 @@ class ChatViewModel(
             return
         }
         recheck = false
-        opening = launchRequest {
+        opening = launchRequest { stamp ->
             val session = repo.session(sessionKey).first()
             if (session == null || !session.existsOnServer) return@launchRequest
             val first = !repo.hasCachedMessages(sessionKey)
             if (!first && !session.stale) return@launchRequest
-            if (first) local.update { it.copy(firstLoad = true, failure = null) }
+            if (first) { beforeFirstLoad(); local.update { it.copy(firstLoad = true, failure = if (it.started == stamp) null else it.failure) } }
             try {
                 repo.syncMessages(sessionKey)
             } finally {
@@ -749,15 +755,21 @@ class ChatViewModel(
         }
     }
 
-    /** Runs [block]; every API failure shows on the status line, a success clears it. */
+    /** The newest request this view model started owns the last failure: its end, a failure or none, replaces it (an open that fetches nothing included); an older request ending later leaves the local failure unchanged. */
     private fun request(block: suspend () -> Unit) {
-        launchRequest(block)
+        launchRequest { block() }
     }
 
-    private fun launchRequest(block: suspend () -> Unit): Job =
-        viewModelScope.launch {
+    /**
+     * Runs [block] as this view model's newest request, giving it its start stamp. Its end, a failure or none, replaces the
+     * last failure only while no request started after it: stamp and failure are one state, compared in the update that
+     * writes, so a start in between always makes this write lose (an equals-based compare-and-set retries the check).
+     */
+    private fun launchRequest(block: suspend (stamp: Long) -> Unit): Job {
+        val stamp = local.updateAndGet { it.copy(started = it.started + 1) }.started // at the call: start order is call order
+        return viewModelScope.launch {
             val failure = try {
-                block()
+                block(stamp)
                 null
             } catch (e: ApiError) {
                 when (e) {
@@ -769,8 +781,9 @@ class ChatViewModel(
             } catch (e: IllegalStateException) {
                 null // the connection was closed by a server switch; this screen is about to go away
             }
-            local.update { it.copy(failure = failure) }
+            local.update { if (it.started == stamp) it.copy(failure = failure) else it }
         }
+    }
 }
 
 /**
