@@ -58,6 +58,30 @@ import xyz.rycerz.apofis.push.PushUi
 import xyz.rycerz.apofis.ui.settings.NotificationsRow
 import xyz.rycerz.apofis.ui.settings.NotificationsUi
 import xyz.rycerz.apofis.ui.theme.SeedSchemes
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
+import xyz.rycerz.apofis.chat.Answer
+import xyz.rycerz.apofis.ui.theme.ApofisTheme
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Rect
+import androidx.test.core.app.ApplicationProvider
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.hasClickAction
+import org.junit.Assert.assertFalse
+import xyz.rycerz.apofis.R
+import androidx.compose.ui.semantics.SemanticsNode
+import kotlin.math.roundToInt
+import xyz.rycerz.apofis.ui.theme.ApofisColors
+import xyz.rycerz.apofis.ui.theme.contrastRatio
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -218,16 +242,120 @@ class ScreenshotTest {
         ),
     )
 
+    private val approval = chat(listOf(question), StatusLine.WORKING, ComposerMode.STOP, live = live(steps = listOf(listing), pending = PendingControl("approval", "ctl_1", 2, "rm -rf ~/Downloads/old-isos", null)))
+
     @Test
-    fun chat_approval() = chatShot(
-        "chat_approval",
-        chat(
-            listOf(question),
-            StatusLine.WORKING,
-            ComposerMode.STOP,
-            live = live(steps = listOf(listing), pending = PendingControl("approval", "ctl_1", 2, "rm -rf ~/Downloads/old-isos", null)),
-        ),
-    )
+    fun chat_approval() = chatShot("chat_approval", approval)
+
+    private val app: Application = ApplicationProvider.getApplicationContext()
+
+    /** Prints `seen|<what>|<value>` to the XML's system-out and returns [value]: every run records what each assertion decides on. */
+    private fun <T> seen(what: String, value: T): T = value.also { println("seen|$what|$it") }
+
+    /** Pixels of [b] inside [r]; [r] must be nonempty and lie wholly inside the image (the whole intended sample, never silently clipped). */
+    private fun pixels(b: Bitmap, r: Rect): IntArray {
+        assertTrue("region $r is nonempty and wholly inside the ${b.width}x${b.height} image", !r.isEmpty && Rect(0, 0, b.width, b.height).contains(r))
+        return IntArray(r.width() * r.height()).also { b.getPixels(it, 0, r.width(), r.left, r.top, r.width(), r.height()) }
+    }
+    private fun Bitmap.all() = pixels(this, Rect(0, 0, width, height))
+    private fun IntArray.count(color: Color) = count { it == color.toArgb() }
+    private fun IntArray.majority() = groupBy { it }.maxBy { it.value.size }.key
+
+    /** The layout of the one composed text [text] (unmerged: the label inside its button), as TextFit.kt reads it. */
+    private fun layoutOf(text: String): TextLayoutResult {
+        val node = rule.onNode(hasText(text) and SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNode()
+        return ArrayList<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
+    }
+
+    /**
+     * The element [node] as drawn in [root]: its intended rectangle in root pixels, from its unclipped layout bounds (its
+     * position in the root and its size), and the pixels of that rectangle taken from [root]. The rectangle must be
+     * nonempty, lie wholly inside the image and equal the node's clipped bounds in the root (no ancestor cut any of it);
+     * it is never intersected with the screen.
+     */
+    private fun wholeOf(root: Bitmap, node: SemanticsNode): Pair<Rect, IntArray> {
+        fun inPixels(left: Float, top: Float, right: Float, bottom: Float) = Rect(left.roundToInt(), top.roundToInt(), right.roundToInt(), bottom.roundToInt())
+        val at = node.positionInRoot
+        val whole = inPixels(at.x, at.y, at.x + node.size.width, at.y + node.size.height)
+        val shown = node.boundsInRoot.let { inPixels(it.left, it.top, it.right, it.bottom) }
+        assertTrue(
+            "element $whole is nonempty, wholly inside the ${root.width}x${root.height} image and not clipped by an ancestor (clipped bounds $shown)",
+            !whole.isEmpty && Rect(0, 0, root.width, root.height).contains(whole) && whole == shown,
+        )
+        return whole to pixels(root, whole)
+    }
+
+    /** The control card's glyph column, left of its [heading] rectangle as [wholeOf] validated it (ApprovalBlock.kt:206-208: 24 dp column, 8 dp gap). */
+    private fun glyphOf(root: Bitmap, heading: Rect): IntArray {
+        val dp = rule.density.density
+        val centerY = heading.exactCenterY()
+        return pixels(root, Rect((heading.left - 32 * dp).toInt(), (centerY - 10 * dp).toInt(), (heading.left - 8 * dp).toInt(), (centerY + 10 * dp).toInt()))
+    }
+
+    /** The clarify card with [choices]. */
+    private fun clarifyState(choices: List<String>) = chat(
+        listOf(question), StatusLine.WORKING, ComposerMode.ANSWER,
+        live = live(pending = PendingControl("clarify", "q_a", 3, null, "Which folder should I clean up first?", choices)),
+    ).copy(answer = Answer("run_1", "q_a", 3, ""))
+
+    // Calibrated at w360dp-h760dp-xhdpi: three lines with at least two words to spare; CUT is eight words past the last three-line count
+    private val THREE_LINES = "Move the old phone backups from the Downloads folder into the archive on the external drive, then"
+    private val CUT = "Move the old phone backups from the Downloads folder into the archive on the external drive, then remove the duplicate copies that are more than one year old"
+
+    @Test
+    fun chat_approval_dark() {
+        lateinit var c: ApofisColors
+        lateinit var s: ColorScheme
+        rule.shot("chat_approval_dark", ThemeMode.DARK) {
+            c = ApofisTheme.colors
+            s = MaterialTheme.colorScheme
+            ChatScreen(approval, object : ChatActions {}, onOpenConnection = {}, zone = utc, today = FIXED_TODAY)
+        }
+        val root = rule.onRoot().captureToImage().asAndroidBitmap()
+        val title = app.getString(R.string.chat_approval_title)
+        val (heading, headingPixels) = wholeOf(root, rule.onNodeWithText(title).fetchSemanticsNode())
+        val warning = seen("approval warning glyph pixels", glyphOf(root, heading).count(c.warning))
+        assertTrue("warning glyph drawn in colors.warning: $warning", warning >= 10)
+        val ratio = seen("approval warning contrast", contrastRatio(c.warning, c.timelineFill))
+        assertTrue("warning glyph readable on the card: $ratio", ratio >= 3.0)
+        val fill = seen("approval heading majority", headingPixels.majority())
+        assertEquals("card fill", c.timelineFill.toArgb(), fill)
+        val once = wholeOf(root, rule.onNode(hasText(app.getString(R.string.chat_approval_once)) and hasClickAction()).fetchSemanticsNode()).second
+        val primary = seen("approval once primary pixels", once.count(s.primary))
+        assertTrue("Allow once filled in primary: $primary", primary > 0)
+        val onPrimary = seen("approval once onPrimary pixels", once.count(s.onPrimary))
+        assertTrue("Allow once text in onPrimary: $onPrimary", onPrimary > 0)
+    }
+
+    @Test
+    fun chat_clarify_choices_dark() {
+        lateinit var c: ApofisColors
+        lateinit var s: ColorScheme
+        rule.shot("chat_clarify_choices_dark", ThemeMode.DARK) {
+            c = ApofisTheme.colors
+            s = MaterialTheme.colorScheme
+            ChatScreen(clarifyState(listOf(THREE_LINES, CUT)), object : ChatActions {}, onOpenConnection = {}, zone = utc, today = FIXED_TODAY)
+        }
+        val whole = layoutOf(THREE_LINES)
+        seen("THREE_LINES lines|ellipsized|overflow", "${whole.lineCount}|${whole.isLineEllipsized(whole.lineCount - 1)}|${whole.didOverflowHeight}")
+        assertTrue("THREE_LINES lays out in exactly three lines, none cut: ${whole.lineCount}", whole.lineCount == 3 && !whole.didOverflowHeight && !whole.isLineEllipsized(2))
+        val cut = layoutOf(CUT)
+        seen("CUT lines|ellipsized|overflow", "${cut.lineCount}|${cut.isLineEllipsized(cut.lineCount - 1)}|${cut.didOverflowHeight}")
+        assertTrue("CUT stops at three lines with an ellipsis: ${cut.lineCount}", cut.lineCount == 3 && cut.isLineEllipsized(2))
+        val clipped = rule.clippedTexts()
+        assertTrue("the cut label counts as clipped", seen("CUT clipped", CUT in clipped))
+        assertFalse("the three-line label is not clipped", seen("THREE_LINES clipped", THREE_LINES in clipped))
+        val root = rule.onRoot().captureToImage().asAndroidBitmap()
+        val title = app.getString(R.string.chat_clarify_title)
+        val (heading, headingPixels) = wholeOf(root, rule.onNodeWithText(title).fetchSemanticsNode())
+        val info = seen("clarify info glyph pixels", glyphOf(root, heading).count(c.timelineStrong))
+        assertTrue("info glyph drawn in colors.timelineStrong: $info", info >= 10)
+        val fill = seen("clarify heading majority", headingPixels.majority())
+        assertEquals("card fill", c.timelineFill.toArgb(), fill)
+        val choice = wholeOf(root, rule.onNode(hasText(CUT) and hasClickAction()).fetchSemanticsNode()).second
+        val onSurface = seen("clarify CUT onSurface pixels", choice.count(s.onSurface))
+        assertTrue("choice text in onSurface: $onSurface", onSurface > 0)
+    }
 
     @Test
     fun chat_stopped_notice() = chatShot(
