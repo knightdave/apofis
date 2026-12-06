@@ -866,7 +866,7 @@ class ChatViewModelTest {
         }
     }
 
-    /** The init open (A) succeeds after a stop (B) failed: B's failure stays (design W17 B1). */
+    /** The init open (A) succeeds after a stop (B) failed: B's failure stays. */
     @Test
     fun anOlderSuccessKeepsANewerFailure() = runTest {
         val main = ownMain() // first, before any view model
@@ -893,7 +893,7 @@ class ChatViewModelTest {
         assertFalse(vm.state.value.firstLoad)
     }
 
-    /** The init open (A) fails after a stop (B) succeeded with the value already shown: B's success stays (design W17 B1). */
+    /** The init open (A) fails after a stop (B) succeeded with the value already shown: B's success stays. */
     @Test
     fun anOlderFailureKeepsANewerSuccessOfTheSameValue() = runTest {
         val main = ownMain()
@@ -906,6 +906,10 @@ class ChatViewModelTest {
         val vm = vm()
         withContext(Dispatchers.Default) { withTimeout(10_000) { arrivedA.await() } }
         val a = vm.opening!!
+        val loaded = withContext(Dispatchers.Default) {
+            withTimeout(10_000) { vm.state.first { it.loaded && it.firstLoad } }
+        }
+        assertEquals("the first load already shows idle while A is parked", StatusLine.IDLE, loaded.status)
         // B writes failure = null, the value already shown: its end is observed by joining its own request while A is
         // still parked, never by an HTTP receipt (the follower's stop schedules a follow-up read and returns).
         val arrivedB = CompletableDeferred<Unit>()
@@ -932,7 +936,7 @@ class ChatViewModelTest {
         assertFalse(db.sessionDao().get(KEY)!!.stale)
     }
 
-    /** A first-load write (A) that runs after a stop's warning (B) keeps that warning; the skeleton still turns on and off (design W17 B1). */
+    /** A first-load write (A) that runs after a stop's warning (B) keeps that warning; the skeleton still turns on and off. */
     @Test
     fun anEarlierFirstLoadClearKeepsANewerWarning() = runTest {
         val main = ownMain()
@@ -976,7 +980,7 @@ class ChatViewModelTest {
         }
     }
 
-    /** Control: a newer success still clears an older failure (design W17 B2). */
+    /** Control: a newer success still clears an older failure. */
     @Test
     fun aNewerSuccessClearsAnOlderFailure() = runTest {
         addSession(onServer = true)
@@ -994,7 +998,7 @@ class ChatViewModelTest {
         vm.await { it.status == StatusLine.IDLE }
     }
 
-    /** Control: an open that fetches nothing is the newest request and clears the failure (design W17 B2). */
+    /** Control: an open that fetches nothing is the newest request and clears the failure. */
     @Test
     fun anOpenThatFetchesNothingStillOwnsTheStatus() = runTest {
         addSession(onServer = true)
@@ -1003,18 +1007,21 @@ class ChatViewModelTest {
         db.activeRunDao().upsert(ActiveRunEntity(RUN, KEY, null, "running", 1L))
         val vm = vm()
         awaitTrue { vm.opening != null }
-        withContext(Dispatchers.Default) { withTimeout(10_000) { vm.opening!!.join() } } // the init open
+        withContext(Dispatchers.Default) { withTimeout(10_000) { vm.opening!!.join() } }
+        assertEquals(1, requests.count { it.target.startsWith(MESSAGES) })
         routes["/v1/runs/$RUN/stop"] = json("{}", 500)
         vm.onStopClick(RUN)
         vm.await { it.status == StatusLine.SERVER_ERROR }
         vm.onOpened()
         withContext(Dispatchers.Default) { withTimeout(10_000) { vm.opening!!.join() } }
+        assertEquals(1, requests.count { it.target.startsWith(MESSAGES) })
         vm.await { it.status == StatusLine.IDLE }
     }
 
-    /** Control: the follower's rejected-key flag stays outside local ownership (design W17 B3). */
+    /** Control: the follower's rejected-key flag stays outside local ownership. */
     @Test
     fun followerRejectionStaysOutsideLocalOwnership() = runTest {
+        val main = ownMain()
         addSession(onServer = true)
         routes[MESSAGES] = json(serverRows)
         routes[STATUS] = status("running")
@@ -1027,6 +1034,7 @@ class ChatViewModelTest {
         vm.await { it.status == StatusLine.KEY_REJECTED }
         vm.onOpened()
         withContext(Dispatchers.Default) { withTimeout(10_000) { vm.opening!!.join() } }
+        drainMain(main)
         assertTrue(follower.credentialsRejected.value)
         assertEquals(StatusLine.KEY_REJECTED, vm.state.value.status)
     }

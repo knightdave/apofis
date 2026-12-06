@@ -345,11 +345,11 @@ class ChatViewModel(
      * Decided by the session row alone; unsent bubbles say nothing about the cache. A local-only chat makes no request.
      * A failure shows on the status line. When it decides to fetch a chat with no stored rows, [ChatUiState.firstLoad]
      * (the skeleton) is set until that fetch ends (success, failure or cancellation), the wait for the repository's lock
-     * included, and the last failure of this view model's own requests is retired so a retry does not pulse under the old
-     * error (a 401 of such a request too); the device's connectivity and the follower's rejected-key flag come from
-     * elsewhere and stay. A stale chat with stored rows is fetched without either. The newest request this view model
+     * included. When the skeleton is set, the open clears the previous local failure (including a 401) only if it is
+     * still the newest request. Device connectivity and the follower's rejected-key flag are tracked separately and
+     * stay in effect. A stale chat with stored rows is fetched without either. The newest request this view model
      * started owns the last failure: its end, a failure or none, replaces it (an open that fetches nothing included); an
-     * older request ending later changes nothing.
+     * older request ending later leaves the local failure unchanged.
      */
     fun onOpened() {
         // One load at a time; a trigger during it asks for one more check when it ends (a cancelled load asks for none).
@@ -755,7 +755,7 @@ class ChatViewModel(
         }
     }
 
-    /** The newest request this view model started owns the last failure: its end, a failure or none, replaces it (an open that fetches nothing included); an older request ending later changes nothing. */
+    /** The newest request this view model started owns the last failure: its end, a failure or none, replaces it (an open that fetches nothing included); an older request ending later leaves the local failure unchanged. */
     private fun request(block: suspend () -> Unit) {
         launchRequest { block() }
     }
