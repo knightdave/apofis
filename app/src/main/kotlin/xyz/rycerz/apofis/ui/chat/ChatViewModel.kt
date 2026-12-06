@@ -305,6 +305,9 @@ class ChatViewModel(
     private var fetch: Job? = null // the model sheet's request
     @Volatile private var recheck = false // an open was asked for while one was running
 
+    /** Test-only: runs just before an open's first-load write. */
+    internal var beforeFirstLoad: suspend () -> Unit = {}
+
     init {
         // One check now, again whenever the chat turns stale, and again after every completed session refresh (on return
         // to the foreground, from the drawer, after a run): a chat still stale after a failed fetch is fetched then.
@@ -357,7 +360,7 @@ class ChatViewModel(
             if (session == null || !session.existsOnServer) return@launchRequest
             val first = !repo.hasCachedMessages(sessionKey)
             if (!first && !session.stale) return@launchRequest
-            if (first) local.update { it.copy(firstLoad = true, failure = null) }
+            if (first) { beforeFirstLoad(); local.update { it.copy(firstLoad = true, failure = null) } }
             try {
                 repo.syncMessages(sessionKey)
             } finally {
