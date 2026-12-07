@@ -100,6 +100,32 @@ class DateGroupsTest {
     }
 
     @Test
+    fun searchDropsTheHeadingOfAGroupWithoutAMatch() {
+        val rows = groupSessions(
+            listOf(
+                session("apofis-a", "Notes", at(today, 10), pinned = true),
+                session("apofis-b", "Recipes", at(today, 9)),
+                session("apofis-c", "Trip plans", at(today.minusDays(3), 9)),
+                session("apofis-d", "Old plan", at(today.minusDays(30), 9)),
+            ),
+            query = "plan",
+            selectedKey = null,
+            today = today,
+            zone = zone,
+        )
+        assertEquals(
+            "a group without a match keeps no heading",
+            listOf(
+                DrawerRow.Header(GroupLabel.LastWeek),
+                chat("apofis-c", "Trip plans"),
+                DrawerRow.Header(GroupLabel.Older),
+                chat("apofis-d", "Old plan"),
+            ),
+            rows,
+        )
+    }
+
+    @Test
     fun untitledUsesEmptyTitle() {
         val rows = groupSessions(listOf(session("apofis-a", null, at(today, 10))), "", null, today, zone)
         assertEquals(listOf(DrawerRow.Header(GroupLabel.Today), chat("apofis-a", "")), rows)
