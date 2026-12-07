@@ -13,6 +13,20 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.text.TextLayoutResult
+import kotlin.math.abs
 import androidx.compose.foundation.gestures.scrollBy
 import java.time.ZoneOffset
 import kotlinx.coroutines.runBlocking
@@ -27,6 +41,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import xyz.rycerz.apofis.chat.AssistantReply
 import xyz.rycerz.apofis.chat.ChatItem
+import xyz.rycerz.apofis.chat.SendState
 import xyz.rycerz.apofis.chat.UserMessage
 import xyz.rycerz.apofis.run.Connection
 import xyz.rycerz.apofis.run.LiveReply
@@ -492,5 +507,307 @@ class FollowTest {
         set(replaced())
         frames(Motion.FOLLOW_HOLD / 16 + 4)
         assertEquals(before, anchor())
+    }
+
+    // ---- a run starting after a send: the working indicator is shown, and a reader is not moved ----
+
+    private val base = history.dropLast(1) // without u13, which carries run_1
+    private val lastLine = "Line 8 ends the question"
+    /** The one sent text of every test here: 8 short lines, under USER_COLLAPSED_LINES, so the bubble shows all of it and no fold. */
+    private val sentText = (1..7).joinToString("\n") { "Line $it of the question" } + "\n" + lastLine
+    private val storedSend = UserMessage("new", sentText, steered = false, timestamp = FIXED_NOW, idempotencyKey = "q1", runId = "run_1")
+    private val firstLive = LiveReply("run_1", "running", "", emptyList(), null, Connection.LIVE) // the run's first value: no text, no steps
+
+    private fun idle() = ChatUiState("apofis-1", "Follow", StatusLine.IDLE, base, ComposerMode.SEND, "", "hermes.example")
+    private fun sent() = idle().copy(items = base + storedSend, storedSends = 1, storedKey = "q1")
+    private fun running(live: LiveReply) = sent().copy(status = StatusLine.WORKING, composer = ComposerMode.STOP, items = withLive(base + storedSend, live) { FIXED_NOW }, live = live)
+
+    /** A run's first empty live value under the idle base transcript. */
+    private fun runStart() = idle().copy(status = StatusLine.WORKING, composer = ComposerMode.STOP, items = withLive(base, firstLive) { FIXED_NOW }, live = firstLive)
+
+    /** A node's uncut rectangle in root px: its position plus its measured size, never cut by a clipping ancestor. */
+    private fun uncut(n: SemanticsNode) = Rect(n.positionInRoot, n.size.toSize())
+
+    private fun nodeOf(m: SemanticsMatcher) = rule.onAllNodes(m, useUnmergedTree = true).fetchSemanticsNodes().singleOrNull()
+
+    /** What the reader sees of the transcript: below the top bar, above the bottom area (root px). */
+    private fun band(): ClosedFloatingPointRange<Float> {
+        val bar = uncut(rule.onNode(hasTestTag("chat.topbar"), useUnmergedTree = true).fetchSemanticsNode())
+        val bottom = uncut(rule.onNode(hasTestTag("chat.bottom"), useUnmergedTree = true).fetchSemanticsNode())
+        return bar.bottom..bottom.top
+    }
+
+    private fun boundsOf(m: SemanticsMatcher) = nodeOf(m)?.let(::uncut)
+
+    private fun where() = "first ${list.layoutInfo.visibleItemsInfo.firstOrNull()?.key} at ${list.firstVisibleItemIndex}/${list.firstVisibleItemScrollOffset}"
+
+    private fun ltrb(r: Rect) = "${r.left},${r.top},${r.right},${r.bottom}"
+
+    /** Equal to the pixel: layout positions are whole pixels, so a real difference is at least one. */
+    private fun near(a: Rect, b: Rect) =
+        abs(a.left - b.left) <= 0.5f && abs(a.top - b.top) <= 0.5f && abs(a.right - b.right) <= 0.5f && abs(a.bottom - b.bottom) <= 0.5f
+
+    /**
+     * A text node as read: its uncut node box, its own text layout, and the witness of where that layout really is: the
+     * uncut root bounds of the layout coordinates that hold the text content itself (the node's innermost coordinates,
+     * which the text modifier measures at the layout's size and places at its own origin, where it draws the text). The
+     * witness is read from the layout, never from the semantics node's bounds nor by arithmetic on them.
+     */
+    private class TextRead(val node: SemanticsNode, val layout: TextLayoutResult, val box: Rect, val content: Rect, val contentSize: IntSize)
+
+    private fun textRead(n: SemanticsNode, layout: TextLayoutResult): TextRead {
+        val c = n.layoutInfo.coordinates
+        return TextRead(n, layout, uncut(n), Rect(c.positionInRoot(), c.size.toSize()), c.size)
+    }
+
+    /** The one text node matching [m] with its layout and witness; null when there is not exactly one or it cannot be read. */
+    private fun readText(m: SemanticsMatcher): TextRead? = runCatching {
+        val nodes = rule.onAllNodes(m, useUnmergedTree = true).fetchSemanticsNodes()
+        if (nodes.size != 1) return null
+        val layouts = ArrayList<TextLayoutResult>()
+        rule.onNode(m, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        textRead(nodes.single(), layouts.singleOrNull() ?: return null)
+    }.getOrNull()
+
+    /** The sent bubble's padding around its text: 12 dp rounded to px at the test's density. */
+    private fun bubblePadding() = with(rule.density) { 12.dp.roundToPx() }
+
+    /**
+     * The sent text's calibration for the bubble's padding p, asserted with its actual values: the node is the text layout
+     * plus 2p each way, and the text layout's own uncut root bounds (the witness) are the node's uncut root bounds inset by
+     * p on all four sides. Returns the content box, where the text layout really is.
+     */
+    private fun sentContent(what: String, r: TextRead): Rect {
+        val p = bubblePadding()
+        val node = r.node.size
+        val text = r.layout.size
+        val inset = Rect(r.box.left + p, r.box.top + p, r.box.right - p, r.box.bottom - p)
+        assertTrue(
+            "calibration ($what): the node is the text layout plus 2p, p = $p: node ${node.width} x ${node.height}, layout ${text.width} x ${text.height}",
+            node.width == text.width + 2 * p && node.height == text.height + 2 * p,
+        )
+        assertTrue(
+            "calibration ($what): the text layout's own root bounds are the node's inset by p = $p on all four sides: ${ltrb(r.content)} vs ${ltrb(inset)} (node ${ltrb(r.box)})",
+            near(r.content, inset),
+        )
+        return r.content
+    }
+
+    /** Rendered line [line] of [layout] in its content box: top and bottom from the content's top, left and right from its left edge. */
+    private fun lineAt(content: Rect, layout: TextLayoutResult, line: Int) =
+        Rect(content.left, content.top + layout.getLineTop(line), content.left + layout.size.width, content.top + layout.getLineBottom(line))
+
+    /**
+     * The sent text's final rendered line in root px, from the bubble's own text layout placed at its content box; null when
+     * the bubble is not composed. Asserts the calibration first: the bubble's padding around the layout ([sentContent]),
+     * every sent line is one rendered line, nothing is cut, the last rendered line is [lastLine], and no fold control is shown.
+     */
+    private fun lastLineOf(what: String): Rect? {
+        val text = hasText(lastLine, substring = true)
+        val n = nodeOf(text) ?: return null
+        val layouts = ArrayList<TextLayoutResult>()
+        rule.onNode(text, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        val last = layout.lineCount - 1
+        val shown = layout.layoutInput.text.text.substring(layout.getLineStart(last), layout.getLineEnd(last, visibleEnd = true))
+        val content = sentContent(what, textRead(n, layout))
+        assertEquals("calibration ($what): every sent line is one rendered line", sentText.lines().size, layout.lineCount)
+        assertTrue("calibration ($what): the sent text is under the collapse threshold", layout.lineCount < USER_COLLAPSED_LINES)
+        assertFalse("calibration ($what): the bubble cuts nothing", layout.hasVisualOverflow)
+        assertEquals("calibration ($what): the final rendered line is the sent text's last line", lastLine, shown.trimEnd())
+        assertEquals("calibration ($what): no fold control", 0, rule.onAllNodes(hasText("Show more") or hasText("Show less"), useUnmergedTree = true).fetchSemanticsNodes().size)
+        return lineAt(content, layout, last)
+    }
+
+    private fun assertSentEndShown(what: String) {
+        val b = band()
+        val end = lastLineOf(what)
+        assertTrue("$what: the end of the sent text is inside the band $b: $end, ${where()}", end != null && end.height > 0f && end.top >= b.start && end.bottom <= b.endInclusive)
+    }
+
+    private fun assertDotsShown(what: String) {
+        val b = band()
+        val node = nodeOf(hasContentDescription("Hermes is replying"))
+        val dots = node?.let(::uncut)
+        val drawn = node?.boundsInRoot // clipped: equal in size to the uncut rectangle only when the whole cue is drawn
+        val width = rule.onRoot().fetchSemanticsNode().size.width
+        assertTrue(
+            "$what: the working dots are inside the band $b: $dots (drawn $drawn), ${where()}",
+            dots != null && drawn != null && dots.width > 0f && dots.height > 0f && dots.top >= b.start && dots.bottom <= b.endInclusive &&
+                dots.left >= 0f && dots.right <= width && abs(drawn.width - dots.width) <= 0.5f && abs(drawn.height - dots.height) <= 0.5f,
+        )
+        val end = lastLineOf(what)
+        assertTrue("$what: the end of the sent text is inside the band, above the dots: $end, $dots", end != null && end.top >= b.start && end.bottom <= b.endInclusive && end.bottom <= dots!!.top + 0.5f)
+    }
+
+    private var readerRange: Pair<Int, Int>? = null // the followed line's text range (end exclusive), fixed at a test's first read
+    private var readerInset: Rect? = null // the text layout's inset in its own node, measured at a test's first read
+
+    /**
+     * A reader's line: the last rendered line of the text matching [text] in the row with lazy key [key] (its row tag is
+     * "reply:" and the key), followed by its text range and placed at the text layout's own root bounds (the witness); null
+     * when it cannot be read. The text's inset in its node is measured, not assumed, at a test's first read, and asserted
+     * at every read with the witness's size.
+     */
+    private fun readerLine(key: String, text: SemanticsMatcher, what: String): Rect? {
+        val r = readText(hasAnyAncestor(hasTestTag("reply:$key")) and text) ?: return null
+        val layout = r.layout
+        val inset = Rect(r.content.left - r.box.left, r.content.top - r.box.top, r.box.right - r.content.right, r.box.bottom - r.content.bottom)
+        if (readerRange == null) {
+            val last = layout.lineCount - 1
+            readerRange = layout.getLineStart(last) to layout.getLineEnd(last)
+            readerInset = inset
+        }
+        val (start, end) = readerRange!!
+        val line = layout.getLineForOffset(start)
+        assertEquals("calibration (reader line, $what): the text layout's own root bounds have the layout's size", layout.size, r.contentSize)
+        assertTrue("calibration (reader line, $what): the text layout lies inside its node: inset ${ltrb(inset)}", inset.left >= 0f && inset.top >= 0f && inset.right >= 0f && inset.bottom >= 0f)
+        assertTrue("calibration (reader line, $what): the text layout's inset in its node is the one measured at the first sample: ${ltrb(inset)} vs ${ltrb(readerInset!!)}", near(inset, readerInset!!))
+        assertTrue(
+            "calibration (reader line, $what): the followed line keeps its text range $start..$end as the last rendered line: line $line of ${layout.lineCount}, ${layout.getLineStart(line)}..${layout.getLineEnd(line)}",
+            line == layout.lineCount - 1 && layout.getLineStart(line) == start && layout.getLineEnd(line) == end,
+        )
+        return lineAt(r.content, layout, line)
+    }
+
+    /** The run's first value, empty, arrives while the stored send is pinned: its footer with the working dots is shown. */
+    @Test
+    fun firstLiveFooterAfterAStoredSendIsShown() {
+        val set = show(idle(), index = 10)
+        set(sent())
+        frames(10)
+        assertSentEndShown("stimulus: the stored send was pinned")
+        val b = band()
+        val pins = ChromeProbe.pins
+        set(running(firstLive))
+        frames(10)
+        assertEquals("the band changed", b, band())
+        assertDotsShown("the run's first footer")
+        assertEquals("the run start pinned once", pins + 1, ChromeProbe.pins)
+    }
+
+    /** The run's first value already has a long text: the list is at the end and the reply's last line is shown. */
+    @Test
+    fun firstNonemptyReplyAfterAStoredSendIsAtTheEnd() {
+        val set = show(idle(), index = 10)
+        set(sent())
+        frames(10)
+        assertSentEndShown("stimulus: the stored send was pinned")
+        set(running(firstLive.copy(text = (1..30).joinToString("\n\n") { "Reply paragraph $it of the answer" })))
+        frames(10)
+        assertTrue("the first nonempty reply is at the end: ${where()}", list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0)
+        val b = band()
+        val reply = readText(hasText("Reply paragraph 30 of the answer"))
+        val tail = reply?.let { lineAt(it.content, it.layout, it.layout.lineCount - 1) }
+        assertTrue("the first nonempty reply: its last line is inside the band $b: $tail, ${where()}", tail != null && tail.top >= b.start && tail.bottom <= b.endInclusive)
+    }
+
+    @Test
+    fun firstCompositionWithAnEmptyRunShowsTheDots() {
+        show(running(firstLive))
+        frames(10)
+        assertDotsShown("a run live from the first composition")
+    }
+
+    @Test
+    fun sameRunGrowthAfterAStoredSendReachesTheReply() {
+        val set = show(idle(), index = 10)
+        set(sent())
+        frames(10)
+        assertSentEndShown("stimulus: the stored send was pinned")
+        set(running(firstLive))
+        frames(10)
+        set(running(firstLive.copy(text = "Hello")))
+        frames(10)
+        val b = band()
+        val hello = boundsOf(hasText("Hello"))
+        assertTrue("later growth shows the reply: $hello in $b, ${where()}", hello != null && hello.top >= b.start && hello.bottom <= b.endInclusive)
+        assertSentEndShown("after growth")
+    }
+
+    /** A reader who dragged away after the send keeps the same line at the same place when the run starts, and no pin is made. */
+    @Test
+    fun readerWhoLeftAfterTheSendIsNotPulledByTheRunStart() {
+        val set = show(idle(), index = 10)
+        set(sent())
+        frames(10)
+        assertSentEndShown("stimulus")
+        drag(600f)
+        assertFalse("the reader left the bottom", atBottom())
+        val key = list.layoutInfo.visibleItemsInfo.first { it.index == list.firstVisibleItemIndex }.key
+        assertTrue("stimulus: the first visible row is a reply's text row: $key, ${where()}", key == "r12/b3/c0")
+        val b = band()
+        val held = readerLine("r12/b3/c0", hasText("Answer 12, paragraph 4,", substring = true), "before the run start")
+        assertTrue("stimulus: the reader's line is inside the band $b: $held, ${where()}", held != null && held.top >= b.start && held.bottom <= b.endInclusive)
+        val pins = ChromeProbe.pins
+        set(running(firstLive))
+        frames(10)
+        val now = readerLine("r12/b3/c0", hasText("Answer 12, paragraph 4,", substring = true), "after the run start")
+        assertTrue("a reader was moved by the run start: $held -> $now, ${where()}", now != null && near(now, held!!))
+        assertEquals("the run start pinned a reader who left", pins, ChromeProbe.pins)
+    }
+
+    /** A seeded position with a reply's text row first, wholly inside the band: a run start pins nothing and moves its line nowhere. */
+    @Test
+    fun runStartUnderASeededReaderPinsNothing() {
+        val set = show(idle(), index = 13, offset = 0)
+        frames(5)
+        val b = band()
+        val first = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == list.firstVisibleItemIndex }?.key
+        val row = boundsOf(hasTestTag("reply:r10/b3/c0"))
+        assertEquals("stimulus: the first visible row is a reply's text row, not a footer", "r10/b3/c0", first)
+        assertTrue("stimulus: that row lies wholly inside the band $b: $row", row != null && row.top >= b.start && row.bottom <= b.endInclusive)
+        val held = readerLine("r10/b3/c0", hasText("Answer 10, paragraph 4,", substring = true), "before the run start")
+        assertTrue("stimulus: the reader's line is readable", held != null)
+        val pins = ChromeProbe.pins
+        set(runStart())
+        frames(10)
+        assertEquals("run start pinned a seeded reader", pins, ChromeProbe.pins)
+        val now = readerLine("r10/b3/c0", hasText("Answer 10, paragraph 4,", substring = true), "after the run start")
+        assertTrue("a seeded reader was moved by the run start: $held -> $now, ${where()}", now != null && near(now, held!!))
+    }
+
+    /** A steered message is stored while the run stays live: the reply's tail stays on screen. */
+    @Test
+    fun aSteerWhileLiveKeepsTheReplyTail() {
+        val hello = firstLive.copy(text = "Hello")
+        val set = show(running(hello))
+        frames(10)
+        assertTrue(atBottom())
+        val pins = ChromeProbe.pins
+        val steer = UserMessage("steer", "And one more thing", steered = true, timestamp = FIXED_NOW, idempotencyKey = "q2")
+        set(running(hello).copy(items = withLive(base + storedSend + steer, hello) { FIXED_NOW }, storedSends = 2, storedKey = "q2"))
+        frames(10)
+        val b = band()
+        val tail = boundsOf(hasText("Hello"))
+        assertTrue("a steer replaced the reply tail: $tail in $b, ${where()}", tail != null && tail.top >= b.start && tail.bottom <= b.endInclusive)
+        assertEquals("a steer changed the pins", 0, ChromeProbe.pins - pins)
+    }
+
+    /** A queued send enters while the run stays live, then its own run replaces the first one directly. */
+    @Test
+    fun aQueuedSendWhileLiveKeepsTheReplyTail() {
+        val hello = firstLive.copy(text = "Hello")
+        val set = show(running(hello))
+        frames(10)
+        assertTrue(atBottom())
+        val pins = ChromeProbe.pins
+        val queued = UserMessage("queued", "And then this", steered = false, timestamp = FIXED_NOW, state = SendState.QUEUED, idempotencyKey = "q3")
+        set(running(hello).copy(items = withLive(base + storedSend + queued, hello) { FIXED_NOW }, storedSends = 2, storedKey = "q3"))
+        frames(10)
+        val b = band()
+        val tail = boundsOf(hasText("Hello"))
+        assertTrue("a queued send replaced the reply tail: $tail in $b, ${where()}", tail != null && tail.top >= b.start && tail.bottom <= b.endInclusive)
+        val live2 = LiveReply("run_2", "running", "", emptyList(), null, Connection.LIVE)
+        set(
+            running(live2).copy(
+                items = withLive(base + storedSend + AssistantReply("r99", emptyList(), "Hello", FIXED_NOW) + queued.copy(runId = "run_2", state = SendState.SENT), live2) { FIXED_NOW },
+                storedSends = 2,
+                storedKey = "q3",
+            ),
+        )
+        frames(Motion.FOLLOW_HOLD / 16)
+        assertTrue("the replacement left the end: ${where()}", atBottom())
+        assertEquals("a queued send changed the pins", 0, ChromeProbe.pins - pins)
     }
 }
