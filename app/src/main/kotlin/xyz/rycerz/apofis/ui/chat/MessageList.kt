@@ -1078,6 +1078,7 @@ internal fun MessageList(
     onLink: (String) -> Unit = {},
     current: (() -> List<ChatItem>)? = null,
     onRevealGrew: () -> Unit = {}, // what the run shows at the bottom grew (see below); called after the change is applied
+    onRunStarted: () -> Unit = {}, // a run became live where none was (see below); called after the change is applied
 ) {
     val builder = remember(zone) { ChatRows(zone) }
     // Copy reads the reply as it is when tapped. Referential: comparing the items would compare a live reply's steps.
@@ -1108,6 +1109,8 @@ internal fun MessageList(
     // Growth at the bottom for the follow rules, per run and per part, so one part shrinking never hides another growing:
     // a stored item added (polling shows the stored transcript), the newest stored reply's text or steps, the live text
     // as revealed, its steps, a new pending request. A new run's first values are a baseline, not growth.
+    // A run that becomes live where the last applied composition had none is reported apart, as a start: the list only
+    // reports it, the follower decides. A run already live in the first composition is a baseline and reports no start.
     @Suppress("UNCHECKED_CAST") val stored = (items as? Joined<ChatItem>)?.head ?: items
     // Once per stored list instance (by reference: an equal but distinct list is a new instance), never per token or tick.
     val head = remember { HeadFacts() }.of(stored)
@@ -1115,10 +1118,13 @@ internal fun MessageList(
     val bottom = live?.let {
         Bottom(it.runId, stored.size, newest?.key, newest?.text?.length ?: 0, newest?.steps?.size ?: 0, liveText?.length ?: 0, liveItem?.steps?.size ?: 0, it.pending != null)
     }
-    val before = remember { arrayOfNulls<Bottom>(1) } // at the last applied composition
+    val before = remember { arrayOf(bottom) } // at the last applied composition (at first, the first composition's)
     val grewNow by rememberUpdatedState(onRevealGrew)
+    val startedNow by rememberUpdatedState(onRunStarted)
     SideEffect {
-        if (bottom != null && before[0]?.let { bottom.grewFrom(it) } == true) grewNow()
+        val previous = before[0]
+        if (bottom != null && previous == null) startedNow()
+        if (bottom != null && previous?.let { bottom.grewFrom(it) } == true) grewNow()
         before[0] = bottom
     }
     val rows = builder.rows(items, liveText).let { if (gone) Joined(it, listOf(GoneRow)) else it }

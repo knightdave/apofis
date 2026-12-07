@@ -471,6 +471,7 @@ fun ChatScreen(
                                     onLink = { url -> gate.pass { linkFailed = runCatching { objects.value.uri.openUri(url) }.isFailure } },
                                     current = current.value?.let { now -> { now().items } },
                                     onRevealGrew = follow::onGrew, // the follower read through the objects holder above
+                                    onRunStarted = follow::onRunStarted,
                                 )
                             }
                             // The first fetch of a chat with no stored rows, over the still empty list (decision 27: no delay).
