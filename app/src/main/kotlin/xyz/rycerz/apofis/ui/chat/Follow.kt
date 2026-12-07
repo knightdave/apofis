@@ -87,6 +87,19 @@ internal class Follower(private val list: LazyListState, internal var lastRun: S
         }
     }
 
+    /**
+     * A run became live where none was ([MessageList]'s `onRunStarted`), reported after the change is applied and before
+     * the list measures the run's first rows. A follower who still owns the end keeps it in view, so the run's first footer
+     * is not left under the bottom area: one request, with no wait and no retry. A reader, a drag or any other scroll in
+     * progress is left alone.
+     */
+    fun onRunStarted() {
+        if (measured && state.following && !dragging && !list.isScrollInProgress) {
+            if (BuildConfig.DEBUG) ChromeProbe.pins++
+            list.requestScrollToItem(0)
+        }
+    }
+
     /** A pin may move the list only when no one else scrolls it: a drag owns it through [state], any other scroll (TalkBack, keyboard, the button's animation) by being in progress. */
     internal fun free() = dragging || !list.isScrollInProgress
 
