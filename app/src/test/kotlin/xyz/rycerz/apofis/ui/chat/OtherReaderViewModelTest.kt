@@ -8,11 +8,18 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.room.Room
+import androidx.room.RoomDatabase
 import androidx.test.core.app.ApplicationProvider
+import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.LinkedBlockingDeque
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -24,6 +31,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asContextElement
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
@@ -84,19 +94,41 @@ import xyz.rycerz.apofis.sync.stop
 import xyz.rycerz.apofis.sync.withCleanup
 import xyz.rycerz.apofis.sync.within10s
 
+/** The name of the worker shared by a reader graph's Room executors. */
+private const val QUERY_THREAD = "reader-graph-queries"
+
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class OtherReaderViewModelTest {
     /**
      * One graph shaped as the index's refresh tests build it, over its own client: its server records every request as
-     * "<METHOD> <target>" and answers an unrouted one 500; its own in-memory database, index and repository.
+     * "<METHOD> <target>" and answers an unrouted one 500; its own in-memory database, index and repository. Its Room executors share one test thread, one task at a time in the order queued, and counts each own-claims read
+     * (SELECT * FROM SessionEntity) begun there.
      */
     private class ReaderGraph(client: OkHttpClient) : AutoCloseable {
         val requests = CopyOnWriteArrayList<String>()
         val routes = ConcurrentHashMap<String, (RecordedRequest) -> MockResponse>()
         private val server = MockWebServer()
+        @Volatile private var queryWorker: Thread? = null
+        private val queries = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, LinkedBlockingQueue<Runnable>()) { task ->
+            Thread(task, QUERY_THREAD).apply { isDaemon = true }.also { queryWorker = it }
+        }
+        private val drawerMark = ThreadLocal<Boolean>()
+        private val drawerRead = CountDownLatch(1)
+
+        /** Own-claims reads begun on the query thread, whoever asked. */
+        val ownReads = AtomicInteger()
         val db: AppDatabase = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java)
             .allowMainThreadQueries()
+            .setQueryExecutor(queries)
+            .setTransactionExecutor(queries)
+            .setQueryCallback(Executor { it.run() }.asCoroutineDispatcher(), RoomDatabase.QueryCallback { sql, _ ->
+                // Called on the thread that runs the statement, just before it.
+                if (sql.trim() == "SELECT * FROM SessionEntity" && Thread.currentThread() === queryWorker) {
+                    ownReads.incrementAndGet()
+                    if (drawerMark.get() == true) drawerRead.countDown()
+                }
+            })
             .build()
         val open = AtomicBoolean(true)
         val idx = OtherIndex(db)
@@ -123,9 +155,38 @@ class OtherReaderViewModelTest {
             routes[target] = { jsonResponse(body) }
         }
 
+        /** The mark of the drawer collector's coroutines: carried down to the query thread, where its host's reads are told apart. */
+        fun drawer(): CoroutineContext = drawerMark.asContextElement(true)
+
+        /** Runs one task on the query thread behind every task queued there so far; returns the own-claims reads counted inside it. */
+        suspend fun queuedReads(): Int {
+            val behind = queries.submit(Callable { ownReads.get() })
+            return withContext(Dispatchers.IO) {
+                try {
+                    behind.get(10, TimeUnit.SECONDS)
+                } catch (e: TimeoutException) {
+                    throw AssertionError("setup: the query thread did not drain", e)
+                }
+            }
+        }
+
+        /**
+         * Waits up to 10 s of real time for the drawer collector's host to begin its first own-claims read on the query thread,
+         * then [queuedReads]: that read has ended, and so has every task queued before it.
+         */
+        suspend fun afterFirstDrawerRead(waiting: CountDownLatch? = null): Int {
+            val started = withContext(Dispatchers.IO) {
+                waiting?.countDown()
+                drawerRead.await(10, TimeUnit.SECONDS)
+            }
+            assertTrue("setup: the collector's host never read the own claims", started)
+            return queuedReads()
+        }
+
         override fun close() {
             db.close()
             server.close()
+            queries.shutdown()
         }
     }
 
@@ -140,6 +201,39 @@ class OtherReaderViewModelTest {
                 if (Looper.myLooper() == Looper.getMainLooper()) onMain.incrementAndGet()
                 block.run()
             })
+        }
+    }
+
+    /**
+     * A mapping context that holds each block until [release], at most 10 s of real time, then runs it; the wait is on an IO
+     * thread, so no Default worker is blocked. Entered and finished signals as a held route has.
+     */
+    private class HeldMapping : CoroutineDispatcher() {
+        private val entered = CountDownLatch(1)
+        private val released = CountDownLatch(1)
+        private val finished = CountDownLatch(1)
+        private val expired = AtomicBoolean(false)
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            Dispatchers.IO.dispatch(context, Runnable {
+                try {
+                    entered.countDown()
+                    if (!released.await(10, TimeUnit.SECONDS)) expired.set(true)
+                    block.run()
+                } finally {
+                    finished.countDown()
+                }
+            })
+        }
+
+        suspend fun awaitEntered(): Boolean = withContext(Dispatchers.IO) { entered.await(10, TimeUnit.SECONDS) }
+
+        fun release() = released.countDown()
+
+        /** After [release]: the held block ran and its wait did not time out. */
+        suspend fun assertFinished() {
+            assertTrue("setup: the held mapping never finished", withContext(Dispatchers.IO) { finished.await(10, TimeUnit.SECONDS) })
+            assertFalse("setup: the held mapping timed out", expired.get())
         }
     }
 
@@ -251,9 +345,6 @@ class OtherReaderViewModelTest {
     /** The reader's GET of the listed tip at [offset]. */
     private fun target(offset: Int) = "GET /api/sessions/tip-f/messages?limit=500&offset=$offset&order=oldest&include_compacted=true"
 
-    /** The messages GETs since the setup; list requests are accounted apart. */
-    private fun messagesGets() = g.requests.filter { it.startsWith("GET /api/sessions/tip-f/messages") }
-
     /** A held route, released in the teardown whatever happened. */
     private fun hold() = Hold().also { holds += it }
 
@@ -271,9 +362,9 @@ class OtherReaderViewModelTest {
     private suspend fun within60s(condition: suspend () -> Unit): Boolean =
         withContext(Dispatchers.Default) { withTimeoutOrNull(60_000) { condition(); true } } == true
 
-    /** Every state [vm] shows from now on, collected on Default until it is stopped. */
+    /** Collect [vm]'s projected states eagerly until stopped. StateFlow can conflate emissions. */
     private fun CoroutineScope.record(vm: OtherReaderViewModel, into: MutableList<ReaderUiState>): Job =
-        launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { vm.state.collect { into += it } }
+        launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) { vm.state.collect { into += it } }
 
     /** Runs [main]'s current tasks until [done], bounded by 10 s of real time; fails with [message] at the bound. */
     private fun runMain(main: TestDispatcher, message: String, done: () -> Boolean) {
@@ -286,8 +377,7 @@ class OtherReaderViewModelTest {
 
     /**
      * The own row the raw insert writes, as an empty database of its own stores it: derived from its columns, never from the
-     * graph. Built after the drawer collector starts and before the raw write, while that collector's own host takes its first
-     * own-claims sample of the settled rows.
+     * graph.
      */
     private suspend fun claimRow(lineage: String): String {
         val expectedDb = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java)
@@ -401,7 +491,9 @@ class OtherReaderViewModelTest {
         val result = readOther(refF, ReadTag(1, refF.lease, ReadLife()), g.idx.admission, reads, Dispatchers.Default, budget = budget)
         assertEquals("the budget was not the whole read", ReaderBody.TooLarge, result)
         assertEquals("the second page was not requested", listOf(target(0), target(500)), g.requests.toList())
-        assertTrue("the second page was read past the budget left", (counted[target(500)]?.get() ?: 0L) <= 1_001 + 8_192)
+        val second = counted[target(500)]?.get() ?: throw AssertionError("setup: no byte counter for the second page")
+        assertTrue("the second page was read past the budget left", second <= 1_001 + 8_192)
+        assertTrue("the second page was not read up to the budget left", second >= 1_001)
         assertEquals("the reader wrote to Room", setup, dump(g.db))
     }
 
@@ -451,10 +543,10 @@ class OtherReaderViewModelTest {
         val offline = within10s { vm.state.first { it.title == "" && it.body == ReaderBody.Offline } }
         assertTrue("an offline page did not show Offline", offline)
         vm.retry()
-        assertEquals("an offline page read again", listOf(target(0)), messagesGets())
+        assertEquals("an offline page read again", listOf(target(0)), g.requests.toList())
         online.value = true
         quiet300ms()
-        assertEquals("a reconnect read the transcript again", listOf(target(0)) to ReaderBody.Offline, messagesGets() to vm.state.value.body)
+        assertEquals("a reconnect read the transcript again", listOf(target(0)) to ReaderBody.Offline, g.requests.toList() to vm.state.value.body)
         assertEquals("the reader wrote to Room", setup, dump(g.db))
     }
 
@@ -466,19 +558,29 @@ class OtherReaderViewModelTest {
         val vm = vm()
         val seen = CopyOnWriteArrayList<ReaderUiState>()
         val collector = record(vm, seen)
+        var heldAttempt: Job? = null
         withCleanup({
             assertTrue("setup: the first page was never requested", hold.awaitEntered())
+            val attempt = vm.attempt!!
+            heldAttempt = attempt
             online.value = false
             assertTrue("an offline page did not show Offline", within10s { vm.state.first { it.body == ReaderBody.Offline } })
-            assertTrue("an offline page kept its request open", joinWithin10s(vm.attempt!!))
+            // Observed while the route's 10 s hold is still active, so the hold cannot end the attempt first.
+            assertTrue("an offline page kept its request open", withContext(Dispatchers.Default) { withTimeoutOrNull(5_000) { attempt.join(); true } } == true)
             hold.release()
             hold.assertFinished()
-            assertEquals("an offline page read on", listOf(target(0)), messagesGets())
-            assertTrue("an offline page showed its transcript", seen.none { it.body is ReaderBody.Shown })
+            assertEquals("an offline page read on", listOf(target(0)), g.requests.toList())
+            assertTrue("an offline page showed its transcript", seen.none { it.body is ReaderBody.Shown } && vm.state.value.body !is ReaderBody.Shown)
             assertEquals("the reader wrote to Room", setup, dump(g.db))
         }) {
             hold.release()
-            stop(collector, "the state collector")
+            withCleanup({
+                heldAttempt?.let { job ->
+                    withCleanup({ hold.assertFinished() }) {
+                        assertTrue("setup: the held attempt did not end", joinWithin10s(job))
+                    }
+                }
+            }) { stop(collector, "the state collector") }
         }
     }
 
@@ -489,7 +591,7 @@ class OtherReaderViewModelTest {
         val vm = vm()
         until(vm, "an offline open did not show Offline") { it.body == ReaderBody.Offline }
         quiet300ms()
-        assertEquals("an offline open read", emptyList<String>(), messagesGets())
+        assertEquals("an offline open read", emptyList<String>(), g.requests.toList())
         assertEquals("the reader wrote to Room", setup, dump(g.db))
     }
 
@@ -508,8 +610,8 @@ class OtherReaderViewModelTest {
             hold.release()
             hold.assertFinished()
             assertTrue("setup: the cleared view model's attempt did not end", joinWithin10s(vm.attempt!!))
-            assertEquals("a switched page read on", listOf(target(0)), messagesGets())
-            assertTrue("a switched page showed its transcript", seen.none { it.body is ReaderBody.Shown })
+            assertEquals("a switched page read on", listOf(target(0)), g.requests.toList())
+            assertTrue("a switched page showed its transcript", seen.none { it.body is ReaderBody.Shown } && vm.state.value.body !is ReaderBody.Shown)
             assertEquals("the reader wrote to Room", setup, dump(g.db))
         }) {
             hold.release()
@@ -530,7 +632,7 @@ class OtherReaderViewModelTest {
             hold.assertFinished()
             assertTrue("setup: the attempt did not end", joinWithin10s(vm.attempt!!))
             until(vm, "a closed graph's page was not withdrawn") { it.title == "" && it.body == ReaderBody.Withdrawn }
-            assertEquals("a closed graph's page read on", listOf(target(0)), messagesGets())
+            assertEquals("a closed graph's page read on", listOf(target(0)), g.requests.toList())
             assertEquals("the reader wrote to Room", setup, dump(g.db))
         }) { hold.release() }
     }
@@ -549,7 +651,7 @@ class OtherReaderViewModelTest {
             hold.assertFinished()
             assertTrue("setup: the attempt did not end", joinWithin10s(vm.attempt!!))
             until(vm, "a disappeared offer was not withdrawn") { it.title == "" && it.body == ReaderBody.Withdrawn }
-            assertEquals("a disappeared offer read on", listOf(target(0)), messagesGets())
+            assertEquals("a disappeared offer read on", listOf(target(0), L0), g.requests.toList())
             assertEquals("bytes read under a lost admission were mapped", 0, mapping.count.get())
             assertEquals("the reader wrote to Room", setup, dump(g.db))
         }) { hold.release() }
@@ -566,7 +668,7 @@ class OtherReaderViewModelTest {
         g.repo.refreshSessions()
         until(vm, "a disputed offer kept its transcript") { it.title == "" && it.body == ReaderBody.Withdrawn }
         quiet300ms()
-        assertEquals("a disputed offer read again", listOf(target(0)), messagesGets())
+        assertEquals("a disputed offer read again", listOf(target(0), L0), g.requests.toList())
         assertEquals("the reader wrote to Room", setup, dump(g.db))
     }
 
@@ -626,13 +728,13 @@ class OtherReaderViewModelTest {
         g.route(L0, page(listOf(ownRow, tipRow)))
         g.repo.refreshSessions()
         quiet300ms()
-        assertEquals("a refresh read the transcript", listOf(target(0)), messagesGets())
+        assertEquals("a refresh read the transcript", listOf(target(0), L0), g.requests.toList())
         g.route(target(0), messages(listOf(row(1, "one"), row(2, "two"))))
         val second = vm()
         assertTrue("setup: the second read did not end", joinWithin10s(second.attempt!!))
         val both = until(second, "a reopen did not show the appended text") { it.body is ReaderBody.Shown }
         assertEquals("a reopen did not show the appended text", listOf("one", "two"), texts(both.body))
-        assertEquals("a reopen made other requests", listOf(target(0), target(0)), messagesGets())
+        assertEquals("a reopen made other requests", listOf(target(0), L0, target(0)), g.requests.toList())
         assertEquals("the reader wrote to Room", setup, dump(g.db))
     }
 
@@ -677,38 +779,64 @@ class OtherReaderViewModelTest {
 
     @Test
     fun aContinuedChatIsRefusedOnEveryOpen() = runBlocking<Unit> {
-        g.route(target(0), messages(rows(1), sessionId = "tip-f-cont"))
+        val hold = hold()
+        val held = hold.answer { jsonResponse(messages(rows(1), sessionId = "tip-f-cont")) }
+        val calls = AtomicInteger()
+        // The first GET answers at once; the retried one is held until its Loading has been seen.
+        g.routes[target(0)] = { request -> if (calls.incrementAndGet() == 1) jsonResponse(messages(rows(1), sessionId = "tip-f-cont")) else held(request) }
         val vm = vm()
-        assertTrue("setup: the read did not end", joinWithin10s(vm.attempt!!))
-        val first = until(vm, "setup: the read never ended") { it.body != ReaderBody.Loading }
-        assertEquals("a resolved id was shown", ReaderBody.Failed(ReadFailure.CHANGED), first.body)
-        assertEquals("the reader followed a resolved id", listOf(target(0)), g.requests.toList())
-        vm.retry()
-        assertTrue("setup: the retried read did not end", joinWithin10s(vm.attempt!!))
-        val again = until(vm, "setup: the retried read never ended") { it.body != ReaderBody.Loading }
-        assertEquals("a resolved id was shown", ReaderBody.Failed(ReadFailure.CHANGED), again.body)
-        assertEquals("the reader followed a resolved id", listOf(target(0), target(0)), g.requests.toList())
-        quiet300ms()
-        assertEquals("a refused chat was read again", listOf(target(0), target(0)), g.requests.toList())
-        assertEquals("the reader wrote to Room", setup, dump(g.db))
+        var heldAttempt: Job? = null
+        withCleanup({
+            assertTrue("setup: the read did not end", joinWithin10s(vm.attempt!!))
+            val first = until(vm, "setup: the read never ended") { it.body != ReaderBody.Loading }
+            assertEquals("a resolved id was shown", ReaderBody.Failed(ReadFailure.CHANGED), first.body)
+            assertEquals("the reader followed a resolved id", listOf(target(0)), g.requests.toList())
+            val firstAttempt = vm.attempt!!
+            vm.retry()
+            val retried = vm.attempt!!
+            assertNotSame("a retry reused the old attempt", firstAttempt, retried)
+            assertTrue("setup: the retried page was never requested", hold.awaitEntered())
+            heldAttempt = retried
+            assertEquals("a retry kept the old failure", ReaderBody.Loading, vm.state.value.body)
+            assertFalse("setup: the retried read ended while held", retried.isCompleted)
+            hold.release()
+            hold.assertFinished()
+            assertTrue("setup: the retried read did not end", joinWithin10s(retried))
+            val again = until(vm, "setup: the retried read never ended") { it.body != ReaderBody.Loading }
+            assertEquals("a resolved id was shown", ReaderBody.Failed(ReadFailure.CHANGED), again.body)
+            assertEquals("the reader followed a resolved id", listOf(target(0), target(0)), g.requests.toList())
+            quiet300ms()
+            assertEquals("a refused chat was read again", listOf(target(0), target(0)), g.requests.toList())
+            assertEquals("the reader wrote to Room", setup, dump(g.db))
+        }) {
+            hold.release()
+            heldAttempt?.let { job ->
+                withCleanup({ hold.assertFinished() }) {
+                    assertTrue("setup: the retried read did not end", joinWithin10s(job))
+                }
+            }
+        }
     }
 
     @Test
     fun aClaimCommittedBeforeOpenIsNeverRead() = runBlocking<Unit> {
         g.route(target(0), messages(rows(3)))
         val latest = MutableStateFlow<List<OtherEntry>>(emptyList())
-        val collector = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { g.idx.shown(flowOf(true)).collect { latest.value = it } }
+        val collector = launch(Dispatchers.Default + g.drawer(), start = CoroutineStart.UNDISPATCHED) { g.idx.shown(flowOf(true)).collect { latest.value = it } }
         withCleanup({
             val expected = setup + ("SessionEntity" to (setup.getValue("SessionEntity") + claimRow("tip-f")).sorted())
             assertTrue("setup: the collector never held the offer", within10s { latest.first { rows -> rows.any { it.ref === refF } } })
+            val readsBefore = g.afterFirstDrawerRead()
             insertClaim("tip-f")
             quiet300ms()
             assertTrue("setup: the notification was parked", latest.value.any { it.ref === refF } && !refF.lease.retired)
             val vm = vm()
             assertTrue("setup: the initial attempt did not end", joinWithin10s(vm.attempt!!))
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, g.ownReads.get())
             quiet300ms()
-            assertEquals("a claim committed before the open was read", emptyList<String>(), messagesGets())
+            assertEquals("a claim committed before the open was read", emptyList<String>(), g.requests.toList())
             until(vm, "a claim committed before the open was not withdrawn") { it.body == ReaderBody.Withdrawn }
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, g.ownReads.get())
             assertEquals("the reader wrote to Room", expected, dump(g.db))
         }) { stop(collector, "the collector") }
     }
@@ -717,17 +845,20 @@ class OtherReaderViewModelTest {
     fun aDisjointClaimStillReads() = runBlocking<Unit> {
         g.route(target(0), messages(rows(3)))
         val latest = MutableStateFlow<List<OtherEntry>>(emptyList())
-        val collector = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { g.idx.shown(flowOf(true)).collect { latest.value = it } }
+        val collector = launch(Dispatchers.Default + g.drawer(), start = CoroutineStart.UNDISPATCHED) { g.idx.shown(flowOf(true)).collect { latest.value = it } }
         withCleanup({
             val expected = setup + ("SessionEntity" to (setup.getValue("SessionEntity") + claimRow("x_9")).sorted())
             assertTrue("setup: the collector never held the offer", within10s { latest.first { rows -> rows.any { it.ref === refF } } })
+            val readsBefore = g.afterFirstDrawerRead()
             insertClaim("x_9")
             quiet300ms()
             assertTrue("setup: the notification was parked", latest.value.any { it.ref === refF } && !refF.lease.retired)
             val vm = vm()
             assertTrue("setup: the read did not end", joinWithin10s(vm.attempt!!))
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, g.ownReads.get())
             until(vm, "a disjoint claim stopped the read") { it.body is ReaderBody.Shown }
-            assertEquals("a disjoint claim stopped the read", listOf(target(0)), messagesGets())
+            assertEquals("a disjoint claim stopped the read", listOf(target(0)), g.requests.toList())
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, g.ownReads.get())
             assertEquals("the reader wrote to Room", expected, dump(g.db))
         }) { stop(collector, "the collector") }
     }
@@ -738,7 +869,7 @@ class OtherReaderViewModelTest {
         g.routes[target(0)] = hold.answer { jsonResponse(messages(rows(500))) }
         g.route(target(500), messages(rows(1, from = 501)))
         val latest = MutableStateFlow<List<OtherEntry>>(emptyList())
-        val collector = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { g.idx.shown(flowOf(true)).collect { latest.value = it } }
+        val collector = launch(Dispatchers.Default + g.drawer(), start = CoroutineStart.UNDISPATCHED) { g.idx.shown(flowOf(true)).collect { latest.value = it } }
         val seen = CopyOnWriteArrayList<ReaderUiState>()
         var recorder: Job? = null
         withCleanup({
@@ -747,15 +878,18 @@ class OtherReaderViewModelTest {
             val vm = vm()
             recorder = record(vm, seen)
             assertTrue("setup: the first page was never requested", hold.awaitEntered())
+            val readsBefore = g.afterFirstDrawerRead()
             insertClaim("tip-f")
             quiet300ms()
             assertTrue("setup: the notification was parked", latest.value.any { it.ref === refF } && !refF.lease.retired)
             hold.release()
             hold.assertFinished()
             assertTrue("setup: the attempt did not end", joinWithin10s(vm.attempt!!))
-            assertFalse("a claim committed while held read on", messagesGets().any { "offset=500" in it })
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, g.ownReads.get())
+            assertEquals("a claim committed while held read on", listOf(target(0)), g.requests.toList())
             until(vm, "a claim committed while held was not withdrawn") { it.body == ReaderBody.Withdrawn }
-            assertTrue("a claim committed while held showed its transcript", seen.none { it.body is ReaderBody.Shown })
+            assertTrue("a claim committed while held showed its transcript", seen.none { it.body is ReaderBody.Shown } && vm.state.value.body !is ReaderBody.Shown)
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, g.ownReads.get())
             assertEquals("the reader wrote to Room", expected, dump(g.db))
         }) {
             hold.release()
@@ -770,23 +904,203 @@ class OtherReaderViewModelTest {
         val hold = hold()
         g.routes[target(0)] = hold.answer { jsonResponse(messages(rows(3))) }
         val latest = MutableStateFlow<List<OtherEntry>>(emptyList())
-        val collector = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { g.idx.shown(flowOf(true)).collect { latest.value = it } }
+        val collector = launch(Dispatchers.Default + g.drawer(), start = CoroutineStart.UNDISPATCHED) { g.idx.shown(flowOf(true)).collect { latest.value = it } }
         withCleanup({
             val expected = setup + ("SessionEntity" to (setup.getValue("SessionEntity") + claimRow("tip-f")).sorted())
             assertTrue("setup: the collector never held the offer", within10s { latest.first { rows -> rows.any { it.ref === refF } } })
             val vm = vm(mapping = mapping)
             assertTrue("setup: the first page was never requested", hold.awaitEntered())
+            val readsBefore = g.afterFirstDrawerRead()
             insertClaim("tip-f")
             quiet300ms()
             assertTrue("setup: the notification was parked", latest.value.any { it.ref === refF } && !refF.lease.retired)
             hold.release()
             hold.assertFinished()
             assertTrue("setup: the held attempt did not end", joinWithin10s(vm.attempt!!))
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, g.ownReads.get())
             assertEquals("mapped after a denial", 0, mapping.count.get())
             until(vm, "a claim committed while held was not withdrawn") { it.body == ReaderBody.Withdrawn }
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, g.ownReads.get())
             assertEquals("the reader wrote to Room", expected, dump(g.db))
         }) {
             hold.release()
+            stop(collector, "the collector")
+        }
+    }
+
+    @Test
+    fun aDelayedFirstSampleHoldsBackTheRawWrite() = runBlocking<Unit> {
+        val latest = MutableStateFlow<List<OtherEntry>>(emptyList())
+        // Started only once the write is waiting: its host's first own-claims read is delayed on purpose.
+        val collector = launch(Dispatchers.Default + g.drawer(), start = CoroutineStart.LAZY) { g.idx.shown(flowOf(true)).collect { latest.value = it } }
+        val waiting = CountDownLatch(1)
+        val write = async(Dispatchers.Default) {
+            val readsBefore = g.afterFirstDrawerRead(waiting)
+            insertClaim("tip-f")
+            readsBefore
+        }
+        withCleanup({
+            val expected = setup + ("SessionEntity" to (setup.getValue("SessionEntity") + claimRow("tip-f")).sorted())
+            assertTrue("setup: the write did not reach the first sample wait", withContext(Dispatchers.IO) { waiting.await(10, TimeUnit.SECONDS) })
+            quiet300ms()
+            assertFalse("the raw write ran before the delayed first sample", write.isCompleted)
+            assertEquals("the raw write ran before the delayed first sample", setup, dump(g.db))
+            collector.start()
+            var readsBefore = -1
+            assertTrue("setup: the write behind the first sample never ran", within10s { readsBefore = write.await() })
+            assertTrue("setup: the collector never held the offer", within10s { latest.first { rows -> rows.any { it.ref === refF } } })
+            quiet300ms()
+            assertTrue("a delayed first sample read the raw write", latest.value.any { it.ref === refF } && !refF.lease.retired)
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, g.ownReads.get())
+            assertEquals("the reader wrote to Room", expected, dump(g.db))
+        }) {
+            withCleanup({ stop(write, "the pending write") }) { stop(collector, "the collector") }
+        }
+    }
+
+    @Test
+    fun anOwnClaimsReadAfterTheRawWriteIsCounted() = runBlocking<Unit> {
+        val expected = setup + ("SessionEntity" to (setup.getValue("SessionEntity") + claimRow("tip-f")).sorted())
+        val readsBefore = g.queuedReads()
+        insertClaim("tip-f")
+        val latest = MutableStateFlow<List<OtherEntry>>(emptyList())
+        // Attached only after the write: its first own-claims read comes after it, as a late sample would.
+        val collector = launch(Dispatchers.Default + g.drawer(), start = CoroutineStart.UNDISPATCHED) { g.idx.shown(flowOf(true)).collect { latest.value = it } }
+        withCleanup({
+            val traced = g.afterFirstDrawerRead()
+            assertTrue("setup: the late first sample did not withdraw the claimed offer", within10s { g.idx.admission.watch(refF).first { it == null } })
+            assertTrue("setup: the late sample left the lease live", refF.lease.retired)
+            assertTrue("an own-claims read after the raw write was not counted", traced > readsBefore)
+            assertEquals("the reader wrote to Room", expected, dump(g.db))
+        }) { stop(collector, "the collector") }
+    }
+
+    @Test
+    fun aClaimCommittedWhileAChangedTipIsHeldIsWithdrawn() = runBlocking<Unit> {
+        val hold = hold()
+        g.routes[target(0)] = hold.answer { jsonResponse(messages(rows(3), sessionId = "tip-g")) }
+        val latest = MutableStateFlow<List<OtherEntry>>(emptyList())
+        val collector = launch(Dispatchers.Default + g.drawer(), start = CoroutineStart.UNDISPATCHED) { g.idx.shown(flowOf(true)).collect { latest.value = it } }
+        val seen = CopyOnWriteArrayList<ReaderUiState>()
+        var recorder: Job? = null
+        withCleanup({
+            val expected = setup + ("SessionEntity" to (setup.getValue("SessionEntity") + claimRow("tip-f")).sorted())
+            assertTrue("setup: the collector never held the offer", within10s { latest.first { rows -> rows.any { it.ref === refF } } })
+            val vm = vm()
+            recorder = record(vm, seen)
+            assertTrue("setup: the first page was never requested", hold.awaitEntered())
+            val readsBefore = g.afterFirstDrawerRead()
+            insertClaim("tip-f")
+            quiet300ms()
+            assertTrue("setup: the notification was parked", latest.value.any { it.ref === refF } && !refF.lease.retired)
+            hold.release()
+            hold.assertFinished()
+            assertTrue("setup: the held attempt did not end", joinWithin10s(vm.attempt!!))
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, g.ownReads.get())
+            until(vm, "a changed tip under a claim was not withdrawn") { it.title == "" && it.body == ReaderBody.Withdrawn }
+            assertTrue("a changed tip under a claim showed its error", seen.none { it.body is ReaderBody.Failed } && vm.state.value.body !is ReaderBody.Failed)
+            assertEquals("a changed tip under a claim read on", listOf(target(0)), g.requests.toList())
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, g.ownReads.get())
+            assertEquals("the reader wrote to Room", expected, dump(g.db))
+        }) {
+            hold.release()
+            recorder?.let { stop(it, "the state collector") }
+            stop(collector, "the collector")
+        }
+    }
+
+    @Test
+    fun aDisjointClaimKeepsAChangedTipError() = runBlocking<Unit> {
+        val hold = hold()
+        g.routes[target(0)] = hold.answer { jsonResponse(messages(rows(3), sessionId = "tip-g")) }
+        val latest = MutableStateFlow<List<OtherEntry>>(emptyList())
+        val collector = launch(Dispatchers.Default + g.drawer(), start = CoroutineStart.UNDISPATCHED) { g.idx.shown(flowOf(true)).collect { latest.value = it } }
+        withCleanup({
+            val expected = setup + ("SessionEntity" to (setup.getValue("SessionEntity") + claimRow("x_9")).sorted())
+            assertTrue("setup: the collector never held the offer", within10s { latest.first { rows -> rows.any { it.ref === refF } } })
+            val vm = vm()
+            assertTrue("setup: the first page was never requested", hold.awaitEntered())
+            val readsBefore = g.afterFirstDrawerRead()
+            insertClaim("x_9")
+            quiet300ms()
+            assertTrue("setup: the notification was parked", latest.value.any { it.ref === refF } && !refF.lease.retired)
+            hold.release()
+            hold.assertFinished()
+            assertTrue("setup: the held attempt did not end", joinWithin10s(vm.attempt!!))
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, g.ownReads.get())
+            val ended = until(vm, "a disjoint claim lost a changed tip's error") { it.body != ReaderBody.Loading }
+            assertEquals("a disjoint claim lost a changed tip's error", ReaderUiState("Backup notes", ReaderBody.Failed(ReadFailure.CHANGED)), ended)
+            assertFalse("a disjoint claim withdrew the offer", refF.lease.retired)
+            assertEquals("a disjoint claim read on", listOf(target(0)), g.requests.toList())
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, g.ownReads.get())
+            assertEquals("the reader wrote to Room", expected, dump(g.db))
+        }) {
+            hold.release()
+            stop(collector, "the collector")
+        }
+    }
+
+    @Test
+    fun aClaimCommittedWhileDuplicateKeysAreMappedIsWithdrawn() = runBlocking<Unit> {
+        val mapping = HeldMapping()
+        g.route(target(0), messages(listOf(row(7), row(7))))
+        val latest = MutableStateFlow<List<OtherEntry>>(emptyList())
+        val collector = launch(Dispatchers.Default + g.drawer(), start = CoroutineStart.UNDISPATCHED) { g.idx.shown(flowOf(true)).collect { latest.value = it } }
+        val seen = CopyOnWriteArrayList<ReaderUiState>()
+        var recorder: Job? = null
+        withCleanup({
+            val expected = setup + ("SessionEntity" to (setup.getValue("SessionEntity") + claimRow("tip-f")).sorted())
+            assertTrue("setup: the collector never held the offer", within10s { latest.first { rows -> rows.any { it.ref === refF } } })
+            val vm = vm(mapping = mapping)
+            recorder = record(vm, seen)
+            assertTrue("setup: the mapping never started", mapping.awaitEntered())
+            val readsBefore = g.afterFirstDrawerRead()
+            insertClaim("tip-f")
+            quiet300ms()
+            assertTrue("setup: the notification was parked", latest.value.any { it.ref === refF } && !refF.lease.retired)
+            mapping.release()
+            mapping.assertFinished()
+            assertTrue("setup: the attempt did not end", joinWithin10s(vm.attempt!!))
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, g.ownReads.get())
+            until(vm, "a claim committed during mapping was not withdrawn") { it.title == "" && it.body == ReaderBody.Withdrawn }
+            assertTrue("a claim committed during mapping showed its error", seen.none { it.body is ReaderBody.Failed } && vm.state.value.body !is ReaderBody.Failed)
+            assertEquals("a claim committed during mapping read on", listOf(target(0)), g.requests.toList())
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, g.ownReads.get())
+            assertEquals("the reader wrote to Room", expected, dump(g.db))
+        }) {
+            mapping.release()
+            recorder?.let { stop(it, "the state collector") }
+            stop(collector, "the collector")
+        }
+    }
+
+    @Test
+    fun aDisjointClaimKeepsTheDuplicateKeyError() = runBlocking<Unit> {
+        val mapping = HeldMapping()
+        g.route(target(0), messages(listOf(row(7), row(7))))
+        val latest = MutableStateFlow<List<OtherEntry>>(emptyList())
+        val collector = launch(Dispatchers.Default + g.drawer(), start = CoroutineStart.UNDISPATCHED) { g.idx.shown(flowOf(true)).collect { latest.value = it } }
+        withCleanup({
+            val expected = setup + ("SessionEntity" to (setup.getValue("SessionEntity") + claimRow("x_9")).sorted())
+            assertTrue("setup: the collector never held the offer", within10s { latest.first { rows -> rows.any { it.ref === refF } } })
+            val vm = vm(mapping = mapping)
+            assertTrue("setup: the mapping never started", mapping.awaitEntered())
+            val readsBefore = g.afterFirstDrawerRead()
+            insertClaim("x_9")
+            quiet300ms()
+            assertTrue("setup: the notification was parked", latest.value.any { it.ref === refF } && !refF.lease.retired)
+            mapping.release()
+            mapping.assertFinished()
+            assertTrue("setup: the attempt did not end", joinWithin10s(vm.attempt!!))
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, g.ownReads.get())
+            val ended = until(vm, "a disjoint claim lost the duplicate key error") { it.body != ReaderBody.Loading }
+            assertEquals("a disjoint claim lost the duplicate key error", ReaderUiState("Backup notes", ReaderBody.Failed(ReadFailure.SERVER)), ended)
+            assertFalse("a disjoint claim withdrew the offer", refF.lease.retired)
+            assertEquals("a disjoint claim read on", listOf(target(0)), g.requests.toList())
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, g.ownReads.get())
+            assertEquals("the reader wrote to Room", expected, dump(g.db))
+        }) {
+            mapping.release()
             stop(collector, "the collector")
         }
     }
@@ -820,7 +1134,7 @@ class OtherReaderViewModelTest {
             val attempt = vm.attempt!!
             runMain(main, "setup: the held attempt never completed") { attempt.isCompleted }
             main.scheduler.runCurrent()
-            assertFalse("a reoffer revived a held read", messagesGets().any { "offset=500" in it })
+            assertEquals("a reoffer revived a held read", listOf(target(0), L0, L0), g.requests.toList())
             assertEquals("a reoffer revived a held read", ReaderBody.Withdrawn, vm.state.value.body)
             assertTrue("a reoffer revived a held read", seen.none { it.body is ReaderBody.Shown })
             assertNotSame("a reoffer kept the old handle", refF, withContext(Dispatchers.Default) { entry(g.idx, "tip-f") }.ref)
@@ -843,7 +1157,7 @@ class OtherReaderViewModelTest {
         g.repo.refreshSessions()
         until(vm, "a changed source kept the transcript") { it.title == "" && it.body == ReaderBody.Withdrawn }
         quiet300ms()
-        assertEquals("a changed source read again", listOf(target(0)), messagesGets())
+        assertEquals("a changed source read again", listOf(target(0), L0), g.requests.toList())
         assertEquals("the reader wrote to Room", setup, dump(g.db))
     }
 
@@ -858,7 +1172,7 @@ class OtherReaderViewModelTest {
         val after = until(vm, "a metadata change withdrew the page") { it.title == "Backup notes 2" }
         assertSame("a metadata change withdrew the page", (before.body as ReaderBody.Shown).items, (after.body as? ReaderBody.Shown)?.items)
         quiet300ms()
-        assertEquals("a metadata change withdrew the page", listOf(target(0)), messagesGets())
+        assertEquals("a metadata change withdrew the page", listOf(target(0), L0), g.requests.toList())
         assertEquals("the reader wrote to Room", setup, dump(g.db))
     }
 
@@ -880,13 +1194,49 @@ class OtherReaderViewModelTest {
             assertTrue("a withdrawn page kept its request open", joined)
             vm.retry()
             quiet300ms()
-            assertEquals("a withdrawn page read again", listOf(target(0)), messagesGets())
+            assertEquals("a withdrawn page read again", listOf(target(0), L0), g.requests.toList())
             assertEquals("the reader wrote to Room", setup, dump(g.db))
         }) {
             hold.release()
             hold.assertFinished()
             heldAttempt?.let { assertTrue("setup: the held attempt did not end", joinWithin10s(it)) }
         }
+    }
+
+    @Test
+    fun aDeniedPageNeverReadsAgain() = runBlocking<Unit> {
+        g.route(target(0), messages(rows(3)))
+        assertTrue("setup: the host did not end", within10s { hostJob.cancelAndJoin() })
+        val vm = vm()
+        assertTrue("setup: the unserved open did not end", joinWithin10s(vm.attempt!!))
+        until(vm, "setup: the unserved open was not denied") { it.title == "" && it.body == ReaderBody.Withdrawn }
+        hostJob = scope.launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { g.idx.host(online) }
+        assertTrue("setup: the denied offer was not retained", g.idx.admission.watch(refF).first() != null && !refF.lease.retired)
+        val served = withContext(Dispatchers.Default) { withTimeoutOrNull(10_000) { g.idx.admission.confirm(refF, refF.lease) } }
+        assertTrue("setup: the reattached host does not admit the offer", served == true)
+        val denied = vm.attempt
+        vm.retry()
+        assertSame("a denied page started another attempt", denied, vm.attempt)
+        quiet300ms()
+        assertEquals("a denied page read again", emptyList<String>(), g.requests.toList())
+        assertEquals("the reader wrote to Room", setup, dump(g.db))
+    }
+
+    @Test
+    fun aNewPageReadsAnOfferAnEarlierPageWasDenied() = runBlocking<Unit> {
+        g.route(target(0), messages(rows(3)))
+        assertTrue("setup: the host did not end", within10s { hostJob.cancelAndJoin() })
+        val denied = vm()
+        assertTrue("setup: the unserved open did not end", joinWithin10s(denied.attempt!!))
+        until(denied, "setup: the unserved open was not denied") { it.title == "" && it.body == ReaderBody.Withdrawn }
+        hostJob = scope.launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { g.idx.host(online) }
+        val reopened = vm()
+        assertTrue("setup: the new page's read did not end", joinWithin10s(reopened.attempt!!))
+        val shown = until(reopened, "a new page could not read a still offered chat") { it.body is ReaderBody.Shown }
+        assertEquals("a new page could not read a still offered chat", "Backup notes" to 3, shown.title to (shown.body as ReaderBody.Shown).items.size)
+        assertFalse("a denial retired the offer", refF.lease.retired)
+        assertEquals("a new page made other requests", listOf(target(0)), g.requests.toList())
+        assertEquals("the reader wrote to Room", setup, dump(g.db))
     }
 
     @Test
@@ -904,13 +1254,86 @@ class OtherReaderViewModelTest {
             hold.assertFinished()
             assertTrue("setup: the attempt did not end", joinWithin10s(vm.attempt!!))
             quiet300ms()
-            assertTrue("an ended page published", seen.none { it.body is ReaderBody.Shown })
-            assertEquals("an ended page read on", listOf(target(0)), messagesGets())
+            assertTrue("an ended page published", seen.none { it.body is ReaderBody.Shown } && vm.state.value.body !is ReaderBody.Shown)
+            assertEquals("an ended page read on", listOf(target(0)), g.requests.toList())
             assertEquals("the reader wrote to Room", setup, dump(g.db))
         }) {
             hold.release()
             stop(collector, "the state collector")
         }
+    }
+
+    @Test
+    fun anOpenPageLifetimePublishesItsPage() = runBlocking<Unit> {
+        val hold = hold()
+        g.routes[target(0)] = hold.answer { jsonResponse(messages(rows(3))) }
+        val vm = vm()
+        val seen = CopyOnWriteArrayList<ReaderUiState>()
+        val collector = record(vm, seen)
+        withCleanup({
+            assertTrue("setup: the first page was never requested", hold.awaitEntered())
+            hold.release()
+            hold.assertFinished()
+            assertTrue("setup: the attempt did not end", joinWithin10s(vm.attempt!!))
+            quiet300ms()
+            val shown = vm.state.value.body
+            assertTrue("an open page's publication was not recorded", shown is ReaderBody.Shown && seen.any { it.body === shown })
+            assertEquals("an open page read on", listOf(target(0)), g.requests.toList())
+            assertEquals("the reader wrote to Room", setup, dump(g.db))
+        }) {
+            hold.release()
+            stop(collector, "the state collector")
+        }
+    }
+
+    @Test
+    fun anEndedPageRequestsNoFurtherPage() = runBlocking<Unit> {
+        val life = ReadLife()
+        val hold = hold()
+        g.routes[target(0)] = hold.answer { jsonResponse(messages(rows(500))) }
+        g.route(target(500), messages(rows(1, from = 501))) // a valid second page: only the ended lifetime can stop it
+        val vm = vm(life = life)
+        val seen = CopyOnWriteArrayList<ReaderUiState>()
+        val collector = record(vm, seen)
+        withCleanup({
+            assertTrue("setup: the first page was never requested", hold.awaitEntered())
+            val ended = vm.attempt!!
+            life.end()
+            hold.release()
+            hold.assertFinished()
+            assertTrue("setup: the attempt did not end", joinWithin10s(ended))
+            assertTrue("setup: the host ended", hostJob.isActive)
+            assertFalse("setup: the lease ended", refF.lease.retired)
+            assertEquals("an ended page requested another page", listOf(target(0)), g.requests.toList())
+            vm.retry()
+            assertSame("an ended page started another attempt", ended, vm.attempt)
+            quiet300ms()
+            assertEquals("an ended page read again", listOf(target(0)), g.requests.toList())
+            assertTrue("an ended page showed its first page", seen.none { it.body is ReaderBody.Shown } && vm.state.value.body !is ReaderBody.Shown)
+            assertEquals("the reader wrote to Room", setup, dump(g.db))
+        }) {
+            hold.release()
+            stop(collector, "the state collector")
+        }
+    }
+
+    @Test
+    fun anOpenPageReadsOnAfterAHeldFullPage() = runBlocking<Unit> {
+        val hold = hold()
+        g.routes[target(0)] = hold.answer { jsonResponse(messages(rows(500))) }
+        g.route(target(500), messages(rows(1, from = 501)))
+        val vm = vm()
+        withCleanup({
+            assertTrue("setup: the first page was never requested", hold.awaitEntered())
+            val attempt = vm.attempt!!
+            hold.release()
+            hold.assertFinished()
+            assertTrue("setup: the attempt did not end", joinWithin10s(attempt))
+            assertEquals("an open page did not read on", listOf(target(0), target(500)), g.requests.toList())
+            val shown = until(vm, "an open page did not show its read") { it.body is ReaderBody.Shown }
+            assertEquals("an open page did not show its read", 501, (shown.body as ReaderBody.Shown).items.size)
+            assertEquals("the reader wrote to Room", setup, dump(g.db))
+        }) { hold.release() }
     }
 
     @Test

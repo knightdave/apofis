@@ -135,8 +135,8 @@ class OtherReadTest {
     /** The reader's GET of tip-f at [offset]. */
     private fun target(offset: Int) = "GET /api/sessions/tip-f/messages?limit=500&offset=$offset&order=oldest&include_compacted=true"
 
-    /** The body bytes the application read for [target]. */
-    private fun read(target: String) = counts[target]?.get() ?: 0L
+    /** The body bytes the application read for [target]; a request the counter never saw fails, it never counts as zero. */
+    private fun read(target: String): Long = counts[target]?.get() ?: throw AssertionError("setup: no byte counter for $target")
 
     @Test
     fun theTipIsCheckedOnEveryPage() = runBlocking<Unit> {
@@ -193,6 +193,7 @@ class OtherReadTest {
         val thrown = runCatching { reads.page(ref, ref.lease, 0, 65_536) }.exceptionOrNull()
         assertEquals("an oversized page was not refused as too large", ApiError.Http(413, null), thrown)
         assertTrue("the reader read past its cap", read(target(0)) <= 65_537 + 8_192)
+        assertTrue("the reader did not read the body up to its cap", read(target(0)) >= 65_537)
     }
 
     @Test
@@ -204,6 +205,7 @@ class OtherReadTest {
         val thrown = runCatching { reads.page(ref, ref.lease, 0, 65_536) }.exceptionOrNull()
         assertEquals("an oversized page was not refused as too large", ApiError.Http(413, null), thrown)
         assertTrue("the reader read past its cap", read(target(0)) <= 65_537 + 8_192)
+        assertTrue("the reader did not read the body up to its cap", read(target(0)) >= 65_537)
     }
 
     @Test
@@ -221,6 +223,7 @@ class OtherReadTest {
         val thrown = runCatching { reads.page(ref, ref.lease, 0, 65_536) }.exceptionOrNull()
         assertEquals("an oversized page was not refused as too large", ApiError.Http(413, null), thrown)
         assertTrue("the reader read past its cap", read(target(0)) <= 65_537 + 8_192)
+        assertTrue("the reader did not read the body up to its cap", read(target(0)) >= 65_537)
     }
 
     @Test
@@ -228,10 +231,15 @@ class OtherReadTest {
         g.routes[target(0)] = { MockResponse.Builder().code(500).body("x".repeat(4 * 1024 * 1024)).build() }
         assertEquals("a 500 was not Http 500", ApiError.Http(500, null), runCatching { reads.page(ref, ref.lease, 0, 65_536) }.exceptionOrNull())
         assertEquals("the reader read a non-OK body", 0L, read(target(0)))
-        g.routes[target(0)] = { MockResponse.Builder().code(401).build() }
+        counts.clear()
+        g.routes[target(0)] = { MockResponse.Builder().code(401).body("x".repeat(4 * 1024 * 1024)).build() }
         assertEquals("a 401 was not Unauthorized", ApiError.Unauthorized, runCatching { reads.page(ref, ref.lease, 0, 65_536) }.exceptionOrNull())
-        g.routes[target(0)] = { MockResponse.Builder().code(404).build() }
+        assertEquals("the reader read a 401 body", 0L, read(target(0)))
+        counts.clear()
+        g.routes[target(0)] = { MockResponse.Builder().code(404).body("x".repeat(4 * 1024 * 1024)).build() }
         assertEquals("a 404 was not NotFound", ApiError.NotFound, runCatching { reads.page(ref, ref.lease, 0, 65_536) }.exceptionOrNull())
+        assertEquals("the reader read a 404 body", 0L, read(target(0)))
+        counts.clear()
         g.routes[target(0)] = { MockResponse.Builder().code(204).build() }
         assertEquals("a 204 was not Http 204", ApiError.Http(204, null), runCatching { reads.page(ref, ref.lease, 0, 65_536) }.exceptionOrNull())
         assertEquals("the reader read a non-OK body", 0L, read(target(0)))

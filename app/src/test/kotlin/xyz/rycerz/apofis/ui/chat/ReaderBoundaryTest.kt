@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -85,9 +86,10 @@ private val DENIED: List<Class<*>> = listOf(
  * ones left out), descending into each value of such a class, except a HermesApi, which is recorded and not descended;
  * (2) the elements of an Iterable or an Array and the keys and values of a Map, each recorded and walked by the same rules;
  * (3) the current value of a StateFlow, recorded and walked; (4) every other object is an opaque leaf, recorded and not
- * descended. Fields named ref, then admission, come first and the rest follow by name, so neither the walk's priority nor its
- * result depends on the order reflection returns them. Evidence about the objects this code builds, not a sandbox against
- * reflection.
+ * descended. An object of an application class is walked by (1) as well when it is also an Iterable, an Array, a Map or a
+ * StateFlow, after its elements or value. Fields named ref, then admission, come first and the rest follow by name, so
+ * neither the walk's priority nor its result depends on the order reflection returns them. Evidence about the objects this
+ * code builds, not a sandbox against reflection.
  */
 internal fun reachable(root: Any, prefix: String = ""): List<Pair<String, Any>> = Walk().apply { from(root, prefix) }.found
 
@@ -129,9 +131,10 @@ private class Walk {
                 entry.key?.let { meet(it, "$path[$i]") }
                 entry.value?.let { meet(it, "$path[$i]") }
             }
-            else -> if (value.javaClass.name.startsWith(APP)) {
-                for (field in fieldsOf(value.javaClass)) field.get(value)?.let { meet(it, if (path.isEmpty()) field.name else "$path.${field.name}") }
-            }
+        }
+        // An application class is walked by its fields as well, whatever else it is: a flow or a collection can hold more.
+        if (value.javaClass.name.startsWith(APP)) {
+            for (field in fieldsOf(value.javaClass)) field.get(value)?.let { meet(it, if (path.isEmpty()) field.name else "$path.${field.name}") }
         }
     }
 }
@@ -158,8 +161,14 @@ private fun typesOf(type: Class<*>): Set<Class<*>> {
     return out
 }
 
-/** [file]'s text with its comments removed: block comments first, then line comments. */
-private fun codeOf(file: File): String = file.readText().replace(Regex("/\\*[\\s\\S]*?\\*/"), " ").replace(Regex("//[^\n]*"), "")
+/** [text] with its comments removed: block comments first, then line comments. */
+private fun stripped(text: String): String = text.replace(Regex("/\\*[\\s\\S]*?\\*/"), " ").replace(Regex("//[^\n]*"), "")
+
+/** [file]'s text with its comments removed. */
+private fun codeOf(file: File): String = stripped(file.readText())
+
+/** A call of [name], with any whitespace before its parenthesis, in text whose comments are removed. */
+private fun callOf(name: String) = Regex("\\b" + Regex.escape(name) + "\\s*\\(")
 
 private fun wholeWord(word: String) = Regex("\\b" + Regex.escape(word) + "\\b")
 
@@ -172,6 +181,13 @@ class ReaderBoundaryTest {
     private class Holder(val index: Any)
 
     private class Box(val value: Any)
+
+    /** An application flow by delegation with a harmless value: what it must not hold is only in its own field. */
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+    private class FlowPort(private val held: Any) : StateFlow<Int> by MutableStateFlow(0)
+
+    /** An application list by delegation, empty: what it must not hold is only in its own field. */
+    private class ListPort(private val held: Any) : List<Int> by emptyList<Int>()
 
     /**
      * One graph shaped as the index's refresh tests build it: its server records every request as "<METHOD> <target>" and
@@ -258,6 +274,8 @@ class ReaderBoundaryTest {
         assertTrue("the walker missed an index in a collection", "the reader can reach OtherIndex at index[0].value" in denied(reachable(Holder(listOf(Box(idx))))))
         assertTrue("the walker missed an index in a flow's value", "the reader can reach OtherIndex at index.value.value" in denied(reachable(Holder(MutableStateFlow(Box(idx))))))
         assertTrue("the walker ignored its prefix", "the reader can reach OtherIndex at source.index.value" in denied(reachable(Holder(Box(idx)), "source")))
+        assertTrue("the walker missed an index in an application flow's field", "the reader can reach OtherIndex at index.held" in denied(reachable(Holder(FlowPort(idx)))))
+        assertTrue("the walker missed an index in an application list's field", "the reader can reach OtherIndex at index.held" in denied(reachable(Holder(ListPort(idx)))))
     }
 
     @Test
@@ -285,7 +303,7 @@ class ReaderBoundaryTest {
         for (word in ownWritePath) assertFalse("OtherReaderViewModel.kt names $word", wholeWord(word).containsMatchIn(viewModel))
         val handles = listOf("OtherRef", "OtherEntry", "OtherLease").map(::wholeWord)
         val ownKeys = listOf("requestSegment", "ClaimedEntry", "sessionKeyOf", "resolveKey", "requireAppKey", "findByAnyId", "lineageIds").map(::wholeWord) +
-            listOf(Regex("\\bOtherRef\\("), Regex("\\bOtherLease\\("))
+            listOf(callOf("OtherRef"), callOf("OtherLease"))
         var named = 0
         for (file in mainSources()) {
             val path = file.invariantSeparatorsPath
@@ -296,16 +314,26 @@ class ReaderBoundaryTest {
             assertTrue("$path can extract or refabricate an own key", ownKeys.none { it.containsMatchIn(code) })
         }
         assertTrue("setup: no production file outside the index and the transport names a handle", named > 0)
+        assertTrue("the constructor check missed a spaced call", ownKeys.any { it.containsMatchIn(stripped("val r = OtherRef (\"x\", lease, key)")) })
+        assertTrue("the constructor check missed a commented call", ownKeys.any { it.containsMatchIn(stripped("val l = OtherLease/* a token */(token)")) })
     }
 
     @Test
     fun onlyTheReadTransportTakesTheId() = runBlocking<Unit> {
         val sources = mainSources().associate { it.invariantSeparatorsPath to codeOf(it) }
+        val segment = callOf("requestSegment")
         assertEquals(
             "requestSegment is called outside the read transport",
-            setOf("$MAIN/sync/OtherIndex.kt", "$MAIN/sync/OtherRead.kt"),
-            sources.filterValues { "requestSegment(" in it }.keys,
+            mapOf("$MAIN/sync/OtherIndex.kt" to 1, "$MAIN/sync/OtherRead.kt" to 1),
+            sources.mapValues { (_, code) -> segment.findAll(code).count() }.filterValues { it > 0 },
         )
+        assertEquals("requestSegment is not declared once in the index", 1, Regex("\\bfun\\s+requestSegment\\s*\\(").findAll(sources.getValue("$MAIN/sync/OtherIndex.kt")).count())
+        val pageBody = sources.getValue("$MAIN/sync/OtherRead.kt")
+            .substringAfter("internal class ApiOtherReads(", "")
+            .substringAfter("override suspend fun page(", "")
+            .substringBefore("\n    }")
+        assertEquals("the read page must call requestSegment on its handle once", 1, Regex("\\bref\\s*\\.\\s*" + segment.pattern).findAll(pageBody).count())
+        assertEquals("the call count missed a repeated call", 2, segment.findAll(stripped("ref.requestSegment()\nref.requestSegment /* again */ ()")).count())
         assertEquals("ClaimedEntry left the index's file", setOf("$MAIN/sync/OtherIndex.kt"), sources.filterValues { wholeWord("ClaimedEntry").containsMatchIn(it) }.keys)
         assertEquals(
             "an entry exposes its raw ids",
