@@ -12,6 +12,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,9 +34,6 @@ internal data class Sighting(
     val hidden: Boolean, val archived: Boolean, val pinned: Boolean, val child: Boolean, val app: Boolean,
     val label: String, val messageCount: Int, val startedAt: Double, val lastActive: Double?,
 ) {
-    /** Every id this row advertises, as supplied: an empty root or alias is kept, so validation sees it. */
-    val ids: Set<String> get() = buildSet { add(id); root?.let(::add); addAll(lineage) }
-
     /** What two sightings of one id must agree on to be one identity; the other fields are metadata. */
     val identity: List<Any?> get() = listOf(source, root, lineage.toSet(), hidden, child, archived)
 }
@@ -50,7 +48,7 @@ internal fun SessionDto.sighting() = Sighting(
     id = id, root = lineageRootId, lineage = lineageIds, source = source,
     hidden = hidden, archived = archived, pinned = pinned,
     child = internalChild.let { it != null && it != JsonNull && it != JsonPrimitive(false) },
-    app = isAppSession(copy(hidden = false)), // the own pipeline's admission, unchanged: never an Other, hidden or not
+    app = isAppSession(copy(hidden = false, lineageIds = emptyList())) && lineageIds.none(::isReservedId),
     // The image-only hint title is no title (ChatRepository toEntity's rule), and the stub rule counts it as none.
     label = title?.takeUnless { it.startsWith("[Image attached") }?.takeIf { it.isNotBlank() } ?: titleFrom(preview.orEmpty()),
     messageCount = messageCount, startedAt = startedAt, lastActive = lastActive,
@@ -63,6 +61,21 @@ internal fun SessionDto.sighting() = Sighting(
  */
 private val NEWEST: Comparator<Sighting> =
     compareBy<Sighting>({ it.lastActive ?: it.startedAt }, { it.startedAt }, { it.messageCount }, { it.pinned }, { it.label }, { it.lastActive != null })
+
+/**
+ * Whether [s] repeats the identity of [old], a sighting already charged: [Sighting.identity] compared without copying the
+ * aliases of [s] (a set, so a permutation or a repeated alias is the same identity).
+ */
+private fun sameIdentity(old: Sighting, s: Sighting): Boolean {
+    if (s.source != old.source || s.root != old.root || s.hidden != old.hidden || s.child != old.child || s.archived != old.archived) return false
+    val aliases = old.lineage.toSet()
+    val met = HashSet<String>() // only aliases of [old]: never larger than its charged set
+    for (alias in s.lineage) {
+        if (alias !in aliases) return false
+        met += alias
+    }
+    return met.size == aliases.size
+}
 
 /** The reader's additional bookkeeping limits per refresh. */
 internal const val READER_MAX_IDENTITIES = 25_000
@@ -130,35 +143,40 @@ internal class Sightings(
             when {
                 old == null -> {
                     if (byId.size >= maxIdentities) throw Overflow
-                    val ids = s.ids
-                    charge(ids.size) { size -> size(s.id) + size(s.root.orEmpty()) + s.lineage.sumOf(size) + size(s.source) + size(s.label) }
-                    byId[s.id] = Seen(s, false, LinkedHashSet(ids))
-                }
-                old.disputed || old.shown.identity != s.identity -> {
-                    old.disputed = true
-                    for (id in s.ids) if (id !in old.ids) {
-                        charge(1) { size -> size(id) }
-                        old.ids += id // the one union of this id, in place
+                    charge(0) { size -> size(s.id) + size(s.root.orEmpty()) + size(s.source) + size(s.label) }
+                    val ids = LinkedHashSet<String>()
+                    claim(ids, s.id)
+                    s.root?.let { claim(ids, it) } // an empty root or alias is kept, so validation sees it
+                    val aliases = LinkedHashSet<String>()
+                    for (alias in s.lineage) {
+                        charge(0) { size -> size(alias) } // count every occurrence
+                        claim(ids, alias)
+                        aliases += alias
                     }
+                    byId[s.id] = Seen(s.copy(lineage = aliases.toList()), false, ids)
+                }
+                old.disputed || !sameIdentity(old.shown, s) -> {
+                    old.disputed = true
+                    s.root?.let { unite(old.ids, it) }
+                    for (alias in s.lineage) unite(old.ids, alias) // the one union of this id, in place
                 }
                 NEWEST.compare(s, old.shown) > 0 -> {
                     charge(0) { size -> size(s.label) }
-                    old.shown = s
+                    old.shown = old.shown.copy(pinned = s.pinned, label = s.label, messageCount = s.messageCount, startedAt = s.startedAt, lastActive = s.lastActive)
                 }
             }
         }
     }
 
     fun veto(dto: SessionDto) = guard {
-        for (id in listOfNotNull(dto.id, dto.lineageRootId) + dto.lineageIds) if (id !in vetoes) {
-            charge(1) { size -> size(id) }
-            vetoes += id
-        }
+        unite(vetoes, dto.id)
+        dto.lineageRootId?.let { unite(vetoes, it) }
+        for (id in dto.lineageIds) unite(vetoes, id)
     }
 
     /** Own claims of the rows read before and after the commit, charged before the set is built. */
     fun claimOwn(before: List<SessionEntity>, after: List<SessionEntity>) = guard {
-        for (r in before + after) {
+        for (rows in listOf(before, after)) for (r in rows) {
             charge(3 + r.lineageIds.count { it == ',' }) { size -> size(r.key) + size(r.currentId) + size(r.lineageIds) }
         }
         own = claimsOf(before) + claimsOf(after)
@@ -169,6 +187,22 @@ internal class Sightings(
         val offered = partition(byId.values, own, vetoes).map { Candidate(it, otherKey(it.shown.id)) }
         val keys = offered.groupingBy { it.key }.eachCount()
         return offered.filter { keys.getValue(it.key) == 1 }
+    }
+
+    /** One claim for [id], counted before it is added to [ids], unless [ids] holds it already; its text is charged by the caller. */
+    private fun claim(ids: MutableSet<String>, id: String) {
+        if (id !in ids) {
+            charge(1) { 0L }
+            ids += id
+        }
+    }
+
+    /** One claim and the text of [id], charged before it is added to [ids], unless [ids] holds it already. */
+    private fun unite(ids: MutableSet<String>, id: String) {
+        if (id !in ids) {
+            charge(1) { size -> size(id) }
+            ids += id
+        }
     }
 
     /**
@@ -324,8 +358,12 @@ class OtherPublication internal constructor(val version: Long, val entries: List
 class OtherAdmission internal constructor(private val publication: StateFlow<OtherPublication?>) {
     private class Ask(val ref: OtherRef, val lease: OtherLease, val reply: CompletableDeferred<Boolean>)
 
-    private val asks = Channel<Ask>(Channel.UNLIMITED)
+    // A question the channel handed to a host that was cancelled before taking it is denied by the channel itself.
+    private val asks = Channel<Ask>(Channel.UNLIMITED, onUndeliveredElement = { it.reply.complete(false) })
     private val serving = AtomicInteger()
+    private val book = Any() // guards shut and outstanding only: nothing is completed, sent, awaited or locked inside it
+    private var shut = false
+    private val outstanding = HashSet<Ask>() // unanswered questions whose callers have not left
 
     /** The entry [ref] names in the current publication, for display (repaint) only; never the permission for a read. */
     fun watch(ref: OtherRef): Flow<OtherEntry?> = publication.map { p -> p?.entries?.firstOrNull { it.ref === ref } }.distinctUntilChanged()
@@ -338,9 +376,19 @@ class OtherAdmission internal constructor(private val publication: StateFlow<Oth
     suspend fun confirm(ref: OtherRef, lease: OtherLease): Boolean {
         if (serving.get() == 0) return false
         val ask = Ask(ref, lease, CompletableDeferred())
-        if (asks.trySend(ask).isFailure) return false
-        if (serving.get() == 0) ask.reply.complete(false) // the last host left meanwhile: nobody will take it
-        return ask.reply.await()
+        synchronized(book) {
+            if (shut) return false
+            outstanding += ask
+        }
+        try {
+            ask.reply.invokeOnCompletion { synchronized(book) { outstanding.remove(ask) } }
+            if (asks.trySend(ask).isFailure) return false
+            if (serving.get() == 0) ask.reply.complete(false) // the last host left meanwhile: nobody will take it
+            val allowed = ask.reply.await()
+            return allowed && !lease.retired && synchronized(book) { !shut }
+        } finally {
+            synchronized(book) { outstanding -= ask } // answered, denied or given up by its caller: never kept past this call
+        }
     }
 
     /** Run by the index's host loop: answers every question in turn; a cancelled host denies the question it holds, and the last host to leave denies every waiting one. */
@@ -350,7 +398,10 @@ class OtherAdmission internal constructor(private val publication: StateFlow<Oth
         try {
             for (ask in asks) {
                 held = ask
-                ask.reply.complete(decide(ask.ref, ask.lease))
+                currentCoroutineContext().ensureActive()
+                val allowed = decide(ask.ref, ask.lease)
+                currentCoroutineContext().ensureActive()
+                ask.reply.complete(allowed)
                 held = null
             }
             awaitCancellation()
@@ -362,7 +413,12 @@ class OtherAdmission internal constructor(private val publication: StateFlow<Oth
 
     /** At the index's close: no question is taken again, and every waiting one is denied. */
     internal fun close() {
+        val unanswered = synchronized(book) {
+            shut = true
+            outstanding.toList().also { outstanding.clear() }
+        }
         asks.close()
+        unanswered.forEach { it.reply.complete(false) } // waiting, handed over or being decided: the first completion wins
         denyWaiting()
     }
 
@@ -494,15 +550,15 @@ class OtherIndex(private val db: AppDatabase) {
      * their own coroutines; ends only by cancellation. While attached it answers the port's questions, feeds connectivity
      * and samples own claims on every change of SessionEntity. When the last host leaves, the sample is unknown again.
      */
-    internal suspend fun host(connectivity: Flow<Boolean>): Nothing = coroutineScope {
-        synchronized(lock) { hosts++ }
-        try {
+    internal suspend fun host(connectivity: Flow<Boolean>): Nothing = try {
+        synchronized(lock) { hosts++ } // counted from here until every child of this host has ended
+        coroutineScope {
             launch(start = CoroutineStart.UNDISPATCHED) { connectivity.collect { onConnectivity(it) } }
             launch(start = CoroutineStart.UNDISPATCHED) { db.invalidationTracker.createFlow("SessionEntity").collect { sample() } }
             admission.serve { ref, lease -> decide(ref, lease) }
-        } finally {
-            synchronized(lock) { if (--hosts == 0) online = null }
         }
+    } finally {
+        synchronized(lock) { if (--hosts == 0) online = null } // after coroutineScope: no child of this host writes after it
     }
 
     /** A false, replayed or not, retires every lease at once; a true restores nothing (no fresh evidence). */
