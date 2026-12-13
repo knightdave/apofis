@@ -84,6 +84,13 @@ class OtherPartitionTest {
             "unpaired low surrogate in an alias" to dto("r6", lineage = listOf("ok6", "\uDC00x")),
         )
         for ((case, row) in cases) assertEquals("an unsafe or reserved id was offered: $case", emptySet<String>(), offered(seen(listOf(row))))
+        val competitor9 = dto("v9", root = "shared9")
+        assertEquals("a competitor of a reserved alias row was not offered alone", setOf("v9"), offered(seen(listOf(competitor9))))
+        assertEquals(
+            "a row with a reserved alias did not veto by a shared safe root",
+            emptySet<String>(),
+            offered(seen(listOf(competitor9, dto("r9", root = "shared9", lineage = listOf("apofis-push-9"))))),
+        )
     }
 
     @Test
@@ -142,6 +149,13 @@ class OtherPartitionTest {
         assertFalse("an internal child was offered: true", "k1" in offer)
         assertFalse("an internal child was offered: yes", "k2" in offer)
         assertTrue("a sighting whose child bit is false was not offered", "k3" in offer)
+        val competitor8 = dto("v8", root = "shared8")
+        assertEquals("a competitor of an internal child was not offered alone", setOf("v8"), offered(seen(listOf(competitor8))))
+        assertEquals(
+            "an internal child did not veto by a shared safe root",
+            emptySet<String>(),
+            offered(seen(listOf(competitor8, dto("k8", root = "shared8", child = "true")))),
+        )
     }
 
     @Test
@@ -278,5 +292,46 @@ class OtherPartitionTest {
         s.claimOwn(listOf(row("apofis-r")), listOf(row("apofis-s")))
         assertTrue("a broken bookkeeping kept a veto", s.vetoes.isEmpty())
         assertTrue("a broken bookkeeping kept an own claim", s.own.isEmpty())
+    }
+
+    @Test
+    fun aCompatibleRepeatKeepsItsChargedIdentity() {
+        val s = Sightings(maxPayload = 7).apply {
+            observe(listOf(dto("p", title = null, preview = null, lineage = listOf("a"), lastActive = 2.0))) // 5 bytes: p, a, cli
+            observe(listOf(dto("p", title = "N", preview = null, lineage = listOf("a", "a"), lastActive = 3.0))) // its label: 1
+            observe(listOf(dto("p", title = "Q", preview = null, lineage = List(1_000) { "a" }, lastActive = 4.0))) // 1: 7 of 7
+        }
+        assertFalse("an at-budget compatible repeat abandoned the snapshot", s.broken)
+        val one = s.all.single()
+        assertEquals("a compatible repeat retained aliases it was never charged for", listOf("a"), one.shown.lineage)
+        assertEquals("a compatible repeat did not show its newest metadata", "Q" to 4.0, one.shown.label to one.shown.lastActive)
+        assertEquals("a compatible repeat changed the claimed ids", setOf("p", "a"), one.ids)
+        assertEquals("a compatible repeat was not offered", setOf("p"), offered(s))
+        val compact = Sightings(maxPayload = 4).apply {
+            observe(listOf(dto("z", title = null, preview = null, lineage = List(1_000) { "" })))
+            observe(listOf(dto("z", title = null, preview = null, lineage = listOf(""))))
+        }
+        assertFalse("empty aliases consumed field bytes", compact.broken)
+        val kept = compact.all.single()
+        assertEquals("repeated empty aliases occupied more than one slot", listOf(""), kept.shown.lineage)
+        assertFalse("alias multiplicity disputed the identity", kept.disputed)
+        assertEquals("an empty alias was dropped before validation", setOf("z", ""), kept.ids)
+        assertTrue("an empty alias was accepted", offered(compact).isEmpty())
+    }
+
+    @Test
+    fun aDisputedUnionAbandonsTheSnapshotAtCapPlusOne() {
+        // Retained payload: u, R1 and cli: 6 bytes; the disputed repeat adds R2 and d0 to d9 only: 22 bytes.
+        val pages = listOf(
+            listOf(dto("u", root = "R1", title = null, preview = null)),
+            listOf(dto("u", root = "R2", lineage = (0 until 10).map { "d$it" }, title = null, preview = null)),
+        )
+        val atCap = Sightings(maxPayload = 28).apply { pages.forEach(::observe) }
+        assertFalse("an at-cap disputed union was abandoned", atCap.broken)
+        assertEquals("an at-cap disputed union lost an id", setOf("u", "R1", "R2") + (0 until 10).map { "d$it" }, atCap.all.single().ids)
+        assertTrue("an at-cap disputed union was not disputed", atCap.all.single().disputed)
+        val over = Sightings(maxPayload = 27).apply { pages.forEach(::observe) }
+        assertTrue("an over-cap disputed union kept its sightings", over.broken)
+        assertTrue("an over-cap disputed union did not release its sightings", over.all.isEmpty())
     }
 }
