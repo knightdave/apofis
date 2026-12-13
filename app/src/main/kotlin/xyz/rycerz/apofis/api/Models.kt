@@ -8,6 +8,7 @@ import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -32,6 +33,9 @@ data class SessionDto(
     @SerialName("_lineage_ids") val lineageIds: List<String> = emptyList(),
     @SerialName("parent_session_id") val parentSessionId: String? = null,
     @SerialName("end_reason") val endReason: String? = null,
+    // The server's delegate-child bit (api_server.py _session_response), read by the reader's partition only. Raw
+    // JSON: no value of it can fail the decoding the own pipeline does today.
+    @SerialName("is_internal_child") val internalChild: JsonElement? = null,
 )
 
 @Serializable

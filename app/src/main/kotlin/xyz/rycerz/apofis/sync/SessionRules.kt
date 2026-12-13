@@ -2,6 +2,7 @@ package xyz.rycerz.apofis.sync
 
 import java.util.UUID
 import xyz.rycerz.apofis.api.SessionDto
+import xyz.rycerz.apofis.db.SessionEntity
 
 private const val TITLE_LIMIT = 60
 
@@ -20,6 +21,32 @@ fun isAppSession(dto: SessionDto): Boolean =
         (listOf(sessionKeyOf(dto), dto.id) + dto.lineageIds).none(::isReservedId)
 
 fun sessionKeyOf(dto: SessionDto): String = dto.lineageRootId ?: dto.id
+
+/**
+ * An id the reader may claim or request: one non-empty path segment of well-formed UTF-16
+ * (no unpaired surrogate), not . or .., no slash, backslash or comma, never reserved. Never normalized: a bad id is
+ * rejected, not repaired, before any tip, root or alias is hashed or addressed.
+ */
+internal fun isSafeId(id: String) =
+    id.isNotEmpty() && id != "." && id != ".." && '/' !in id && '\\' !in id && ',' !in id && !isReservedId(id) && wellFormed(id)
+
+/** No unpaired surrogate: UTF-8 encoding would replace one before the GET, so the request would name another id. */
+private fun wellFormed(s: String): Boolean {
+    var i = 0
+    while (i < s.length) {
+        val c = s[i]
+        when {
+            c.isHighSurrogate() -> if (i + 1 < s.length && s[i + 1].isLowSurrogate()) i += 2 else return false
+            c.isLowSurrogate() -> return false
+            else -> i++
+        }
+    }
+    return true
+}
+
+/** Every id own [rows] claim: key, current id and each stored lineage id, locals, hidden, archived and retained rows included. */
+internal fun claimsOf(rows: List<SessionEntity>): Set<String> =
+    rows.flatMapTo(HashSet()) { r -> listOf(r.key, r.currentId) + r.lineageIds.split(',').filter { it.isNotEmpty() } }
 
 /** Keys of temporary chats: ordinary stored chats, deleted when the user leaves them in the app. */
 const val TEMPORARY_PREFIX = "apofis-tmp-"
