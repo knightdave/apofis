@@ -58,6 +58,17 @@ data class MessageDto(
 @Serializable
 data class MessagePage(@SerialName("session_id") val sessionId: String, @SerialName("data") val messages: List<MessageDto>)
 
+/** The reader's page: MessagePage plus the server's pagination echo, checked by the adapter when present. */
+@Serializable
+internal data class ReadMessagesDto(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("data") val messages: List<MessageDto>,
+    val pagination: JsonObject? = null,
+)
+
+/** One reader page as decoded; [pagination] as sent (a present field keeps a present null); [bytes]: the decoded body's size. */
+class ReadMessages(val sessionId: String, val messages: List<MessageDto>, val pagination: JsonObject?, val bytes: Long)
+
 @Serializable
 data class RunStart(@SerialName("run_id") val runId: String, val replayed: Boolean = false)
 
