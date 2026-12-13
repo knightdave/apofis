@@ -31,6 +31,7 @@ import xyz.rycerz.apofis.sync.OtherRef
 import xyz.rycerz.apofis.sync.READ_BUDGET_BYTES
 import xyz.rycerz.apofis.sync.READ_MAX_PAGES
 import xyz.rycerz.apofis.sync.READ_PAGE
+import xyz.rycerz.apofis.sync.ReadPage
 
 enum class ReadFailure { UNREACHABLE, KEY_REJECTED, SERVER, GONE, CHANGED }
 
@@ -66,7 +67,8 @@ data class ReaderUiState(val title: String, val body: ReaderBody)
  * The whole read of [ref] under [tag]: a current decision before and after every page and
  * after mapping, at most [READ_MAX_PAGES] pages of [READ_PAGE] rows, success only on a short page, every page's bytes counted
  * against [budget]; then the complete rows mapped on [mapping] by buildTranscript (no bindings, cuts, pending rows, outcomes
- * or live state), refused when two items share a key (counted on [mapping] too). Never a partial result.
+ * or live state), refused when two items share a key (counted on [mapping] too). Never a partial result. A denial wins over
+ * a page's error and over duplicate keys, and no page is requested once [tag]'s page lifetime has ended.
  */
 internal suspend fun readOther(
     ref: OtherRef, tag: ReadTag, admission: OtherAdmission, source: OtherReadSource, mapping: CoroutineContext, budget: Long = READ_BUDGET_BYTES,
@@ -77,25 +79,26 @@ internal suspend fun readOther(
     for (page in 1..READ_MAX_PAGES + 1) {
         if (page > READ_MAX_PAGES) return ReaderBody.TooLarge // 100 full pages: never a 101st request, never a cut success
         if (!admission.confirm(ref, lease)) return ReaderBody.Withdrawn
-        val got = try {
-            source.page(ref, lease, rows.size, left)
+        if (!tag.life.isOpen) return ReaderBody.Withdrawn // read on Main right after the decision: an ended page starts no request
+        val answer: Result<ReadPage> = try {
+            Result.success(source.page(ref, lease, rows.size, left))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return failureOf(e)
+            Result.failure(e) // mapped only after the decision below: a denial wins over an error
         }
-        if (!admission.confirm(ref, lease)) return ReaderBody.Withdrawn // changed while in flight: its rows are dropped
+        if (!admission.confirm(ref, lease)) return ReaderBody.Withdrawn // changed while in flight: its rows or its error are dropped
+        val got = answer.getOrElse { return failureOf(it) }
         left -= got.bytes
         rows += got.messages
         if (got.messages.size < READ_PAGE) break
     }
     val items = withContext(mapping) { buildTranscript(rows).takeIf { all -> all.mapTo(HashSet()) { it.key }.size == all.size } }
-        ?: return ReaderBody.Failed(ReadFailure.SERVER)
-    if (!admission.confirm(ref, lease)) return ReaderBody.Withdrawn // after mapping, before the result
-    return ReaderBody.Shown(items, tag)
+    if (!admission.confirm(ref, lease)) return ReaderBody.Withdrawn // after mapping, before the result: a denial wins over duplicate keys
+    return if (items == null) ReaderBody.Failed(ReadFailure.SERVER) else ReaderBody.Shown(items, tag)
 }
 
-private fun failureOf(e: Exception): ReaderBody = when (e) {
+private fun failureOf(e: Throwable): ReaderBody = when (e) {
     is ApiError.Http -> if (e.status == 413) ReaderBody.TooLarge else ReaderBody.Failed(ReadFailure.SERVER)
     is ApiError.Network -> ReaderBody.Failed(ReadFailure.UNREACHABLE)
     ApiError.Unauthorized -> ReaderBody.Failed(ReadFailure.KEY_REJECTED)
@@ -153,7 +156,7 @@ class OtherReaderViewModel(
         load()
     }
 
-    /** The page's Retry, for a live offer's transport or tip failure; after a retirement it reads nothing. */
+    /** The page's Retry, for a live offer's transport or tip failure; after a retirement (a denial included) or once the page has ended, it reads nothing. */
     fun retry() = load()
 
     private fun retire(next: ReaderBody) {
@@ -167,7 +170,7 @@ class OtherReaderViewModel(
     }
 
     private fun load() {
-        if (retired) return
+        if (retired || !life.isOpen) return // an ended page starts no attempt, even for a Retry queued before its end
         body.value = ReaderBody.Loading // first: the shown attempt stops being actionable before its job is cancelled
         attempt?.cancel()
         val tag = ReadTag(++attempts, ref.lease, life)
@@ -175,7 +178,10 @@ class OtherReaderViewModel(
             val next = readOther(ref, tag, admission, source, mapping)
             ensureActive()
             // The commit decision, on Main with the write: this attempt, its live lease and the open page, compared now.
-            if (tag.attempt == attempts && tag.live && !retired) body.value = next
+            if (tag.attempt == attempts && tag.live && !retired) {
+                if (next == ReaderBody.Withdrawn) retired = true // a denial retires the page for good: no later Retry reads
+                body.value = next
+            }
         }
     }
 
