@@ -62,14 +62,14 @@ internal fun isBeingDeleted(sessionKey: String): Boolean = sessionKey in deletin
 internal data class Holds(val keys: Set<String> = emptySet(), val generation: Long = 0)
 
 // Fresh chats a share step is still deciding (insert, claim, fill, or the compensation of a lost claim): no destination
-// lookup of any drawer, of any graph, may open one (B2N). In memory and process-wide, like [deleting]; replaced whole,
+// lookup of any drawer, of any graph, may open one. In memory and process-wide, like [deleting]; replaced whole,
 // under [holdsLock], so a reader sees one consistent value.
 @Volatile private var holds = Holds()
 private val holdsLock = Any()
 
 /**
  * The drawer's share step, before its insert: holds [key] for this caller alone. False, with nothing changed, when [key]
- * is already held: registration is ownership, not `+=`, so a loser can never release a winner's hold (review 3 I01).
+ * is already held: registration is ownership, not `+=`, so a loser can never release a winner's hold.
  */
 internal fun tryHoldProvisional(key: String): Boolean = synchronized(holdsLock) {
     if (key in holds.keys) return false
@@ -85,7 +85,7 @@ internal fun settleProvisional(key: String): Unit = synchronized(holdsLock) {
 /** True while a share step holds [key]. */
 internal fun isProvisional(key: String): Boolean = key in holds.keys
 
-/** The holds now: a lookup takes them before its authoritative read and compares the generation after it (review 3 I01). */
+/** The holds now: a lookup takes them before its authoritative read and compares the generation after it. */
 internal fun provisionalHolds(): Holds = holds
 
 private val destinations = Mutex()
@@ -98,7 +98,7 @@ private class Ineligible : Exception()
 /** For the send pipeline: runs [block] under the repository lock (taken after SendQueue's own lock, never before). */
 internal suspend fun <T> withRepositoryLock(block: suspend () -> T): T = lock.withLock { block() }
 
-/** One read of the drawer's list (B1): [rows] as SessionDao.listing gave them; [stamp] was taken just before the read began. */
+/** One read of the drawer's list: [rows] as SessionDao.listing gave them; [stamp] was taken just before the read began. */
 data class ListRead(val stamp: Long, val rows: List<SessionListing>)
 
 /**
@@ -109,6 +109,8 @@ data class ListRead(val stamp: Long, val rows: List<SessionListing>)
  * [active] turns false when the app switches servers: mutating calls then throw IllegalStateException("closed") and
  * sync calls return without touching rows, each checked inside the lock before every request and first write.
  * [afterDelete] runs after each [delete] that removed the chat's rows, outside the lock, and must return at once.
+ * [others] receives every list sighting and exact reply as observations and is published after each committed refresh; it
+ * never changes what this class requests or writes.
  */
 class ChatRepository(
     private val api: HermesApi,
@@ -117,6 +119,7 @@ class ChatRepository(
     private val sendQueue: SendQueue? = null,
     private val active: () -> Boolean = { true },
     private val afterDelete: () -> Unit = {},
+    private val others: OtherIndex? = null,
 ) {
     private val sessionDao = db.sessionDao()
 
@@ -137,9 +140,9 @@ class ChatRepository(
     fun session(sessionKey: String): Flow<SessionEntity?> = sessionDao.observeOne(sessionKey).distinctUntilChanged()
 
     /**
-     * The drawer's list (B1): SessionDao.listing read at start, after every change of a table it reads (LISTING_TABLES)
+     * The drawer's list: SessionDao.listing read at start, after every change of a table it reads (LISTING_TABLES)
      * and after each value of [again]. One read at a time; changes during a read give one more read after it. Each read
-     * carries [stamp], taken just before it began: a larger stamp is a read that began later (B2H orders reads by it).
+     * carries [stamp], taken just before it began: a larger stamp is a read that began later (the drawer orders reads by it).
      */
     fun listReads(again: Flow<Unit>, stamp: () -> Long): Flow<ListRead> =
         merge(db.invalidationTracker.createFlow(*LISTING_TABLES), again).conflate().map {
@@ -190,84 +193,114 @@ class ChatRepository(
     }
 
     /**
-     * [onCached] gets every cached chat's key once the list is stored, still under the lock, so no chat is created
-     * meanwhile, and in the same Room transaction as the read of those keys: [deleteNeverSent] replaces a chat without
-     * the lock, so the composer must prune exactly the keys that were read, never a snapshot older than a replacement.
+     * [onCached] gets every cached chat's key once the list is stored, still under the lock and in the same Room transaction
+     * as the read of those keys: [deleteNeverSent] replaces a chat without the lock, so the composer must prune exactly the
+     * keys that were read, never a snapshot older than a replacement. [others] gets every list sighting before the first-wins
+     * map and every exact reply as a veto; it is published after the transaction while the connection is open, and any other
+     * end of the refresh clears it. Every lease the refresh retired or found still pending is drained after the lock is
+     * released.
      */
-    suspend fun refreshSessions(onCached: (Set<String>) -> Unit = {}): Unit = lock.withLock {
-        val listed = LinkedHashMap<String, SessionDto>() // the first answer for each id seen in this refresh
-        var offset = 0
-        var evict = true
-        for (pages in 1..MAX_PAGES + 1) {
-            if (pages > MAX_PAGES) throw ApiError.Protocol
-            if (!active()) return@withLock
-            val page = api.listSessions(SESSION_PAGE, offset)
-            if (page.hasMore && page.data.isEmpty()) throw ApiError.Protocol // the rest of the list would be lost
-            val seen = listed.size
-            page.data.forEach { listed.getOrPut(it.id) { it } }
-            // A full page of ids already seen (200 or more pins fill every page): stop, and keep every unlisted chat.
-            if (page.data.size >= SESSION_PAGE && listed.size == seen) {
-                evict = false
-                break
-            }
-            // Hermes pages a recency window of SESSION_PAGE rows and appends the pinned chats outside it to every page,
-            // and its has_more ignores pins inside the window. So step by the window, and stop only at a page that
-            // cannot have been a full window (fewer rows, pins included): a list stopped early would evict real chats.
-            if (!page.hasMore && page.data.size < SESSION_PAGE) break
-            offset += SESSION_PAGE
-        }
-        val cached = sessionDao.all()
-        val index = HashMap<String, SessionEntity>()
-        cached.forEach { row -> (row.lineage() + row.currentId + row.key).forEach { index[it] = row } }
-        fun cachedFor(dto: SessionDto) = (listOf(sessionKeyOf(dto), dto.id) + dto.lineageIds).firstNotNullOfOrNull { index[it] }
+    suspend fun refreshSessions(onCached: (Set<String>) -> Unit = {}) {
+        val retired = RetiredLeases() // what this refresh retires or carries under the lock, drained once the lock is released
+        try {
+            lock.withLock {
+                val sightings = others?.let { Sightings() }
+                val ticket = others?.begin() ?: 0L // a known loss of connectivity after this point lets this refresh publish nothing
+                var published = false
+                try {
+                    val listed = LinkedHashMap<String, SessionDto>() // the first answer for each id seen in this refresh
+                    var offset = 0
+                    var evict = true
+                    for (pages in 1..MAX_PAGES + 1) {
+                        if (pages > MAX_PAGES) throw ApiError.Protocol
+                        if (!active()) return@withLock
+                        val page = api.listSessions(SESSION_PAGE, offset)
+                        if (page.hasMore && page.data.isEmpty()) throw ApiError.Protocol // the rest of the list would be lost
+                        sightings?.observe(page.data) // before getOrPut keeps only the first; the repeated last window too
+                        val seen = listed.size
+                        page.data.forEach { listed.getOrPut(it.id) { it } }
+                        // A full page of ids already seen (200 or more pins fill every page): stop, and keep every unlisted chat.
+                        if (page.data.size >= SESSION_PAGE && listed.size == seen) {
+                            evict = false
+                            break
+                        }
+                        // Hermes pages a recency window of SESSION_PAGE rows and appends the pinned chats outside it to every page,
+                        // and its has_more ignores pins inside the window. So step by the window, and stop only at a page that
+                        // cannot have been a full window (fewer rows, pins included): a list stopped early would evict real chats.
+                        if (!page.hasMore && page.data.size < SESSION_PAGE) break
+                        offset += SESSION_PAGE
+                    }
+                    val cached = sessionDao.all()
+                    val index = HashMap<String, SessionEntity>()
+                    cached.forEach { row -> (row.lineage() + row.currentId + row.key).forEach { index[it] = row } }
+                    fun cachedFor(dto: SessionDto) = (listOf(sessionKeyOf(dto), dto.id) + dto.lineageIds).firstNotNullOfOrNull { index[it] }
 
-        val visible = mutableListOf<SessionEntity>()
-        val hidden = mutableListOf<SessionEntity>()
-        fun take(dto: SessionDto, row: SessionEntity?) {
-            if (isAppSession(dto)) {
-                visible += dto.toEntity(row)
-            } else if (row != null && dto.hidden && isAppSession(dto.copy(hidden = false))) {
-                hidden += dto.toEntity(row).copy(hidden = true)
+                    val visible = mutableListOf<SessionEntity>()
+                    val hidden = mutableListOf<SessionEntity>()
+                    fun take(dto: SessionDto, row: SessionEntity?) {
+                        if (isAppSession(dto)) {
+                            visible += dto.toEntity(row)
+                        } else if (row != null && dto.hidden && isAppSession(dto.copy(hidden = false))) {
+                            hidden += dto.toEntity(row).copy(hidden = true)
+                        }
+                    }
+                    listed.values.forEach { take(it, cachedFor(it)) }
+                    val listedKeys = (visible + hidden).mapTo(HashSet()) { it.key }
+                    val unlisted = cached.filter { it.existsOnServer && it.key !in listedKeys }
+                    // The list never returns archived chats, so each one known locally is read by id. A chat the DAO keeps
+                    // for unsent work is read too, since the list also omits hidden chats.
+                    // No cap: only chats with a pending send or an active run are retained, and those are few by nature.
+                    val retained = sessionDao.retainedKeys().toHashSet()
+                    for (row in unlisted.filter { it.archived || it.key in retained }) {
+                        if (!active()) return@withLock
+                        val dto = try {
+                            api.getSession(row.currentId)
+                        } catch (_: ApiError.NotFound) {
+                            hidden += row.copy(hidden = true) // gone from the server: written only if the DAO keeps it
+                            continue
+                        }
+                        sightings?.veto(dto) // an exact reply only vetoes; it never mints an entry or gives a label
+                        take(dto, row)
+                    }
+                    db.withTransaction {
+                        if (!active()) return@withTransaction
+                        val rows = visible.distinctBy { it.key }
+                        if (evict) sessionDao.replaceServerSessions(rows) else sessionDao.upsertAll(rows)
+                        // A hidden chat survives only while the DAO keeps it for unsent work; its transcript goes at once.
+                        for (row in hidden) {
+                            if (sessionDao.get(row.key) == null) continue
+                            sessionDao.upsert(row)
+                            sessionDao.deleteMessages(row.key)
+                            sessionDao.deleteReplyOutcomes(row.key)
+                        }
+                    }
+                    if (active()) {
+                        // One transaction: [deleteNeverSent] inserts a replacement without the lock, and a key set read apart from
+                        // the pruning could drop the revision of a replacement the chat screen has drawn already (its first edit
+                        // would be dropped as stale). [onCached] only prunes in memory, so nothing waits while the write lock is
+                        // held.
+                        var after: List<SessionEntity>? = null
+                        db.withTransaction {
+                            if (active()) {
+                                val rows = sessionDao.all() // the one read, inside the transaction the base has here
+                                onCached(rows.mapTo(HashSet()) { it.key })
+                                after = rows
+                            }
+                        }
+                        refreshes.update { it + 1 }
+                        // after the commit, still under the lock, while open; own claims before and after it (an evicted row too)
+                        val sample = after
+                        if (sample != null && others != null && sightings != null) {
+                            sightings.claimOwn(cached, sample)
+                            published = others.publish(sightings, ticket, active, retired)
+                        }
+                    }
+                } finally {
+                    if (!published) others?.clear(retired) // failed, cancelled, closed, overflowed or unpublished: no Other to open
+                }
             }
-        }
-        listed.values.forEach { take(it, cachedFor(it)) }
-        val listedKeys = (visible + hidden).mapTo(HashSet()) { it.key }
-        val unlisted = cached.filter { it.existsOnServer && it.key !in listedKeys }
-        // The list never returns archived chats, so each one known locally is read by id. A chat the DAO keeps
-        // for unsent work is read too, since the list also omits hidden chats.
-        // No cap: only chats with a pending send or an active run are retained, and those are few by nature.
-        val retained = sessionDao.retainedKeys().toHashSet()
-        for (row in unlisted.filter { it.archived || it.key in retained }) {
-            if (!active()) return@withLock
-            val dto = try {
-                api.getSession(row.currentId)
-            } catch (_: ApiError.NotFound) {
-                hidden += row.copy(hidden = true) // gone from the server: written only if the DAO keeps it
-                continue
-            }
-            take(dto, row)
-        }
-        db.withTransaction {
-            if (!active()) return@withTransaction
-            val rows = visible.distinctBy { it.key }
-            if (evict) sessionDao.replaceServerSessions(rows) else sessionDao.upsertAll(rows)
-            // A hidden chat survives only while the DAO keeps it for unsent work; its transcript goes at once.
-            for (row in hidden) {
-                if (sessionDao.get(row.key) == null) continue
-                sessionDao.upsert(row)
-                sessionDao.deleteMessages(row.key)
-                sessionDao.deleteReplyOutcomes(row.key)
-            }
-        }
-        if (active()) {
-            // One transaction: [deleteNeverSent] inserts a replacement without the lock, and a key set read apart from
-            // the pruning could drop the revision of a replacement the chat screen has drawn already (its first edit
-            // would be dropped as stale). [onCached] only prunes in memory, so nothing waits while the write lock is
-            // held.
-            db.withTransaction {
-                if (active()) onCached(sessionDao.all().mapTo(HashSet()) { it.key })
-            }
-            refreshes.update { it + 1 }
+        } finally {
+            others?.settle(retired) // outside the repository lock: returns once no reader handoff of these leases is running
         }
     }
 

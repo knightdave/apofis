@@ -77,6 +77,7 @@ import xyz.rycerz.apofis.share.SHARE_NOTE_ORDER
 import xyz.rycerz.apofis.share.ShareIntent
 import xyz.rycerz.apofis.share.readShare
 import xyz.rycerz.apofis.sync.ChatRepository
+import xyz.rycerz.apofis.sync.OtherIndex
 import xyz.rycerz.apofis.sync.RunStarter
 import xyz.rycerz.apofis.sync.SendQueue
 import xyz.rycerz.apofis.sync.SendWorker
@@ -110,6 +111,8 @@ class Connected internal constructor(
     private val convert: suspend (Uri) -> Encoded = { error("no converter") },
     /** Decoded thumbnails of this connection's chats; dropped with it. */
     val thumbs: ThumbCache = ThumbCache(),
+    /** This connection's admission authority for other clients' chats: in memory, closed with the connection. */
+    val others: OtherIndex = OtherIndex(db),
 ) {
     private val liveApi = api
 
@@ -148,6 +151,7 @@ class Connected internal constructor(
 
     internal fun close() {
         open.set(false)
+        others.close()
         liveFollower.pauseAll()
         scope.cancel()
     }
@@ -674,7 +678,8 @@ class AppContainer(
             settle = { if (open.get()) follower.settle(it) }, readImage = imageStore::read, imageSize = imageStore::size,
             instructions = { if (connected.agentFiles?.readyNow() == true) RUN_INSTRUCTIONS_READY else RUN_INSTRUCTIONS },
         )
-        val repo = ChatRepository(api, db, System::currentTimeMillis, queue, active = open::get, afterDelete = { scope.launch { collectImages() } })
+        val others = OtherIndex(db)
+        val repo = ChatRepository(api, db, System::currentTimeMillis, queue, active = open::get, afterDelete = { scope.launch { collectImages() } }, others = others)
         val generation = epoch()
         follower = RunFollower(api, db, repo, runScope, onRunFinished = {
             if (open.get()) {
@@ -687,7 +692,7 @@ class AppContainer(
         return Connected(c, api, db, repo, queue, follower, open, runScope, composer, generation, imageStore, {
             startup.join() // the start-up sweep of decode temps finishes before the first conversion makes one
             convertImage(it)
-        }).also { connected = it }
+        }, others = others).also { connected = it }
     }
 }
 
