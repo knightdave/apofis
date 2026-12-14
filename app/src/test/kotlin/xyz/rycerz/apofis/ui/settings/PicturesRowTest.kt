@@ -378,6 +378,7 @@ class PicturesRowTest {
 
             restoration.emulateSavedInstanceStateRestore() // AppNav loads again before it shows Settings
             rule.waitUntil(10_000) { rule.onAllNodes(hasText("Pictures") and hasClickAction() and !inSheet).fetchSemanticsNodes().isNotEmpty() }
+            rule.waitUntil(10_000) { rule.onAllNodes(hasText(about) and inSheet).fetchSemanticsNodes().isNotEmpty() }
             sheetText(about).assertExists()
 
             checkAgain().performScrollTo().performClick()

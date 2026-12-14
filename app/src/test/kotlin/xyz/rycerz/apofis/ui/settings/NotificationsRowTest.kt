@@ -866,6 +866,9 @@ class NotificationsRowTest {
 
         restoration.emulateSavedInstanceStateRestore() // Settings is built again while the Off is held
         waitReady()
+        rule.waitUntil(WATCHDOG_MS) {
+            rule.onAllNodes(hasText(text(R.string.settings_notif_turn_off)) and hasAnyAncestor(hasTestTag(SHEET_TAG))).fetchSemanticsNodes().isNotEmpty()
+        }
         rule.onNode(hasText(text(R.string.settings_notif_turn_off)) and hasAnyAncestor(hasTestTag(SHEET_TAG))).assertIsNotEnabled() // Registering: the only action
         rule.onNode(hasText(text(R.string.settings_notif_turn_off)) and hasAnyAncestor(hasTestTag(SHEET_TAG))).performClick()
         assertTrue("no second dialog", rule.onAllNodes(hasText(text(R.string.settings_notif_turn_off_text))).fetchSemanticsNodes().isEmpty())
