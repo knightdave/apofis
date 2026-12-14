@@ -32,16 +32,21 @@ import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.testing.WorkManagerTestInitHelper
 import java.io.File
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.KeyGenerator
 import kotlin.time.Duration
@@ -159,6 +164,32 @@ abstract class ReaderRouteFixture {
 
     lateinit var server: MockWebServer
     lateinit var db: AppDatabase
+    private val drawerJobs = ConcurrentHashMap.newKeySet<Job>()
+    private var detachedCleanly = false
+    private val roomPool = Executors.newFixedThreadPool(4)
+    private val pendingRoomWork = AtomicInteger()
+    private val roomFailure = AtomicReference<Throwable?>(null)
+
+    // Count submissions through return, including work enqueued by a running transaction.
+    private val roomWork = Executor { command ->
+        pendingRoomWork.incrementAndGet()
+        try {
+            roomPool.execute {
+                try {
+                    command.run()
+                } catch (t: Throwable) {
+                    roomFailure.compareAndSet(null, t)
+                    throw t
+                } finally {
+                    pendingRoomWork.decrementAndGet()
+                }
+            }
+        } catch (t: Throwable) {
+            pendingRoomWork.decrementAndGet()
+            roomFailure.compareAndSet(null, t)
+            throw t
+        }
+    }
     private var current by mutableStateOf<AppContainer?>(null)
     var container: AppContainer
         get() = checkNotNull(current) { "setup: no container" }
@@ -222,7 +253,7 @@ abstract class ReaderRouteFixture {
         server.start()
         val builder = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java).allowMainThreadQueries()
         configureDatabase(builder)
-        db = builder.build()
+        db = builder.setQueryExecutor(roomWork).setTransactionExecutor(roomWork).build()
         WorkManagerTestInitHelper.initializeTestWorkManager(app)
         container = newContainer()
         routes[L0] = { jsonResponse(page(listOf(listRow("apofis-a", source = "api_server", title = "Garden plans"), listRow("tip-f", title = "Backup notes")))) }
@@ -345,6 +376,7 @@ abstract class ReaderRouteFixture {
                     } else {
                         drawerOf(c, conn, ownerOf(conn), now = { clock }) // the production factory with the fixture's fixed clock, so later drawer changes reach this fixture unedited
                     }
+                    drawerJobs.add(drawer.viewModelScope.coroutineContext.job)
                     LaunchedEffect(drawer) { c.consumeTaps(conn, drawer::selectTapped) { taps++ } }
                     if (onChat) {
                         CompositionLocalProvider(LocalImageStore provides c.imageStore, LocalThumbCache provides conn.thumbs) {
@@ -505,10 +537,17 @@ abstract class ReaderRouteFixture {
 
     // ---- teardown
 
-    /** Ends the current container: every gate opened, the content removed, every owner cleared, its connection closed and its scope cancelled and joined. */
+    private fun awaitCleanup(message: String, done: () -> Boolean) {
+        val start = System.nanoTime()
+        waitFor(message) { done() }
+        assertTrue(message, System.nanoTime() - start < TimeUnit.SECONDS.toNanos(10))
+    }
+
+    /** Ends one graph. The next graph can reuse the database and its workers. */
     fun detach() {
         if (detached) return
         detached = true
+        detachedCleanly = false
         val c = current
         val failures = ArrayList<Throwable>()
         fun step(action: () -> Unit) {
@@ -523,12 +562,23 @@ abstract class ReaderRouteFixture {
             rule.runOnUiThread { mounted = false }
             rule.waitForIdle()
         }
-        step {
-            owners.values.forEach { it.viewModelStore.clear() }
-            owners.clear()
-        }
+        val graph = c?.scope?.coroutineContext?.job
+        step { check(drawerJobs.size == owners.size) { "teardown: missing or replaced drawer job" } }
+        owners.values.forEach { owner -> step { owner.viewModelStore.clear() } }
+        owners.clear()
         step { c?.connection?.value?.close() }
-        step { if (c != null) bounded { c.scope.coroutineContext.job.cancelAndJoin() } }
+        step { graph?.cancel() }
+        step {
+            awaitCleanup("teardown: a cleared drawer's work did not end") { drawerJobs.all { it.isCompleted } }
+        }
+        if (graph != null) step {
+            awaitCleanup("teardown: the container's work did not end") { graph.isCompleted }
+        }
+        step {
+            awaitCleanup("teardown: Room work did not finish") { pendingRoomWork.get() == 0 }
+        }
+        detachedCleanly = failures.isEmpty()
+        if (detachedCleanly) drawerJobs.clear()
         hostJobs.clear()
         hostOnline.clear()
         navs.clear()
@@ -560,8 +610,23 @@ abstract class ReaderRouteFixture {
             }
         }
         step { if (current != null) detach() }
-        step { if (::db.isInitialized) db.close() }
+        step { roomPool.shutdown() }
+        step {
+            awaitCleanup("teardown: the Room executor did not stop") { roomPool.isTerminated }
+        }
+        step {
+            if (::db.isInitialized) {
+                check(current == null || detachedCleanly) { "teardown: unsafe database close after incomplete detach" }
+                check(roomPool.isTerminated && pendingRoomWork.get() == 0 && roomFailure.get() == null) {
+                    "teardown: unsafe database close after unfinished or failed Room work"
+                }
+                val closed = CompletableFuture.runAsync { db.close() }
+                awaitCleanup("teardown: the database did not close") { closed.isDone }
+                closed.join()
+            }
+        }
         step { if (::server.isInitialized) server.close() }
+        step { roomFailure.get()?.let { throw AssertionError("teardown: Room work failed or was rejected", it) } }
         failures.firstOrNull()?.let { first ->
             failures.drop(1).forEach { first.addSuppressed(it) }
             throw first
