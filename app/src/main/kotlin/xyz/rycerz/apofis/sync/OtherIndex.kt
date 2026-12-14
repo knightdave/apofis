@@ -371,7 +371,8 @@ class OtherAdmission internal constructor(private val publication: StateFlow<Oth
     /**
      * The decision at an action boundary (a tap, before and after each page, after mapping): true only if [lease] is [ref]'s
      * live lease in the current publication, the graph is open, the connectivity sample is online and no committed own row
-     * claims any of its ids at the time of the read. One short lookup; never throws but cancellation.
+     * is found by the per-id lookups. At most three passes, another only if a refresh replaced the offer under the same
+     * lease during the previous pass. A write after its id was checked can cross the decision. Never throws but cancellation.
      */
     suspend fun confirm(ref: OtherRef, lease: OtherLease): Boolean {
         if (serving.get() == 0) return false
@@ -428,6 +429,9 @@ class OtherAdmission internal constructor(private val publication: StateFlow<Oth
 
     override fun toString() = "OtherAdmission"
 }
+
+/** The maximum number of passes over the ids in one decision; a decision whose offer is republished during every one of them is denied. */
+private const val DECISION_READS = 3
 
 /**
  * One connection's admission authority for other clients' listed conversations:
@@ -572,29 +576,43 @@ class OtherIndex(private val db: AppDatabase) {
 
     /**
      * One question: the live lease of [ref], the open graph and an online sample under [lock]; then the current
-     * committed own claims of its ids, read outside it; then the same lease still live. A claim found retires the lease;
-     * a read error denies and withdraws every offer until the next successful refresh.
+     * committed own claims checked one id at a time outside it; then the same lease still live. A claim found retires the lease;
+     * a read error denies and withdraws every offer until the next successful refresh. A refresh that republished the offer
+     * during the read under the same lease (so the same handle, identity and ids) replaced only its entry: the current
+     * entry's claims are read again, at most [DECISION_READS] reads in all, and a decision still replaced after the last one
+     * is denied without retiring anything.
      */
     private suspend fun decide(ref: OtherRef, lease: OtherLease): Boolean {
-        val claim = synchronized(lock) {
+        var claim = synchronized(lock) {
             claimed[lease]?.takeIf { !closed && online == true && ref.lease === lease && it.entry.ref === ref }
         } ?: return false
-        val owned = try {
-            claim.ids.any { db.sessionDao().findByAnyId(it) != null }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            guarded { withdrawAll(it) }
-            return false
-        }
-        return guarded { retired ->
-            if (owned) {
-                withdraw(setOf(lease), retired)
-                false
-            } else {
-                !closed && online == true && claimed[lease] === claim // an own write after this can cross; never legitimize
+        repeat(DECISION_READS) {
+            val read = claim
+            val owned = try {
+                read.ids.any { id -> db.sessionDao().findByAnyId(id) != null }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                guarded { all -> withdrawAll(all) }
+                return false
             }
+            val answer = guarded { retired ->
+                val current = claimed[lease]
+                if (owned) {
+                    withdraw(setOf(lease), retired)
+                    false
+                } else if (closed || online != true || current == null) {
+                    false
+                } else if (current === read) {
+                    true // an own write after its id was checked can cross
+                } else {
+                    claim = current // republished under this lease: read the current entry's claims
+                    null
+                }
+            }
+            if (answer != null) return answer
         }
+        return false
     }
 
     /**
