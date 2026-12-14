@@ -2,15 +2,20 @@ package xyz.rycerz.apofis.sync
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.RoomDatabase
 import androidx.test.core.app.ApplicationProvider
 import java.util.Collections
+import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.TimeUnit.NANOSECONDS
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -25,6 +30,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asContextElement
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
@@ -147,14 +154,16 @@ internal fun serverError(): MockResponse = MockResponse.Builder().code(500).buil
 
 /**
  * One graph: its own server (every request recorded as "<METHOD> <target>", an unrouted one answered 500), its own in-memory
- * database, open flag and index (or none), and the real repository over them.
+ * database, open flag and index (or none), and the real repository over them. With [trace], both Room executors run on
+ * its one worker and its callback traces matching queries.
  */
-internal class Graph(indexed: Boolean) : AutoCloseable {
+internal class Graph(indexed: Boolean, private val trace: QueryTrace? = null) : AutoCloseable {
     val requests = CopyOnWriteArrayList<String>()
     val routes = ConcurrentHashMap<String, (RecordedRequest) -> MockResponse>()
     private val server = MockWebServer()
     val db: AppDatabase = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java)
         .allowMainThreadQueries()
+        .apply { trace?.install(this) }
         .build()
     val open = AtomicBoolean(true)
     val idx: OtherIndex? = if (indexed) OtherIndex(db) else null
@@ -180,6 +189,7 @@ internal class Graph(indexed: Boolean) : AutoCloseable {
     override fun close() {
         db.close()
         server.close()
+        trace?.close()
     }
 }
 
@@ -187,7 +197,7 @@ internal class Graph(indexed: Boolean) : AutoCloseable {
 internal class Graphs : AutoCloseable {
     private val made = mutableListOf<Graph>()
 
-    fun graph(indexed: Boolean = true): Graph = Graph(indexed).also { made.add(it) }
+    fun graph(indexed: Boolean = true, trace: QueryTrace? = null): Graph = Graph(indexed, trace).also { made.add(it) }
 
     override fun close() {
         for (g in made) g.close()
@@ -1001,30 +1011,54 @@ class OtherIndexRefreshTest {
         tip = "p",
     )
 
-    /** A refresh offers o_1; a host and a collector of the latest drawer value attached; an own row claiming [lineage] committed raw. */
+    /** An own row claiming [lineage], apofis-c, committed raw. */
+    private fun Graph.claimRaw(lineage: String) {
+        // One raw write through the open helper commits outside Room's own transactions: no invalidation refresh starts.
+        db.openHelper.writableDatabase.execSQL(
+            "INSERT INTO SessionEntity ([key], currentId, lineageIds, title, pinned, archived, startedAt, lastActiveAt, " +
+                "messageCount, preview, stale, existsOnServer, hidden, createStarted) " +
+                "VALUES ('apofis-c', 'apofis-c', '$lineage', NULL, 0, 0, 1.0, NULL, 0, NULL, 0, 0, 0, 0)",
+        )
+    }
+
+    /** The handle of [id] in [latest]'s value, or a later one's, waited for up to 10 s of real time. */
+    private suspend fun handleIn(latest: MutableStateFlow<List<OtherEntry>>, id: String): OtherRef =
+        withContext(Dispatchers.Default) { withTimeoutOrNull(10_000) { latest.first { l -> l.any { it.ref.requestSegment() == id } } } }
+            ?.single { it.ref.requestSegment() == id }?.ref ?: throw AssertionError("setup: the collector never held the offer")
+
+    /**
+     * A refresh offers o_1 on a traced graph; a host and a collector of the latest drawer value attached, each marked, and the
+     * first own-claims read of each ended; then an own row claiming [lineage] committed raw. No own-claims read may begin
+     * after that write, through [then]'s last observation.
+     */
     private fun parkedClaim(lineage: String, then: suspend (OtherIndex, OtherRef) -> Unit) = runBlocking<Unit> {
-        val g = graphs.graph()
+        val trace = QueryTrace()
+        val g = graphs.graph(trace = trace)
         val idx = g.idx!!
         listOnly(g, listRow("o_1"))
         val latest = MutableStateFlow<List<OtherEntry>>(emptyList())
-        val host = attachHost(idx)
-        val collector = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { idx.shown(flowOf(true)).collect { latest.value = it } }
+        val host = launch(trace.mark(HOST), start = CoroutineStart.UNDISPATCHED) { idx.host(MutableStateFlow(true)) }
+        val collector = launch(trace.mark(DRAWER), start = CoroutineStart.UNDISPATCHED) { idx.shown(flowOf(true)).collect { latest.value = it } }
         withCleanup({
-            val ref = entry(idx, "o_1").ref
-            assertTrue("setup: the offer was not admitted before the claim", idx.admission.confirm(ref, ref.lease))
-            assertTrue("setup: the collector never held the offer", within10s { latest.first { l -> l.any { it.ref === ref } } })
-            // One raw write through the open helper commits outside Room's own transactions: no invalidation refresh starts.
-            g.db.openHelper.writableDatabase.execSQL(
-                "INSERT INTO SessionEntity ([key], currentId, lineageIds, title, pinned, archived, startedAt, lastActiveAt, " +
-                    "messageCount, preview, stale, existsOnServer, hidden, createStarted) " +
-                    "VALUES ('apofis-c', 'apofis-c', '$lineage', NULL, 0, 0, 1.0, NULL, 0, NULL, 0, 0, 0, 0)",
-            )
+            // The handle as the collector holds it: entry() would attach and detach a third host.
+            val ref = handleIn(latest, "o_1")
+            assertTrue("setup: the offer was not admitted before the claim", answered(idx, ref))
+            assertTrue("setup: the collector never held the offer", latest.value.any { it.ref === ref })
+            val readsBefore = trace.afterFirstReads(HOST, DRAWER)
+            // Both hosts return to this event loop. Order their initial applications after the worker barrier.
+            val applied = launch { }
+            assertTrue("setup: the initial samples did not settle", joinWithin10s(applied))
+            assertEquals("setup: an extra sample ran before the write", readsBefore, trace.ownReads.get())
+            g.claimRaw(lineage)
             quiet300ms()
-            assertTrue("setup: the notification was parked", latest.value.any { it.ref === ref })
-            then(idx, ref)
+            assertTrue("setup: the notification was parked", latest.value.any { it.ref === ref } && !ref.lease.retired)
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, trace.ownReads.get())
+            val observed = withTimeoutOrNull(10_000) { runCatching { then(idx, ref) } }
+                ?: throw AssertionError("setup: the parked question timed out")
+            observed.getOrThrow()
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, trace.ownReads.get())
         }) {
-            stop(collector, "the collector")
-            stop(host, "the host")
+            withCleanup({ stop(collector, "the collector") }) { stop(host, "the host") }
         }
     }
 
@@ -1482,6 +1516,251 @@ class OtherIndexRefreshTest {
             }) { late.finish() }
         }
     }
+
+    @Test
+    fun aDelayedFirstSampleHoldsBackTheParkedClaim() = runBlocking<Unit> {
+        val trace = QueryTrace()
+        val g = graphs.graph(trace = trace)
+        val idx = g.idx!!
+        listOnly(g, listRow("o_1"))
+        val latest = MutableStateFlow<List<OtherEntry>>(emptyList())
+        // Both started only once the write is waiting: their first own-claims reads are delayed on purpose.
+        val host = launch(Dispatchers.Default + trace.mark(HOST), start = CoroutineStart.LAZY) { idx.host(MutableStateFlow(true)) }
+        val collector = launch(Dispatchers.Default + trace.mark(DRAWER), start = CoroutineStart.LAZY) { idx.shown(flowOf(true)).collect { latest.value = it } }
+        val waiting = CountDownLatch(1)
+        val write = async(Dispatchers.Default) {
+            val readsBefore = trace.afterFirstReads(HOST, DRAWER, waiting = waiting)
+            g.claimRaw("o_1")
+            readsBefore
+        }
+        withCleanup({
+            assertTrue("setup: the write did not reach the first sample wait", withContext(Dispatchers.IO) { waiting.await(10, SECONDS) })
+            val rows = dump(g.db)
+            host.start()
+            assertTrue("setup: the host never read the own claims", within10s { trace.firstRead(HOST).await() })
+            trace.queuedReads() // the callback has finished signalling, even if it signalled the wrong host too
+            assertFalse("the host released the collector's first sample signal", trace.firstRead(DRAWER).isCompleted)
+            quiet300ms()
+            assertFalse("the raw write ran before the collector's first sample", write.isCompleted)
+            assertEquals("the raw write ran before the collector's first sample", rows, dump(g.db))
+            collector.start()
+            var readsBefore = -1
+            assertTrue("setup: the write behind the first samples never ran", within10s { readsBefore = write.await() })
+            val ref = handleIn(latest, "o_1")
+            quiet300ms()
+            assertTrue("a delayed first sample read the raw write", latest.value.any { it.ref === ref } && !ref.lease.retired)
+            assertEquals("setup: an own-claims read ran after the raw write", readsBefore, trace.ownReads.get())
+            assertTrue("the raw write did not commit", dump(g.db).getValue("SessionEntity").any { "key=apofis-c" in it })
+            assertEquals("a read off the query thread was counted", readsBefore, trace.ownReads.get())
+        }) {
+            withCleanup({ stop(write, "the pending write") }) { withCleanup({ stop(collector, "the collector") }) { stop(host, "the host") } }
+        }
+    }
+
+    @Test
+    fun anOwnClaimsReadAfterTheParkedClaimIsCounted() = runBlocking<Unit> {
+        val trace = QueryTrace()
+        val g = graphs.graph(trace = trace)
+        val idx = g.idx!!
+        listOnly(g, listRow("o_1"))
+        val ref = withContext(trace.mark(TEMPORARY)) { entry(idx, "o_1") }.ref
+        val temporary = trace.reads(TEMPORARY)
+        val readsBefore = trace.queuedReads()
+        g.claimRaw("o_1")
+        // Attached only after the write: its first own-claims read comes after it, as a late sample would.
+        val host = launch(Dispatchers.Default + trace.mark(HOST), start = CoroutineStart.UNDISPATCHED) { idx.host(MutableStateFlow(true)) }
+        withCleanup({
+            val traced = trace.afterFirstReads(HOST)
+            assertTrue("setup: the late first sample did not withdraw the claimed offer", within10s { idx.admission.watch(ref).first { it == null } })
+            assertTrue("setup: the late sample left the lease live", ref.lease.retired)
+            assertTrue("an own-claims read after the raw write was not counted", traced > readsBefore)
+            assertEquals("setup: the temporary host read after it returned", temporary, trace.reads(TEMPORARY))
+        }) { stop(host, "the host") }
+    }
+
+    /** Lists [rows] while a question is held: a real refresh, on the worker the held decision does not occupy. */
+    private suspend fun Held.refresh(vararg rows: String) =
+        assertTrue("setup: a refresh did not end while a question was held", within10s { listOnly(g, *rows) })
+
+    /** Lists [row] as the only Other while a question is held: the refresh must keep o_1's handle and lease. */
+    private suspend fun Held.republish(row: String) {
+        refresh(row)
+        assertSame("setup: the refresh did not keep o_1's handle", ref, idx.admission.watch(ref).first()?.ref)
+        assertFalse("setup: the refresh retired o_1's lease", ref.lease.retired)
+    }
+
+    /**
+     * A refresh offers o_1 (one id: one statement per decision read) on a traced graph; one marked host runs on a queue only
+     * this test drives, and its first own-claims sample has applied. One question about o_1 is taken by that host: for each
+     * of its first [held] passes the host suspends before the query is submitted to the worker. After the worker marker
+     * the decision stays queued until [during] returns. [then] gets the answer and statement count.
+     * No sample of the held host may begin from the first held read through [then]'s last
+     * observation.
+     */
+    private fun heldQuestion(
+        held: Int,
+        during: suspend Held.(n: Int) -> Unit,
+        then: suspend Held.(allowed: Boolean, reads: Int) -> Unit,
+    ) = runBlocking<Unit> {
+        val trace = QueryTrace()
+        val g = graphs.graph(trace = trace)
+        val idx = g.idx!!
+        listOnly(g, listRow("o_1"))
+        val ref = withContext(trace.mark(TEMPORARY)) { entry(idx, "o_1") }.ref // before the host attaches; its temporary host is marked, so a later read of it is counted
+        val hostQ = QueuedDispatcher()
+        val scope = CoroutineScope(Job())
+        val host = scope.launch(hostQ + trace.mark(HOST)) { idx.host(MutableStateFlow(true)) }
+        withCleanup({
+            assertTrue("setup: the host never read the own claims", hostQ.runUntilComplete(trace.firstRead(HOST)))
+            trace.queuedReads()
+            hostQ.runAll() // the first sample applies
+            val temporary = trace.reads(TEMPORARY)
+            assertFalse("setup: the first sample retired the offer", ref.lease.retired)
+            val h = Held(g, trace, ref, hostQ)
+            val start = trace.decisions.get()
+            val samples = trace.reads(HOST)
+            val question = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+                idx.admission.confirm(ref, ref.lease)
+            }
+            for (n in 1..held) {
+                val read = trace.decision(start + n)
+                assertFalse("setup: the decision read already began", read.isCompleted)
+                val began = System.nanoTime()
+                val submitted = trace.submitAfter { hostQ.runAll() }
+                if (n > 1 && submitted == 0) {
+                    assertTrue("setup: no recheck and no reply", joinWithin10s(question))
+                    assertFalse("setup: the question granted without a recheck", question.await())
+                    assertTrue("a replaced claim was not read again", read.isCompleted)
+                }
+                assertEquals("setup: expected one query from the host", 1, submitted)
+                val finished = withTimeoutOrNull(10_000) {
+                    trace.queuedReads()
+                    assertTrue("setup: the question never read the own claims", read.isCompleted)
+                    assertEquals("setup: unexpected decision statement count", start + n, trace.decisions.get())
+                    assertFalse("setup: a held question was answered", question.isCompleted)
+                    h.during(n)
+                    true
+                }
+                assertTrue("setup: the held read timed out", finished == true && System.nanoTime() - began < SECONDS.toNanos(10))
+            }
+            hostQ.runAll() // resume even if close has already answered the caller
+            assertTrue("setup: the held question was never answered", hostQ.runUntilComplete(question))
+            val allowed = question.await()
+            assertEquals("setup: the host sampled while a question was held", samples, trace.reads(HOST))
+            assertEquals("setup: the temporary host read after it returned", temporary, trace.reads(TEMPORARY))
+            h.then(allowed, trace.decisions.get() - start)
+            assertEquals("setup: the host sampled while a question was held", samples, trace.reads(HOST))
+            assertEquals("setup: the temporary host read after it returned", temporary, trace.reads(TEMPORARY))
+        }) {
+            scope.cancel()
+            assertTrue("setup: the host did not end", hostQ.runUntilComplete(host))
+        }
+    }
+
+    @Test
+    fun aHeldQuestionWithoutARefreshIsAdmitted() = heldQuestion(1, during = {}) { allowed, reads ->
+        assertTrue("a held question without a refresh was denied", allowed)
+        assertEquals("a question read the own claims again without a refresh", 1, reads)
+    }
+
+    @Test
+    fun anUnchangedRefreshDuringAQuestionKeepsItAdmitted() = heldQuestion(1, during = { republish(listRow("o_1")) }) { allowed, reads ->
+        assertTrue("an unchanged refresh during a question denied a live offer", allowed)
+        assertEquals("a question admitted across a refresh did not read the own claims again", 2, reads)
+        assertFalse("an unchanged refresh during a question retired the lease", ref.lease.retired)
+    }
+
+    @Test
+    fun aMetadataOnlyRefreshDuringAQuestionKeepsItAdmitted() = heldQuestion(1, during = {
+        republish(listRow("o_1", title = "Renamed", pinned = true, messages = 7, lastActive = 9.0))
+        assertEquals("setup: the refresh did not show the new label", "Renamed", idx.admission.watch(ref).first()?.label)
+    }) { allowed, reads ->
+        assertTrue("a metadata-only refresh during a question denied a live offer", allowed)
+        assertEquals("a question admitted across a refresh did not read the own claims again", 2, reads)
+        assertEquals("a metadata-only refresh during a question lost its label", "Renamed", idx.admission.watch(ref).first()?.label)
+    }
+
+    @Test
+    fun aQuestionRepublishedAtTwoReadsIsAdmitted() = heldQuestion(2, during = { republish(listRow("o_1")) }) { allowed, reads ->
+        assertTrue("a question republished at two reads was not admitted", allowed)
+        assertEquals("a question republished at two reads did not read three times", 3, reads)
+    }
+
+    @Test
+    fun aQuestionRepublishedAtEveryReadIsDenied() = heldQuestion(3, during = { republish(listRow("o_1")) }) { allowed, reads ->
+        assertFalse("a question republished at every read was admitted", allowed)
+        assertEquals("a question republished at every read did not stop at three reads", 3, reads)
+        assertFalse("a question denied at its last read retired the lease", ref.lease.retired)
+        assertTrue("an offer denied at its last read was not admitted again", ask())
+    }
+
+    @Test
+    fun anOwnClaimCommittedWhileAQuestionIsHeldIsDenied() {
+        var total = -1
+        heldQuestion(1, during = {
+            republish(listRow("o_1"))
+            total = trace.queuedReads() // order the worker tasks already queued before the write
+            g.claimRaw("o_1")
+            assertFalse("setup: the claim was sampled before the answer", ref.lease.retired)
+        }) { allowed, reads ->
+            assertFalse("an own claim committed while a question was held was admitted", allowed)
+            assertTrue("the claim the recheck found kept its lease", ref.lease.retired)
+            assertEquals("an own claim committed while a question was held was not read again", 2, reads)
+            assertNull("the claimed offer stayed published", idx.admission.watch(ref).first())
+            assertEquals("setup: an own-claims read ran after the raw write", total, trace.ownReads.get())
+        }
+    }
+
+    @Test
+    fun anIncompatibleIdentityDuringAQuestionIsDenied() = heldQuestion(1, during = { refresh(listRow("o_1", source = "tui")) }) { allowed, reads ->
+        assertFalse("a question held across an incompatible identity was admitted", allowed)
+        assertEquals("a question held across an incompatible identity read the own claims again", 1, reads)
+        assertTrue("an incompatible offer during a question kept its lease", ref.lease.retired)
+        assertNull("an incompatible offer during a question kept its handle", idx.admission.watch(ref).first())
+    }
+
+    @Test
+    fun anAddedAliasDuringAQuestionIsDenied() = heldQuestion(1, during = { refresh(listRow("o_1", lineage = listOf("o_9"))) }) { allowed, reads ->
+        assertFalse("a question held across a changed id set was admitted", allowed)
+        assertEquals("a question held across a changed id set read the own claims again", 1, reads)
+        assertTrue("an offer with another id set during a question kept its lease", ref.lease.retired)
+    }
+
+    @Test
+    fun anOmissionAndReofferDuringAQuestionIsDenied() = heldQuestion(1, during = {
+        refresh()
+        assertTrue("setup: the omitting refresh left o_1's lease live", ref.lease.retired)
+        refresh(listRow("o_1"))
+    }) { allowed, reads ->
+        assertFalse("a question held across an omission and a reoffer was admitted", allowed)
+        assertEquals("a question held across an omission and a reoffer read the own claims again", 1, reads)
+        assertNull("a reoffer during a question revived the old handle", idx.admission.watch(ref).first())
+    }
+
+    @Test
+    fun aLossDuringTheRecheckIsDenied() = heldQuestion(2, during = { n ->
+        if (n == 1) {
+            republish(listRow("o_1"))
+        } else {
+            // A second host delivers the loss at once: the held host's own connectivity would queue behind its decision.
+            coroutineScope { stop(attachHost(idx, flowOf(false)), "the losing host") }
+            assertTrue("setup: the loss left o_1's lease live", ref.lease.retired)
+        }
+    }) { allowed, _ ->
+        assertFalse("a question held across a loss was admitted", allowed)
+    }
+
+    @Test
+    fun aCloseDuringTheRecheckIsDenied() = heldQuestion(2, during = { n ->
+        if (n == 1) {
+            republish(listRow("o_1"))
+        } else {
+            idx.close()
+            assertTrue("setup: close left o_1's lease live", ref.lease.retired)
+        }
+    }) { allowed, _ ->
+        assertFalse("a question held across a close was admitted", allowed)
+    }
 }
 
 /** A dispatcher that runs nothing by itself: each task waits until the test runs it on the test's own thread. */
@@ -1621,3 +1900,123 @@ private suspend fun answered(idx: OtherIndex, ref: OtherRef): Boolean =
     withContext(Dispatchers.Default) {
         withTimeoutOrNull(10_000) { idx.admission.confirm(ref, ref.lease) }
     } ?: throw AssertionError("setup: the question timed out")
+
+/** The marks of a traced graph's hosts, also the names in its setup messages. */
+private const val HOST = "host"
+private const val DRAWER = "collector's host"
+private const val TEMPORARY = "temporary host"
+
+/**
+ * One worker thread for both Room executors of a graph, one task at a time in the order queued, and a synchronous query
+ * callback: each own-claims read (SELECT * FROM SessionEntity) begun on the worker is counted, in all and per marked host,
+ * and each marked host's first one is signalled; each decision read (findByAnyId) a marked host begins there is numbered
+ * and signalled. Direct open-helper operations run on their callers and are not counted.
+ */
+internal class QueryTrace {
+    @Volatile private var worker: Thread? = null
+    private val queries = ThreadPoolExecutor(1, 1, 0L, MILLISECONDS, LinkedBlockingQueue<Runnable>()) { task ->
+        Thread(task, "graph-queries").apply { isDaemon = true }.also { worker = it }
+    }
+    private val mark = ThreadLocal<String?>()
+    private val first = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+    private val marked = ConcurrentHashMap<String, AtomicInteger>()
+    private val begun = ConcurrentHashMap<Int, CompletableDeferred<Unit>>()
+    private val pendingQueries = ThreadLocal<MutableList<Runnable>>()
+
+    /** Let this turn suspend before any query it submits can finish and return inline. */
+    fun submitAfter(turn: () -> Unit): Int {
+        val batch = mutableListOf<Runnable>()
+        check(pendingQueries.get() == null)
+        pendingQueries.set(batch)
+        try {
+            turn()
+        } finally {
+            pendingQueries.remove()
+            for (task in batch) queries.execute(task)
+        }
+        return batch.size
+    }
+
+    /** Own-claims reads begun on the worker, whoever asked. */
+    val ownReads = AtomicInteger()
+
+    /** Decision reads begun on the worker by a marked host. */
+    val decisions = AtomicInteger()
+
+    fun install(builder: RoomDatabase.Builder<AppDatabase>) {
+        builder.setQueryExecutor(Executor { task ->
+            val batch = pendingQueries.get()
+            if (batch == null) queries.execute(task) else batch.add(task)
+        })
+            .setTransactionExecutor(queries)
+            .setQueryCallback(Executor { it.run() }.asCoroutineDispatcher(), RoomDatabase.QueryCallback { sql, _ ->
+                // Called on the thread that runs the statement, just before it. Thread objects: debugging renames threads.
+                val onWorker = Thread.currentThread() === worker
+                val host = mark.get()
+                if (onWorker && sql.trim() == "SELECT * FROM SessionEntity") {
+                    ownReads.incrementAndGet()
+                    if (host != null) {
+                        marked.getValue(host).incrementAndGet()
+                        first.getValue(host).complete(Unit)
+                    }
+                } else if (onWorker && host != null && "instr(',' || lineageIds || ','" in sql) {
+                    decision(decisions.incrementAndGet()).complete(Unit)
+                }
+            })
+    }
+
+    /** The mark of one host's coroutines: carried down to the worker, where that host's reads are told apart. */
+    fun mark(host: String): CoroutineContext {
+        first.putIfAbsent(host, CompletableDeferred())
+        marked.putIfAbsent(host, AtomicInteger())
+        return mark.asContextElement(host)
+    }
+
+    /** Complete once [host] has begun its first own-claims read on the worker. */
+    fun firstRead(host: String): CompletableDeferred<Unit> = first.getValue(host)
+
+    /** Own-claims reads [host] began on the worker. */
+    fun reads(host: String): Int = marked.getValue(host).get()
+
+    /** Complete once the [n]th decision read of a marked host, counted from 1, has begun on the worker. */
+    fun decision(n: Int): CompletableDeferred<Unit> = begun.computeIfAbsent(n) { CompletableDeferred() }
+
+    /** Runs one task on the worker behind every task queued there so far; returns the own-claims reads counted inside it. */
+    suspend fun queuedReads(): Int {
+        val behind = queries.submit(Callable { ownReads.get() })
+        return withContext(Dispatchers.IO) {
+            try {
+                behind.get(10, SECONDS)
+            } catch (e: TimeoutException) {
+                throw AssertionError("setup: the query thread did not drain", e)
+            }
+        }
+    }
+
+    /**
+     * Waits up to 10 s of real time for each of [hosts] to begin its first own-claims read on the worker, then [queuedReads]:
+     * those reads have ended, and so has every task queued before them.
+     */
+    suspend fun afterFirstReads(vararg hosts: String, waiting: CountDownLatch? = null): Int {
+        waiting?.countDown()
+        for (host in hosts) {
+            val started = withContext(Dispatchers.Default) { withTimeoutOrNull(10_000) { firstRead(host).await() } } != null
+            assertTrue("setup: the $host never read the own claims", started)
+        }
+        return queuedReads()
+    }
+
+    fun close() = queries.shutdown()
+}
+
+/** What the steps of a held question see: its graph and trace, o_1's handle and the queue its one host runs on. */
+private class Held(val g: Graph, val trace: QueryTrace, val ref: OtherRef, private val hostQ: QueuedDispatcher) {
+    val idx: OtherIndex get() = g.idx!!
+
+    /** A further question about o_1, taken and answered by that host while the test runs its queue. */
+    suspend fun ask(): Boolean = coroutineScope {
+        val asked = async(Dispatchers.Default) { idx.admission.confirm(ref, ref.lease) }
+        assertTrue("setup: a further question was not answered", hostQ.runUntilComplete(asked))
+        asked.await()
+    }
+}
