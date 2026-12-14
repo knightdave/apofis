@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -61,6 +62,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToKeyAction
@@ -149,6 +151,7 @@ import xyz.rycerz.apofis.images.Decoded
 import xyz.rycerz.apofis.images.ImageStore
 import xyz.rycerz.apofis.media.AttachmentState
 import xyz.rycerz.apofis.media.Attachments
+import xyz.rycerz.apofis.media.scanAttachments
 import xyz.rycerz.apofis.settings.ThemeMode
 import xyz.rycerz.apofis.sync.OtherAdmission
 import xyz.rycerz.apofis.sync.OtherEntry
@@ -864,11 +867,15 @@ class OtherReaderTest : ReaderPageFixture() {
 
     @Test
     fun aReaderRegistersNoLauncherAndNoAttachmentCapability() {
+        assertEquals("setup: row 2 does not name exactly one attachment", 1, scanAttachments(row2.content).attachments.size)
         mountPage(rows1to4, clipboard = null)
         assertTrue("the reader registered an activity launcher", registeredLaunchers().isEmpty())
         assertEquals("the reader asked for an attachment", 0, attachments.states.get())
         scrollTo("r2/a0")
         assertTrue("the reader's attachment row is not the Off tile", displayed(hasText(string(R.string.attachment_off))))
+        val off = hasText(string(R.string.attachment_off)) and hasAnyAncestor(hasTestTag("attachment:r2/a0"))
+        assertTrue("setup: the reader's attachment row did not show", displayed(off, unmerged = true))
+        assertEquals("the reader asked for an attachment once its row was shown", 0, attachments.states.get())
     }
 
     @Test
@@ -992,6 +999,7 @@ class OtherReaderTest : ReaderPageFixture() {
     @Test
     fun theReaderShadowsEveryInheritedCapability() {
         mount(null) { ReaderLocals(1f) { Probe() } }
+        assertEquals("setup: the probe did not read every capability", 5, seen.size)
         for ((name, value) in capabilityNames.zip(seen)) assertNull("the reader inherits $name", value)
     }
 
@@ -999,19 +1007,33 @@ class OtherReaderTest : ReaderPageFixture() {
     fun theProbeSeesTheParentsSentinels() {
         mount(null) { Probe() }
         val sentinels = listOf<Any?>(attachments, store, thumbs, viewerOpen, saved)
+        assertEquals("setup: the probe did not read every capability", 5, seen.size)
         for ((name, pair) in capabilityNames.zip(sentinels.zip(seen))) assertSame("setup: the probe does not see the parent's $name", pair.first, pair.second)
     }
 
     @Test
     fun theRowsUseNoInheritedCapability() {
-        val url = dataUrl(pngBytes(1, 1))
+        val url = dataUrl(pngBytes(4, 3))
         thumbs.put(url, Decoded.Ok(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)))
         val counts = listOf(thumbs.hitCount(), thumbs.missCount(), thumbs.putCount())
         mountPage(rows1to4 + dto(7, "assistant", "![dot]($url)"), clipboard = null)
-        scrollTo("r4/b2/c0")
+        try {
+            scrollTo("r4/b2/c0")
+        } catch (e: IllegalArgumentException) {
+            throw AssertionError("setup: the reply's image row could not be shown", e)
+        }
+        val tile = hasTestTag("reply:r4/b2/c0")
+        val image = hasContentDescription("dot") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Image) and hasAnyAncestor(tile)
+        waitFor("setup: the reply's image was not decoded and shown") { count(image, unmerged = true) == 1 && displayed(image, unmerged = true) }
         assertEquals("the reader used the parent's thumbnail cache", counts, listOf(thumbs.hitCount(), thumbs.missCount(), thumbs.putCount()))
         assertEquals("the reader asked for an attachment", 0, attachments.states.get())
         assertTrue("the reader can open the viewer", count(hasContentDescription("dot") and hasClickAction()) == 0 && viewerOpens.isEmpty())
+        val tileClick = hasClickAction() and (tile or hasAnyAncestor(tile) or hasAnyDescendant(image))
+        assertEquals("the reader's image or its tile takes a click", listOf(0, 0), listOf(count(tileClick), count(tileClick, unmerged = true)))
+        scrollTo("r2/a0")
+        val off = hasText(string(R.string.attachment_off)) and hasAnyAncestor(hasTestTag("attachment:r2/a0"))
+        assertTrue("setup: the reader's attachment row did not show", displayed(off, unmerged = true))
+        assertEquals("the reader asked for an attachment once its row was shown", 0, attachments.states.get())
         scrollTo("u1")
         assertTrue("the reader's image hint is not the unavailable placeholder", count(hasContentDescription(string(R.string.chat_image_unavailable)), unmerged = true) > 0)
     }
@@ -1056,9 +1078,16 @@ class OtherReaderTest : ReaderPageFixture() {
 
     @Test
     fun aReaderSavesNothing() {
-        mountPage(rows1to6)
+        var shown by mutableStateOf(false)
+        val page = ReaderNav.Page(ref, ReadLife())
+        val online = flowOf(true)
+        source = FakeSource(rows1to6)
+        serve()
+        mount { if (shown) OtherReaderPage(page, admission, source, online, 1f, {}) }
         val before = saved.performSave()
         assertFalse("fixture: a forbidden text is already in the parent's saved state", leaks(before))
+        rule.runOnUiThread { shown = true }
+        waitFor("setup: the page never showed its transcript") { listShown() }
         scrollTo("u5")
         expand("u5")
         assertTrue("setup: row 5 did not expand", displayed(textMatcher("Line 12"), unmerged = true))
@@ -1147,6 +1176,41 @@ class OtherReaderTest : ReaderPageFixture() {
         assertTrue("the step showed no detail with its arguments and result", sheet() && count(hasTestTag("sheet.args"), unmerged = true) > 0)
         val inSheet = hasAnyAncestor(hasTestTag("sheet.args")) or hasAnyAncestor(hasTestTag("sheet.result"))
         assertEquals("the read-only detail holds a button", 0, count(hasClickAction() and inSheet, unmerged = true))
+        val modal = isDialog() or hasAnyAncestor(isDialog())
+        assertEquals("setup: the detail is not in one dialog", listOf(1, 1), listOf(count(isDialog()), count(isDialog(), unmerged = true)))
+        val holdsContent = hasAnyDescendant(hasTestTag("sheet.args"))
+        val content = modal and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and holdsContent
+        val inContent = content or hasAnyAncestor(content)
+        fun pageText(tag: String) = rule.onAllNodes(hasTestTag("$tag.page") and hasAnyAncestor(hasTestTag(tag)) and inContent, useUnmergedTree = true)
+            .fetchSemanticsNodes().map { it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text }
+        assertEquals("the detail did not show the step's exact arguments", listOf("{\n    \"q\": \"notes\"\n}"), pageText("sheet.args"))
+        assertEquals("the detail did not show the step's exact result", listOf("kept for the sheet only"), pageText("sheet.result"))
+        assertEquals("setup: the detail's title is not inside its content", 1, count(hasText("lookup_notes") and isHeading() and inContent, unmerged = true))
+        val press = SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick)
+        val longPress = SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick)
+        val textActions = listOf(SemanticsActions.CopyText, SemanticsActions.SetSelection, SemanticsActions.SetText, SemanticsActions.PasteText, SemanticsActions.CutText, SemanticsActions.InsertTextAtCursor)
+            .map { SemanticsMatcher.keyIsDefined(it) }.reduce { a, b -> a or b }
+        val other = SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText) or
+            SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress) or
+            SemanticsMatcher("custom action") { !it.config.getOrNull(SemanticsActions.CustomActions).isNullOrEmpty() }
+        val dismiss = SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)
+        val sheetAction = dismiss or SemanticsMatcher.keyIsDefined(SemanticsActions.Expand) or SemanticsMatcher.keyIsDefined(SemanticsActions.Collapse)
+        val action = press or longPress or textActions or other or sheetAction
+        assertEquals("the read-only detail holds a control", listOf(0, 0), listOf(false, true).map { count(modal and inContent and action, unmerged = it) })
+        val handle = hasContentDescription(string(R.string.sheet_handle))
+        val bare = modal and !inContent and !holdsContent and press and !textActions and !other and
+            SemanticsMatcher.keyNotDefined(SemanticsProperties.Text) and SemanticsMatcher.keyNotDefined(SemanticsProperties.Role)
+        val scrim = bare and !sheetAction and !longPress and
+            SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("Close sheet"))
+        val tooltip = SemanticsMatcher("handle tooltip") { it.config.getOrNull(SemanticsActions.OnLongClick)?.label == "show tooltip" }
+        val grip = bare and dismiss and (handle or hasAnyDescendant(handle)) and (!longPress or tooltip)
+        assertEquals(
+            "the detail sheet offers an action besides its dismissal",
+            listOf(0, 0),
+            listOf(false, true).map { count(modal and !inContent and action and !(scrim or grip), unmerged = it) },
+        )
+        assertEquals("setup: the detail sheet lacks its unique scrim and handle", listOf(1, 1, 1, 1),
+            listOf(false, true).flatMap { listOf(count(scrim, unmerged = it), count(grip, unmerged = it)) })
     }
 
     @Test

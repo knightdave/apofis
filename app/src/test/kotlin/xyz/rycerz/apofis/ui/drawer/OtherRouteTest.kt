@@ -676,18 +676,28 @@ class OtherRouteTest : ReaderRouteFixture() {
         connect()
         compose()
         val blank = waitSelected()
+        waitFor("setup: the fresh phone's chat is not a never-created blank") {
+            drawer().newChatButton.value.let { it.key == blank && it.state == NewChatState.TEMPORARY_OFF }
+        }
         val conn = current()
         val ref = refOf("tip-f")
         val graph = Serving(conn, ref)
         affirm(graph)
         val snap = snapshot()
+        assertEquals("setup: the own blank is not selected with an empty draft", listOf(blank, ""), listOf(snap.selected, snap.draft))
         val s = snap.phaseStart
         openAndRead(graph)
         assertEquals("the reader page did not open", 1, count(hasText("Backup notes", substring = true) and isHeading()))
         assertEquals("the own chat stayed composed under the reader", 0, count(hasTestTag("chat.key:$blank"), unmerged = true))
+        val d = drawer()
         leaveBack()
         assertEquals("Back changed the own selection", blank, drawer().selected.value)
         assertNotNull("the own blank's row left Room", bounded { db.sessionDao().get(blank) })
+        assertEquals("the reader changed the own blank's draft", snap.draft, container.composer.current(blank).draft)
+        val leaves = container.scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) { d.leavesEnded() }
+        val noLeave = leaves.isCompleted && !leaves.isCancelled
+        leaves.cancel()
+        assertTrue("a leave of the own chat was in flight after Back", noLeave)
         assertEquals("the reader made other requests", listOf("GET " + readTarget(0)), requests.drop(s))
         assertEquals("the reader moved lastChat", snap.lastChat, container.preferences.lastChat)
         assertEquals("the reader wrote to Room", snap.dump, dump(db))
@@ -1037,6 +1047,15 @@ class OtherRouteTest : ReaderRouteFixture() {
             count(SemanticsMatcher.keyIsDefined(SemanticsActions.SetSelection), unmerged = true) == 0 &&
             count(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick), unmerged = true) == 0
         assertTrue("a denied page showed more than the generic failure", nothingElse)
+        fun texts(unmerged: Boolean) = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text) or SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText), useUnmergedTree = unmerged)
+            .fetchSemanticsNodes().flatMap { n -> n.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } + listOfNotNull(n.config.getOrNull(SemanticsProperties.EditableText)?.text) }
+            .toSet()
+        fun descriptions(unmerged: Boolean) = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ContentDescription), useUnmergedTree = unmerged)
+            .fetchSemanticsNodes().flatMap { it.config[SemanticsProperties.ContentDescription] }.toSet()
+        val allowed = setOf(string(R.string.chat_conversation), string(R.string.chat_read_only), string(R.string.chat_load_failed_text))
+        assertEquals("a denied page showed text besides its neutral header and the generic failure", listOf(allowed, allowed), listOf(texts(false), texts(true)))
+        val backOnly = setOf(string(R.string.back))
+        assertEquals("a denied page described more than its Back", listOf(backOnly, backOnly), listOf(descriptions(false), descriptions(true)))
         assertTrue("setup: the denial retired the offer", !ref.lease.retired && bounded { conn.others.admission.watch(ref).first() } != null)
     }
 
