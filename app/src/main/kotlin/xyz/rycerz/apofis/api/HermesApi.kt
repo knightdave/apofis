@@ -111,6 +111,33 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
         },
     )
 
+    /**
+     * [messages] for the reader: the same GET and query, but the status is checked first and only a 200 is read, and
+     * only its decoded body to [maxBytes], whatever length it declares; over it, [ApiError.Http] 413 with no code. No other
+     * status reads a byte of its body.
+     */
+    suspend fun readMessages(sessionId: String, limit: Int, offset: Int, maxBytes: Long): ReadMessages = exchange(
+        request(
+            url("api/sessions", sessionId, "messages") {
+                addQueryParameter("limit", "$limit").addQueryParameter("offset", "$offset")
+                    .addQueryParameter("order", "oldest").addQueryParameter("include_compacted", "true")
+            },
+        ).build(),
+        checked = false,
+    ) { response ->
+        when {
+            response.code == 401 -> throw ApiError.Unauthorized
+            response.code == 404 -> throw ApiError.NotFound
+            response.code != 200 -> throw ApiError.Http(response.code, null)
+        }
+        val bytes = response.bytesAtMost(maxBytes)
+        if (bytes.size > maxBytes) throw ApiError.Http(413, null)
+        val page = bytes.utf8()?.let { text ->
+            try { json.decodeFromString<ReadMessagesDto>(text) } catch (_: IllegalArgumentException) { null } // SerializationException is one
+        } ?: throw ApiError.Protocol
+        ReadMessages(page.sessionId, page.messages, page.pagination, bytes.size.toLong())
+    }
+
     /** Sends [bodyJson] unchanged, so a retry with the same [idempotencyKey] is byte-identical. */
     suspend fun startRun(bodyJson: String, idempotencyKey: String): RunStart {
         val req = request(url("v1/runs")).header("Idempotency-Key", idempotencyKey).post(bodyJson.toRequestBody(JSON)).build()
@@ -155,7 +182,7 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
             put("execution_generation", executionGeneration)
         }
 
-    /** Whether the picture add-on is there, ready and compatible (spec 5.3). Never throws but for cancellation. */
+    /** Whether the picture add-on is there, ready and compatible. Never throws but for cancellation. */
     suspend fun mediaPing(): MediaPing = try {
         exchange(identity(url("apofis-media/v1/ping")).build(), checked = false) { response ->
             when {
@@ -242,7 +269,7 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
         buffer.readByteArray(minOf(buffer.size, limit + 1))
     }
 
-    /** The ping mapping of spec 5.3 for a 200 body, in its order. */
+    /** Checks a 200 ping response in the required order. */
     private fun pingOf(body: ByteArray): MediaPing {
         val error = MediaPing(AddonStatus.ERROR, null)
         if (body.size > BODY_MAX) return error

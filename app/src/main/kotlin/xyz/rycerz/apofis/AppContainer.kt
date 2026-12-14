@@ -76,8 +76,10 @@ import xyz.rycerz.apofis.share.Share
 import xyz.rycerz.apofis.share.SHARE_NOTE_ORDER
 import xyz.rycerz.apofis.share.ShareIntent
 import xyz.rycerz.apofis.share.readShare
+import xyz.rycerz.apofis.sync.ApiOtherReads
 import xyz.rycerz.apofis.sync.ChatRepository
 import xyz.rycerz.apofis.sync.OtherIndex
+import xyz.rycerz.apofis.sync.OtherReadSource
 import xyz.rycerz.apofis.sync.RunStarter
 import xyz.rycerz.apofis.sync.SendQueue
 import xyz.rycerz.apofis.sync.SendWorker
@@ -118,6 +120,9 @@ class Connected internal constructor(
 
     /** The picture add-on status and the agent picture bindings of this connection; null without an image store. */
     val agentFiles: AgentFiles? = imageStore?.let { AgentFiles(liveApi, db, it, scope, isOpen = open::get) }
+
+    /** The reader's one network capability: bounded message GETs of an admitted listed conversation of this graph. */
+    val otherReads: OtherReadSource = ApiOtherReads(api, others.issuer)
     private val liveRepo = repo
     private val liveFollower = follower
 
