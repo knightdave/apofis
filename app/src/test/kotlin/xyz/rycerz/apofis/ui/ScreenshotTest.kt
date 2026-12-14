@@ -82,6 +82,14 @@ import androidx.compose.ui.semantics.SemanticsNode
 import kotlin.math.roundToInt
 import xyz.rycerz.apofis.ui.theme.ApofisColors
 import xyz.rycerz.apofis.ui.theme.contrastRatio
+import xyz.rycerz.apofis.api.MessageDto
+import xyz.rycerz.apofis.chat.buildTranscript
+import xyz.rycerz.apofis.sync.OtherLease
+import xyz.rycerz.apofis.ui.chat.OtherReaderScreen
+import xyz.rycerz.apofis.ui.chat.ReadLife
+import xyz.rycerz.apofis.ui.chat.ReadTag
+import xyz.rycerz.apofis.ui.chat.ReaderBody
+import xyz.rycerz.apofis.ui.chat.ReaderUiState
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -482,6 +490,30 @@ class ScreenshotTest {
             ),
             object : DrawerActions {},
             onBack = {},
+        )
+    }
+
+    @Test
+    fun reader_light() = rule.shot("reader_light", ThemeMode.LIGHT) {
+        OtherReaderScreen(
+            ReaderUiState(
+                "Backup notes",
+                ReaderBody.Shown(
+                    buildTranscript(
+                        listOf(
+                            MessageDto(1, "user", null, "Show the chart\n\n[Image attached at: /x/api_0123456789abcdef0123456789abcdef.jpg]\n[screenshot]", null, null, null, null, FIXED_NOW, null),
+                            MessageDto(2, "assistant", null, "Saved it.\nMEDIA:/tmp/chart.png", null, null, null, null, FIXED_NOW, null),
+                            MessageDto(3, "user", null, "Thanks", null, null, null, null, FIXED_NOW, null),
+                            MessageDto(4, "assistant", null, "- first\n- second\n\nSee https://example.com/notes for more.", null, null, null, null, FIXED_NOW, null),
+                        ),
+                    ),
+                    ReadTag(1, OtherLease(Any()), ReadLife()),
+                ),
+            ),
+            {},
+            {},
+            zone = utc,
+            today = FIXED_TODAY,
         )
     }
 }
