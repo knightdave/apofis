@@ -295,12 +295,16 @@ class ReaderBoundaryTest {
 
     @Test
     fun readerSourcesNameNoOwnWritePath() {
-        val viewModel = codeOf(File("$MAIN/ui/chat/OtherReaderViewModel.kt"))
         val ownWritePath = listOf(
             "ChatRepository", "HermesApi", "Connected", "AppDatabase", "Dao", "OtherIndex", "ChatViewModel", "SendQueue", "RunFollower",
             "Composer", "resolveKey", "DrawerActions", "Preferences", "SharedPreferences", "Log",
+            "rememberSaveable", "rememberViewModelStoreOwner", "rememberLauncherForActivityResult", "ChatScreen", "ComposerParts",
+            "SlashPalette", "ModelSheet", "ReasoningSheet", "ShareSheet", "ImageViewer", "ViewerImageSaver",
         )
-        for (word in ownWritePath) assertFalse("OtherReaderViewModel.kt names $word", wholeWord(word).containsMatchIn(viewModel))
+        for (name in listOf("OtherReaderViewModel.kt", "OtherReader.kt")) {
+            val code = codeOf(File("$MAIN/ui/chat/$name"))
+            for (word in ownWritePath) assertFalse("$name names $word", wholeWord(word).containsMatchIn(code))
+        }
         val handles = listOf("OtherRef", "OtherEntry", "OtherLease").map(::wholeWord)
         val ownKeys = listOf("requestSegment", "ClaimedEntry", "sessionKeyOf", "resolveKey", "requireAppKey", "findByAnyId", "lineageIds").map(::wholeWord) +
             listOf(callOf("OtherRef"), callOf("OtherLease"))
