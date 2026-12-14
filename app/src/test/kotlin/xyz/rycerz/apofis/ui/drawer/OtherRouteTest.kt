@@ -575,6 +575,11 @@ abstract class ReaderRouteFixture {
             awaitCleanup("teardown: the container's work did not end") { graph.isCompleted }
         }
         step {
+            val idle = CompletableFuture.runAsync { xyz.rycerz.apofis.push.Wake.idle() }
+            awaitCleanup("teardown: wake requests did not finish") { idle.isDone }
+            idle.join()
+        }
+        step {
             awaitCleanup("teardown: Room work did not finish") { pendingRoomWork.get() == 0 }
         }
         detachedCleanly = failures.isEmpty()
