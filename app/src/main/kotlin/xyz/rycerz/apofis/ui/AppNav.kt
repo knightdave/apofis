@@ -63,6 +63,8 @@ import xyz.rycerz.apofis.ui.chat.ChatActions
 import xyz.rycerz.apofis.ui.chat.ChatUiState
 import xyz.rycerz.apofis.ui.chat.ComposerMode
 import xyz.rycerz.apofis.ui.chat.StatusLine
+import xyz.rycerz.apofis.ui.chat.OtherReaderPage
+import xyz.rycerz.apofis.ui.chat.ReaderNav
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
@@ -175,7 +177,7 @@ fun AppNav(container: AppContainer) {
  * Choosing never leaves a blank screen: while loading, or after a failure (with Retry), the chat screen itself shows.
  */
 @Composable
-internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewModelStoreOwner, taps: Int, onSettings: () -> Unit, onConnection: () -> Unit) {
+internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewModelStoreOwner, taps: Int, onSettings: () -> Unit, onConnection: () -> Unit, reader: ReaderNav = rememberReaderNav(conn)) {
     val prefs = container.preferences
     val drawer = drawerOf(container, conn, owner)
     val selected by drawer.selected.collectAsState()
@@ -193,9 +195,11 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
     LaunchedEffect(showArchived, archived.isEmpty()) { if (showArchived && archived.isEmpty()) showArchived = false }
     LaunchedEffect(taps) {
         if (taps == 0) return@LaunchedEffect
+        reader.close()
         showArchived = false // a tapped chat is shown, not the archive or the drawer over it
         drawerState.close()
     }
+    LaunchedEffect(share, reader.reading) { if (share != null && reader.reading != null) reader.close() } // a share is offered in the own context, never behind the reader
     val askNotifications = rememberAskNotificationsOnce(container.notifyPrefs) // this activity's launcher
 
     val open = closingOnSelect(drawer, drawerState, scope) { showArchived = false }
@@ -213,7 +217,13 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
     // One mark for every window over the chat and its drawer (the answer guard, see [Overlays]).
     val overlays = remember { Overlays() }
     CompositionLocalProvider(LocalOverlays provides overlays) {
-        if (showArchived) {
+        val page = reader.reading
+        if (page != null) {
+            key(conn, page) {
+                LaunchedEffect(Unit) { conn.others.host(container.online) } // the page's admission host: answers its questions, feeds connectivity and samples own claims; ends with the page
+                OtherReaderPage(page, conn.others.admission, conn.otherReads, container.online, prefs.chatFontScale.collectAsState().value, onBack = reader::close)
+            }
+        } else if (showArchived) {
             BackHandler { showArchived = false }
             ArchivedScreen(archived, open, onBack = { showArchived = false })
         } else {
@@ -272,33 +282,39 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
                 }
             }
         }
-        val p = prompt
-        val shared = share
-        val sel = selected
-        if (p != null) {
-            PromptOverChat(p, drawer) // the share waits until the prompt closes
-        } else if (shared != null && sel != null) {
-            val token = ShareToken(shared.version, conn.generation, sel)
-            // A new window for every share, connection and open chat: a press held in an old one accepts nothing.
-            key(token) {
-                OverChat(LocalOverlays.current, token)
-                ShareSheet(
-                    shared,
-                    temporary = isTemporaryKey(sel),
-                    onAccept = {
-                        scope.launch {
-                            if (container.acceptShare(token, drawer::openFreshChatIf)) {
-                                showArchived = false
-                                drawerState.close()
+        if (page == null) {
+            val p = prompt
+            val shared = share
+            val sel = selected
+            if (p != null) {
+                PromptOverChat(p, drawer) // the share waits until the prompt closes
+            } else if (shared != null && sel != null) {
+                val token = ShareToken(shared.version, conn.generation, sel)
+                // A new window for every share, connection and open chat: a press held in an old one accepts nothing.
+                key(token) {
+                    OverChat(LocalOverlays.current, token)
+                    ShareSheet(
+                        shared,
+                        temporary = isTemporaryKey(sel),
+                        onAccept = {
+                            scope.launch {
+                                if (container.acceptShare(token, drawer::openFreshChatIf)) {
+                                    showArchived = false
+                                    drawerState.close()
+                                }
                             }
-                        }
-                    },
-                    onCancel = { container.cancelShare(shared.version) },
-                )
+                        },
+                        onCancel = { container.cancelShare(shared.version) },
+                    )
+                }
             }
         }
     }
 }
+
+/** ChatRoute's reader page state for [conn]: one per connection, plain remember, never saved; ChatRoute's default, which the route tests call too. */
+@Composable
+internal fun rememberReaderNav(conn: Connected): ReaderNav = remember(conn) { ReaderNav() }
 
 /**
  * A drawer prompt, a window over the chat: each showing marks the answer guard ([OverChat]), and a change of kind (a
@@ -353,7 +369,7 @@ internal fun closingOnSelect(delegate: DrawerActions, drawer: PushDrawerState, s
 
 /** The drawer of [conn], held by [owner]; the same instance wherever it is asked for. */
 @Composable
-private fun drawerOf(container: AppContainer, conn: Connected, owner: ViewModelStoreOwner): DrawerViewModel {
+internal fun drawerOf(container: AppContainer, conn: Connected, owner: ViewModelStoreOwner, now: () -> Long = System::currentTimeMillis): DrawerViewModel {
     val prefs = container.preferences
-    return viewModel(viewModelStoreOwner = owner) { DrawerViewModel(conn, lastChat = prefs.lastChat, onSelected = { if (conn.isOpen) prefs.lastChat = it }) }
+    return viewModel(viewModelStoreOwner = owner) { DrawerViewModel(conn, lastChat = prefs.lastChat, onSelected = { if (conn.isOpen) prefs.lastChat = it }, now = now) }
 }
