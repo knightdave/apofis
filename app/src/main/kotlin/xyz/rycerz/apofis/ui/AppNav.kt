@@ -26,6 +26,7 @@ import xyz.rycerz.apofis.ui.chat.OverChat
 import xyz.rycerz.apofis.ui.chat.Overlays
 import xyz.rycerz.apofis.ui.drawer.PushDrawer
 import xyz.rycerz.apofis.ui.drawer.PushDrawerState
+import xyz.rycerz.apofis.ui.drawer.productionDrawer
 import kotlinx.coroutines.CoroutineScope
 import xyz.rycerz.apofis.ui.drawer.rememberPushDrawerState
 import androidx.compose.ui.focus.FocusRequester
@@ -55,6 +56,7 @@ import xyz.rycerz.apofis.Connected
 import xyz.rycerz.apofis.R
 import xyz.rycerz.apofis.ShareToken
 import xyz.rycerz.apofis.share.ShareSheet
+import xyz.rycerz.apofis.sync.OtherRef
 import xyz.rycerz.apofis.sync.isTemporaryKey
 import xyz.rycerz.apofis.ui.chat.ChatScreen
 import xyz.rycerz.apofis.ui.chat.LocalChatGate
@@ -183,7 +185,7 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
     val selected by drawer.selected.collectAsState()
     val loadFailed by drawer.loadFailed.collectAsState()
     val rows by drawer.rows.collectAsState()
-    val archived by drawer.archived.collectAsState()
+    val archived by drawer.archivedRows.collectAsState()
     val query by drawer.query.collectAsState()
     val refreshFailed by drawer.refreshFailed.collectAsState()
     val prompt by drawer.prompt.collectAsState()
@@ -191,6 +193,8 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
     var showArchived by rememberSaveable { mutableStateOf(false) }
     val drawerState = rememberPushDrawerState()
     val scope = rememberCoroutineScope()
+    /** A tap on an Other row opens the page only on a current decision of the graph's authority: a stale row whose offer was withdrawn, or whose id an own row now claims, opens nothing. */
+    val openOther: (OtherRef) -> Unit = { ref -> scope.launch { if (conn.others.admission.confirm(ref, ref.lease)) reader.open(ref) } }
     val drawerButtonFocus = remember { FocusRequester() }
     LaunchedEffect(showArchived, archived.isEmpty()) { if (showArchived && archived.isEmpty()) showArchived = false }
     LaunchedEffect(taps) {
@@ -225,7 +229,7 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
             }
         } else if (showArchived) {
             BackHandler { showArchived = false }
-            ArchivedScreen(archived, open, onBack = { showArchived = false })
+            ArchivedScreen(archived, open, onBack = { showArchived = false }, onOpenOther = openOther)
         } else {
             PushDrawer(
                 drawerState,
@@ -243,6 +247,8 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
                         },
                         onArchived = { showArchived = true },
                         onSettings = onSettings,
+                        onOpenOther = openOther,
+                        transientSearch = drawer.othersEnabled,
                     )
                 },
                 onOpening = drawer::onOpen,
@@ -371,5 +377,8 @@ internal fun closingOnSelect(delegate: DrawerActions, drawer: PushDrawerState, s
 @Composable
 internal fun drawerOf(container: AppContainer, conn: Connected, owner: ViewModelStoreOwner, now: () -> Long = System::currentTimeMillis): DrawerViewModel {
     val prefs = container.preferences
-    return viewModel(viewModelStoreOwner = owner) { DrawerViewModel(conn, lastChat = prefs.lastChat, onSelected = { if (conn.isOpen) prefs.lastChat = it }, now = now) }
+    val app = LocalContext.current.applicationContext
+    return viewModel(viewModelStoreOwner = owner) {
+        productionDrawer(conn, prefs.lastChat, { if (conn.isOpen) prefs.lastChat = it }, container.online, { app.getString(R.string.chat_conversation) }, now)
+    }
 }
