@@ -84,7 +84,10 @@ import xyz.rycerz.apofis.ui.theme.ApofisColors
 import xyz.rycerz.apofis.ui.theme.contrastRatio
 import xyz.rycerz.apofis.api.MessageDto
 import xyz.rycerz.apofis.chat.buildTranscript
+import xyz.rycerz.apofis.sync.OtherEntry
 import xyz.rycerz.apofis.sync.OtherLease
+import xyz.rycerz.apofis.sync.OtherRef
+import xyz.rycerz.apofis.sync.otherKey
 import xyz.rycerz.apofis.ui.chat.OtherReaderScreen
 import xyz.rycerz.apofis.ui.chat.ReadLife
 import xyz.rycerz.apofis.ui.chat.ReadTag
@@ -461,6 +464,26 @@ class ScreenshotTest {
 
     @Test
     fun drawer_groups_dark() = rule.shot("drawer_groups_dark", ThemeMode.DARK) { DrawerOpen(rows(), refreshFailed = true) }
+
+    private fun other(id: String, label: String, active: Double, pinned: Boolean = false) =
+        OtherEntry(OtherRef(id, OtherLease(Any()), otherKey(id)), label, pinned, false, active, active)
+
+    private val others = listOf(
+        other("f_1", "Backup notes", at(0, 10)),
+        other("f_2", "Check the backup job", at(3, 9)),
+        other("f_3", "", at(0, 8)),
+        other("f_4", "Router settings", at(40, 9), pinned = true),
+    )
+
+    @Test
+    fun drawer_others_light() = rule.shot("drawer_others_light", ThemeMode.LIGHT) {
+        DrawerOpen(groupSessions(sessions, "", "apofis-1", today, utc, others = others, fallback = "Conversation"))
+    }
+
+    @Test
+    fun drawer_others_dark() = rule.shot("drawer_others_dark", ThemeMode.DARK) {
+        DrawerOpen(groupSessions(sessions, "", "apofis-1", today, utc, others = others, fallback = "Conversation"))
+    }
 
     @Test
     fun drawer_search() = rule.shot("drawer_search", ThemeMode.LIGHT) { DrawerOpen(rows("plan"), query = "plan", hasArchived = false) }
