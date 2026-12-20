@@ -19,9 +19,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -39,11 +41,33 @@ import xyz.rycerz.apofis.db.SessionEntity
 import xyz.rycerz.apofis.sync.cleanTitle
 import xyz.rycerz.apofis.sync.isTemporaryKey
 import xyz.rycerz.apofis.sync.ListRead
+import xyz.rycerz.apofis.sync.OtherEntry
 import xyz.rycerz.apofis.sync.isProvisional
 import xyz.rycerz.apofis.sync.provisionalHolds
 import xyz.rycerz.apofis.sync.settleProvisional
 import xyz.rycerz.apofis.sync.tryHoldProvisional
 import xyz.rycerz.apofis.sync.newSessionId
+
+/**
+ * The one switch of the public entry. While false no production drawer shows another client's chat, current or
+ * archived, so nothing in the app can open the reader. Only a change of this line turns it on.
+ */
+internal const val OTHERS_SHOWN = false
+
+/** The default of [DrawerViewModel]'s `others`: no Others, and no host attached. */
+private val NO_OTHERS: Flow<List<OtherEntry>> = flowOf(emptyList())
+
+/**
+ * The drawer AppNav builds for [conn]: the only production construction of the drawer and the only reader of the
+ * switch. Closed, it is the base drawer: no Others, no admission host and no connectivity subscription.
+ * [now] is the drawer's clock: production leaves it at its default; the route fixture passes a fixed one.
+ */
+internal fun productionDrawer(conn: Connected, lastChat: String?, onSelected: (String) -> Unit, online: Flow<Boolean>, fallbackTitle: () -> String, now: () -> Long = System::currentTimeMillis) =
+    if (OTHERS_SHOWN) {
+        DrawerViewModel(conn, lastChat, onSelected, now = now, others = conn.others.shown(online), fallbackTitle = fallbackTitle)
+    } else {
+        DrawerViewModel(conn, lastChat, onSelected, now = now)
+    }
 
 private const val REFRESH_INTERVAL_MS = 30_000L
 private const val LEAVE_TIMEOUT_MS = 10_000L
@@ -80,15 +104,17 @@ data class Prompt(
 /** A run started after the delete dialog opened: the dialog now says so and needs confirming again. */
 private class RunAppeared : Exception()
 
-/** One value of Composer.protectedKeys, for the drawer's publisher (B2H). */
+/** One value of Composer.protectedKeys, for the drawer's publisher. */
 private class Held(val keys: Set<String>)
 
 /**
  * The chat list and the open chat ([selected]). The open chat lives here so the drawer can reuse it for a new chat and
  * replace it when it is deleted, archived or gone after a refresh. New chat, selection and the actions that replace the
  * open chat run one at a time ([ops]). [lastChat] is the chat to restore; [onSelected] stores each new selection;
- * [reads]: the drawer's list reads (B2H), `ChatRepository.listReads` in production; a test passes a decorator that
- * delegates to it.
+ * [reads]: the drawer's list reads, `ChatRepository.listReads` in production; a test passes a decorator that
+ * delegates to it. [others]: other clients' chats to show, display only: the authority's `OtherIndex.shown(online)`, whose
+ * collection attaches the admission host and feeds it connectivity, so none is shown offline; [fallbackTitle]: the
+ * localized label an untitled one is searched by.
  */
 class DrawerViewModel(
     private val connection: Connected,
@@ -97,6 +123,8 @@ class DrawerViewModel(
     private val now: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
     private val reads: (Flow<Unit>, () -> Long) -> Flow<ListRead> = connection.repo::listReads,
+    private val others: Flow<List<OtherEntry>> = NO_OTHERS,
+    private val fallbackTitle: () -> String = { "" },
 ) : ViewModel(), DrawerActions, PromptActions {
     private val repo = connection.repo
     private val follower = connection.follower
@@ -106,6 +134,9 @@ class DrawerViewModel(
     private val ops = Mutex()
     private val tokens = AtomicLong()
     private val inFlight = AtomicInteger()
+
+    /** True when this drawer was given Others to show: its search field is then transient. */
+    internal val othersEnabled: Boolean get() = others !== NO_OTHERS
 
     private val sessions = repo.sessions().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     private val archivedSessions = repo.sessions(archived = true).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -146,31 +177,42 @@ class DrawerViewModel(
     private val leavingFlow = MutableStateFlow<Set<String>>(emptySet())
 
     /**
-     * What the drawer lists of the cache (B2H), one value: [rows] the listed chats of the newest list read, [placeholders]
+     * What the drawer lists of the cache, one value: [rows] the listed chats of the newest list read, [placeholders]
      * the keys that read left out as blank (pristine in Room, nothing in the composer). Rows and prompts both follow it.
      */
     private data class Shown(val rows: List<SessionEntity> = emptyList(), val placeholders: Set<String> = emptySet())
     private val shownFlow = MutableStateFlow(Shown())
 
-    /** Bumped to ask for one more list read: a chat just lost its last composer protection (B2H). */
+    /** Bumped to ask for one more list read: a chat just lost its last composer protection. */
     private val relist = MutableStateFlow(0L)
 
-    /** Orders list reads against composer changes (B2H): taken before each read and at each loss. */
+    /** Orders list reads against composer changes: taken before each read and at each loss. */
     private val stamps = AtomicLong()
 
-    /** Completed by the publisher's first publication of a list read: [load] shows no restored or listed chat before it (B2H, review 3 I03). */
+    /** Completed by the publisher's first publication of a list read: [load] shows no restored or listed chat before it. */
     private val firstShown = CompletableDeferred<Unit>()
 
-    val rows: StateFlow<List<DrawerRow>> = combine(shownFlow, runs, queryFlow, combine(selectedFlow, leavingFlow, ::Pair), tick) { shown, r, q, (sel, leaving), _ ->
+    // Other clients' chats for display only, as the authority publishes them (none offline); own rows never wait for them.
+    private val othersShown = others.onStart { emit(emptyList()) }.distinctUntilChanged()
+
+    val rows: StateFlow<List<DrawerRow>> = combine(shownFlow, runs, queryFlow, combine(selectedFlow, leavingFlow, ::Pair), combine(tick, othersShown, ::Pair)) { shown, r, q, (sel, leaving), (_, o) ->
         val zone = zone()
         val today = Instant.ofEpochMilli(now()).atZone(zone).toLocalDate()
-        groupSessions(shown.rows.filter { it.key !in leaving }, q, sel, today, zone).map { if (it is DrawerRow.Chat) it.withRuns(r[it.key]) else it }
+        // Other clients' records join after every own filter (the placeholders, the leave filter); they never enter Shown.
+        groupSessions(shown.rows.filter { it.key !in leaving }, q, sel, today, zone, o, fallbackTitle()).map { if (it is DrawerRow.Chat) it.withRuns(r[it.key]) else it }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** Archived chats, most recently active first. */
     val archived: StateFlow<List<DrawerRow.Chat>> = combine(archivedSessions, runs, leavingFlow) { all, r, leaving ->
         all.filter { it.key !in leaving }.sortedByDescending { it.lastActiveAt ?: it.startedAt }
             .map { DrawerRow.Chat(it.key, it.title.orEmpty(), selected = false, running = false, needsInput = false).withRuns(r[it.key]) }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Archived as shown: own archived chats and archived Others, most recently active first ([archived] stays own only). */
+    val archivedRows: StateFlow<List<DrawerRow>> = combine(archivedSessions, runs, leavingFlow, othersShown) { all, r, leaving, o ->
+        val own = all.filter { it.key !in leaving }.map { (it.lastActiveAt ?: it.startedAt) to DrawerRow.Chat(it.key, it.title.orEmpty(), selected = false, running = false, needsInput = false).withRuns(r[it.key]) }
+        val other = o.filter { it.archived }.map { (it.lastActive ?: it.startedAt) to DrawerRow.Other(it.ref, it.label) }
+        (own + other).sortedByDescending { it.first }.map { it.second }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val newChatFlow = MutableStateFlow(NewChat(null, NewChatState.NEW))
@@ -181,7 +223,7 @@ class DrawerViewModel(
 
     init {
         load()
-        // B2H: the one publisher of what the drawer lists and of the prompts that follow from it. A chat is left out only while
+        // The one publisher of what the drawer lists and of the prompts that follow from it. A chat is left out only while
         // the newest list read says it is pristine and the composer holds nothing of it. One that just lost its last composer
         // protection stays listed until a list read that began after the loss decides: Stored.stored() can empty the field right
         // after its pending row commits, before an older read could show that row. Such a read is asked for at once.
@@ -199,7 +241,7 @@ class DrawerViewModel(
                     if (lost.isNotEmpty()) {
                         val at = stamps.incrementAndGet()
                         val listedNow = shownFlow.value.rows.mapTo(HashSet()) { it.key }
-                        lost.forEach { if (it in listedNow) lostAt[it] = at } // only a chat the last projection listed stays listed (I03)
+                        lost.forEach { if (it in listedNow) lostAt[it] = at } // only a chat the last projection listed stays listed
                         relist.update { it + 1 } // a fresh read on every loss
                     }
                     held = now
@@ -207,7 +249,7 @@ class DrawerViewModel(
                 val (listed, left) = read.rows.partition { !it.pristine || it.session.key in held || it.session.key in lostAt }
                 val shown = Shown(listed.map { it.session }, left.mapTo(HashSet()) { it.session.key })
                 shownFlow.value = shown
-                if (e is ListRead) firstShown.complete(Unit) // the first ordinary authority snapshot exists (I03)
+                if (e is ListRead) firstShown.complete(Unit) // the first ordinary authority snapshot exists
                 // A prompt whose chat just became a placeholder: an idle one closes, a busy one keeps its outcome and offers
                 // nothing more, as for a removed chat (the watcher below).
                 promptFlow.update { p ->
@@ -419,8 +461,8 @@ class DrawerViewModel(
     suspend fun openFreshChatIf(selected: String, claim: () -> Boolean, fill: suspend (newKey: String) -> Unit): String? = ops.withLock {
         if (selectedFlow.value != selected) return@withLock null
         val k = newSessionId()
-        // Before the insert: no drawer of this cache opens k until this step is decided (B2N). Refused: another step owns k;
-        // nothing is inserted, claimed, filled, compensated or released (review 3 I01).
+        // Before the insert: no drawer of this cache opens k until this step is decided. Refused: another step owns k;
+        // nothing is inserted, claimed, filled, compensated or released.
         if (!tryHoldProvisional(k)) return@withLock null
         try {
             // Not cancellable from the insert to the claim's outcome: a fresh row is either claimed and selected or removed.
@@ -657,7 +699,7 @@ class DrawerViewModel(
     }
 
     /**
-     * The row a prompt or an action may name (B2H): a listed own row of the newest unsearched publication ([Shown.rows]) or
+     * The row a prompt or an action may name: a listed own row of the newest unsearched publication ([Shown.rows]) or
      * an archived, non-hidden row ([archivedSessions] holds only those); null for a chat being left, a placeholder, or a
      * row the publisher has not listed yet. Unknown refuses: never a raw ordinary row.
      */
@@ -677,7 +719,7 @@ class DrawerViewModel(
      * Runs [block] for the open prompt [token] of [kind]; nothing happens when another prompt (or none) is open or it
      * is already busy. The outcome is applied only while that prompt is still the open one: success closes it, a
      * failure shows in it. A Delete whose chat is being left is refused in the same step: [ActionError.FAILED] shows in
-     * the dialog and nothing is started, because its leave owns the Delete (B2H; the N10 ruling). Every other action needs
+     * the dialog and nothing is started, because its leave owns the Delete. Every other action needs
      * the prompt's chat to be its current subject ([subject]). The action is retired when its job ends, in every way it
      * can end: one cancelled before its body starts, while it waits or while it runs releases the busy state of its own
      * prompt and of nothing else, once (a prompt whose chat is gone meanwhile closes: nothing is left to show); that

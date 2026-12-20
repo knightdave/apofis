@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
 import xyz.rycerz.apofis.R
+import xyz.rycerz.apofis.sync.OtherRef
 import xyz.rycerz.apofis.sync.isTemporaryKey
 
 /** What a chat row can do besides opening; the same actions are offered to accessibility services on the row. */
@@ -77,6 +79,13 @@ interface DrawerActions {
     fun onPin(key: String, pinned: Boolean) {}
     fun onArchive(key: String, archived: Boolean) {}
     fun onDeleteRequest(key: String) {}
+}
+
+/** Every drawer row's key: each kind in its own namespace, apart from the "archived" shortcut; the lazy list, the short layout and Archived use it. */
+internal fun drawerKey(row: DrawerRow): String = when (row) {
+    is DrawerRow.Chat -> "chat:${row.key}"
+    is DrawerRow.Other -> row.ref.key
+    is DrawerRow.Header -> "header:${row.label}"
 }
 
 /**
@@ -95,6 +104,8 @@ fun DrawerContent(
     onArchived: () -> Unit,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenOther: (OtherRef) -> Unit = {},
+    transientSearch: Boolean = false,
 ) {
     val empty = rows.isEmpty() && query.isEmpty() && !hasArchived
     val minList = with(LocalDensity.current) { (48 * fontScale).dp.roundToPx() } // one row at the current text size
@@ -123,10 +134,10 @@ fun DrawerContent(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    if (!empty) SearchField(query, onQuery)
+                    if (!empty) SearchField(query, onQuery, transient = transientSearch)
                     Box(Modifier.padding(top = 8.dp)) { IconRow(R.drawable.lucide_square_pen, stringResource(R.string.drawer_new_chat), onNewChat) }
                 }
-                ChatList(rows, query, hasArchived, actions, onArchived, lazy = !short)
+                ChatList(rows, query, hasArchived, actions, onArchived, onOpenOther, lazy = !short)
                 val surface = MaterialTheme.colorScheme.surface
                 Box(
                     Modifier
@@ -159,13 +170,13 @@ fun DrawerContent(
 
 /** The rows: a lazy list of their own, or ([lazy] false, a short window) plain rows inside the panel's one scroll. */
 @Composable
-private fun ChatList(rows: List<DrawerRow>, query: String, hasArchived: Boolean, actions: DrawerActions, onArchived: () -> Unit, lazy: Boolean) {
+private fun ChatList(rows: List<DrawerRow>, query: String, hasArchived: Boolean, actions: DrawerActions, onArchived: () -> Unit, onOpenOther: (OtherRef) -> Unit, lazy: Boolean) {
     var pinned = false
     val labelled = rows.map { row ->
         if (row is DrawerRow.Header) pinned = row.label == GroupLabel.Pinned
         row to pinned
     }
-    val keyOf = { row: DrawerRow -> if (row is DrawerRow.Chat) row.key else (row as DrawerRow.Header).label.toString() }
+    val keyOf = ::drawerKey
     val row: @Composable (DrawerRow, Boolean) -> Unit = { row, isPinned ->
         when (row) {
             is DrawerRow.Header -> GroupHeader(row.label)
@@ -180,6 +191,7 @@ private fun ChatList(rows: List<DrawerRow>, query: String, hasArchived: Boolean,
                     stringResource(R.string.drawer_delete) to { actions.onDeleteRequest(row.key) },
                 ),
             )
+            is DrawerRow.Other -> OtherRow(row) { onOpenOther(row.ref) }
         }
     }
     val noMatch: @Composable () -> Unit = {
@@ -211,11 +223,11 @@ private fun ChatList(rows: List<DrawerRow>, query: String, hasArchived: Boolean,
 }
 
 @Composable
-private fun SearchField(query: String, onQuery: (String) -> Unit) {
+private fun SearchField(query: String, onQuery: (String) -> Unit, transient: Boolean = false) {
     val scheme = MaterialTheme.colorScheme
     val style = MaterialTheme.typography.bodyMedium.copy(color = scheme.onSurface)
     val hint = stringResource(R.string.drawer_search_hint)
-    val state = rememberTextFieldState(query)
+    val state = if (transient) remember { TextFieldState(query) } else rememberTextFieldState(query) // with Others exposed an Other's title is never saved
     val latest by rememberUpdatedState(onQuery)
     LaunchedEffect(state) { snapshotFlow { state.text.toString() }.collect { latest(it) } }
     BasicTextField(
@@ -307,6 +319,21 @@ internal fun ChatRow(row: DrawerRow.Chat, onClick: () -> Unit, onLongPress: () -
             // The panel stays composed while closed: the dot runs only while the drawer shows it.
             PulsingDot(scheme.primary, Modifier.padding(start = 8.dp, end = 4.dp).semantics { contentDescription = label }, active = LocalDrawerExposed.current)
         }
+    }
+}
+
+/** Another client's conversation: the chat row's look, its title or "Conversation", then the mark; Open is its one action. */
+@Composable
+internal fun OtherRow(row: DrawerRow.Other, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick) // no long press and no custom actions property: not even an empty one
+            .padding(start = 14.dp, top = 10.dp, end = 8.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(row.title.ifEmpty { stringResource(R.string.chat_conversation) }, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(stringResource(R.string.chat_read_only), Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, maxLines = 1)
     }
 }
 

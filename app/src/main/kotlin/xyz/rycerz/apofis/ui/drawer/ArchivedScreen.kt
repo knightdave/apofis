@@ -21,11 +21,12 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import xyz.rycerz.apofis.R
+import xyz.rycerz.apofis.sync.OtherRef
 
 /** Archived chats, most recently active first, without groups; long-press offers Unarchive and Delete. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ArchivedScreen(chats: List<DrawerRow.Chat>, actions: DrawerActions, onBack: () -> Unit) {
+fun ArchivedScreen(chats: List<DrawerRow>, actions: DrawerActions, onBack: () -> Unit, onOpenOther: (OtherRef) -> Unit = {}) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
@@ -45,16 +46,20 @@ fun ArchivedScreen(chats: List<DrawerRow.Chat>, actions: DrawerActions, onBack: 
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            items(chats, key = { it.key }) { chat ->
-                ChatRow(
-                    chat,
-                    onClick = { actions.onSelect(chat.key) },
-                    onLongPress = { actions.onLongPress(chat.key) },
-                    a11yActions = listOf(
-                        stringResource(R.string.drawer_unarchive) to { actions.onArchive(chat.key, false) },
-                        stringResource(R.string.drawer_delete) to { actions.onDeleteRequest(chat.key) },
-                    ),
-                )
+            items(chats, key = ::drawerKey) { row ->
+                when (row) {
+                    is DrawerRow.Chat -> ChatRow(
+                        row,
+                        onClick = { actions.onSelect(row.key) },
+                        onLongPress = { actions.onLongPress(row.key) },
+                        a11yActions = listOf(
+                            stringResource(R.string.drawer_unarchive) to { actions.onArchive(row.key, false) },
+                            stringResource(R.string.drawer_delete) to { actions.onDeleteRequest(row.key) },
+                        ),
+                    )
+                    is DrawerRow.Other -> OtherRow(row) { onOpenOther(row.ref) }
+                    is DrawerRow.Header -> Unit
+                }
             }
         }
     }
