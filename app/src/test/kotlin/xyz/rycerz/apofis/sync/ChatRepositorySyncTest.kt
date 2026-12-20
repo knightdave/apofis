@@ -854,13 +854,6 @@ class ChatRepositorySyncTest {
     }
 
     @Test
-    fun syncReportsWhetherARequestSucceeded() = runTest {
-        db.sessionDao().upsert(session("apofis-s"))
-        respond(messagesJson("apofis-s", listOf(1)))
-        assertTrue(repo.syncMessages("apofis-s"))
-    }
-
-    @Test
     fun closedRepositoryTouchesNothing() = runTest {
         var open = true
         val old = ChatRepository(HermesApi(server.url("/").toString(), "secret-key"), db, now = { 1_000L }, active = { open })

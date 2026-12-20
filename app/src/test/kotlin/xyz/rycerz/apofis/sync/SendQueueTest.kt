@@ -213,11 +213,13 @@ class SendQueueTest {
         respond(fixture("session_exists_409.json"), 409)
         respond(created("Hello"))
         respond(fixture("run_start.json"), 202)
-        queue.enqueue("apofis-a", "Hello")
+        val key = queue.enqueue("apofis-a", "Hello")
         assertTrue(queue.drain())
         take()
         assertEquals("/api/sessions/apofis-a", take().target)
         assertEquals("Hello", db.sessionDao().get("apofis-a")!!.title)
+        assertEquals("sending", pending(key).state)
+        assertTrue(db.sessionDao().get("apofis-a")!!.existsOnServer)
     }
 
     @Test
@@ -263,18 +265,6 @@ class SendQueueTest {
     }
 
     @Test
-    fun sessionAlreadyExistsIsFine() = runTest {
-        addSession("apofis-a", existsOnServer = false)
-        respond(fixture("session_exists_409.json"), 409)
-        respond(created("hi")) // its title is read, since the create that made it was not answered here
-        respond(fixture("run_start.json"), 202)
-        val key = queue.enqueue("apofis-a", "hi")
-        assertTrue(queue.drain())
-        assertEquals("sending", pending(key).state)
-        assertTrue(db.sessionDao().get("apofis-a")!!.existsOnServer)
-    }
-
-    @Test
     fun deletedSessionIdFailsPermanently() = runTest {
         addSession("apofis-a", existsOnServer = false)
         respond(fixture("session_recreate_deleted_409.json"), 409)
@@ -303,23 +293,14 @@ class SendQueueTest {
     }
 
     @Test
-    fun expiresAfter24Hours() = runTest {
-        addSession("apofis-a")
-        val key = queue.enqueue("apofis-a", "old")
-        clock += SEND_EXPIRY_MS + 1
-        assertTrue(queue.drain())
-        assertEquals("failed", pending(key).state)
-        assertEquals("expired", pending(key).error)
-        assertEquals(0, server.requestCount)
-    }
-
-    @Test
     fun retryOfExpiredSendGetsNewKey() = runTest {
         addSession("apofis-a")
         val key = queue.enqueue("apofis-a", "old")
         clock += SEND_EXPIRY_MS + 1
-        queue.drain()
+        assertTrue(queue.drain())
         assertEquals("expired", pending(key).error)
+        assertEquals("failed", pending(key).state)
+        assertEquals(0, server.requestCount)
         assertEquals(RetryResult.STARTED, queue.retry(key))
         assertNull(db.pendingSendDao().get(key))
         val row = db.pendingSendDao().observe("apofis-a").first().single()
@@ -817,16 +798,6 @@ class SendQueueTest {
     }
 
     @Test
-    fun serverErrorStoresFixedCode() = runTest {
-        addSession("apofis-a")
-        respond("""{"error":{"code":"weird_thing"}}""", 500)
-        val key = queue.enqueue("apofis-a", "hi")
-        assertTrue(queue.drain())
-        assertEquals("failed", pending(key).state)
-        assertEquals("http_error", pending(key).error)
-    }
-
-    @Test
     fun drainStopsAtFirstUnauthorized() = runTest {
         addSession("apofis-a")
         addSession("apofis-b")
@@ -1207,18 +1178,21 @@ class SendQueueTest {
     fun retryResendsFrozenBody() = runTest {
         addSession("apofis-a")
         val repo = ChatRepository(api, db, { clock }, queue)
-        repo.setChoice("apofis-a", ChatModel(model = "first"))
-        respond("""{"error":{"code":"invalid_params","message":"route conflict"}}""", 400) // a refused model (H7)
+        repo.setChoice("apofis-a", ChatModel("alpha-large", "beta"))
+        respond("""{"error":{"message":"model not available for provider"}}""", 400) // a refused model, no distinct code (H7)
         repo.send("apofis-a", "hi")
         val row = rows("apofis-a").single()
         assertEquals("failed", row.state)
+        assertEquals(SendError.HTTP_ERROR, row.error)
         assertFalse(row.attempted)
+        assertEquals(SendState.FAILED, repo.transcript("apofis-a").first().filterIsInstance<UserMessage>().single().state)
         repo.setChoice("apofis-a", ChatModel(model = "second", fast = true))
         respond(runStart("run_1"), 202)
         assertEquals(RetryResult.STARTED, repo.retrySend(row.idempotencyKey))
         val (first, second) = recorded()
-        assertEquals(buildRunBody("apofis-a", "hi", choice = ChatModel(model = "first")), first.body!!.utf8())
+        assertEquals(buildRunBody("apofis-a", "hi", choice = ChatModel("alpha-large", "beta")), first.body!!.utf8())
         assertEquals(first.body!!.utf8(), second.body!!.utf8())
+        assertEquals(row.idempotencyKey, first.headers["Idempotency-Key"])
         assertEquals(row.idempotencyKey, second.headers["Idempotency-Key"])
     }
 
@@ -1533,6 +1507,11 @@ class SendQueueTest {
             } catch (_: IllegalArgumentException) {
             }
         }
+        try {
+            repo.setChoice("apofis-none", ChatModel(model = "x".repeat(257))) // no such row: refused before the chat is looked for
+            fail("a name over 256 characters was accepted")
+        } catch (_: IllegalArgumentException) {
+        }
         assertEquals(ChatModel(), db.sessionDao().get("apofis-a")!!.choice())
         assertEquals(0, server.requestCount)
     }
@@ -1821,6 +1800,12 @@ class SendQueueTest {
             queue.drain()
             assertEquals("status $status", SendError.HTTP_ERROR, pending(key).error)
         }
+        // A 500 with a code the app does not know: the fixed code, a failed row, and the drain reports it was handled.
+        respond("""{"error":{"code":"weird_thing"}}""", 500)
+        val coded = queue.enqueue("apofis-a", "weird")
+        assertTrue(queue.drain())
+        assertEquals("failed", pending(coded).state)
+        assertEquals("http_error", pending(coded).error)
     }
 
     @Test

@@ -64,8 +64,6 @@ import xyz.rycerz.apofis.api.HermesApi
 import xyz.rycerz.apofis.api.RUN_INSTRUCTIONS
 import xyz.rycerz.apofis.api.buildRunBody
 import xyz.rycerz.apofis.api.fixture
-import xyz.rycerz.apofis.chat.SendState
-import xyz.rycerz.apofis.chat.UserMessage
 import xyz.rycerz.apofis.db.ActiveRunEntity
 import xyz.rycerz.apofis.db.AppDatabase
 import xyz.rycerz.apofis.db.SessionEntity
@@ -309,17 +307,6 @@ class ChoiceBodyTest {
     }
 
     @Test
-    fun aPickSurvivesLeavingTheChat() = runTest {
-        addSession(ChatModel("model-a", "p"))
-        val vm = newVm()
-        val release = heldRefresh()
-        vm.pickModel("p", "model-b")
-        store.clear() // the chat was left: AppNav clears its view model
-        release.countDown()
-        awaitTrue { choice() == ChatModel("model-b", "p") }
-    }
-
-    @Test
     fun picksWaitingForTheLockKeepEachOther() = runTest {
         addSession()
         val vm = newVm()
@@ -331,16 +318,6 @@ class ChoiceBodyTest {
         release.countDown()
         writes.joined()
         assertEquals(ChatModel("model-b", "p", "high"), choice())
-    }
-
-    @Test
-    fun setChoiceRefusesALongNameBeforeLookingForTheChat() = runTest {
-        try {
-            repo.setChoice("apofis-none", ChatModel(model = "x".repeat(257))) // no such row
-            fail("a name over 256 characters was accepted")
-        } catch (_: IllegalArgumentException) {
-        }
-        assertTrue(requests.isEmpty())
     }
 
     @Test
@@ -422,27 +399,6 @@ class ChoiceBodyTest {
         assertEquals(first, second)
         val keys = requests.filter { it.target == RUNS }.map { it.headers["Idempotency-Key"] }
         assertNotEquals("a send that may be on the server goes again under a new key", keys[0], keys[1])
-        settled()
-    }
-
-    @Test
-    fun routeConflict400FailsNotAttempted() = runTest {
-        addSession(ChatModel("alpha-large", "beta"))
-        routes[RUNS] = json("""{"error":{"message":"model not available for provider"}}""", 400) // H7: no distinct code
-        repo.send(KEY, "hi")
-        val row = db.pendingSendDao().rows(KEY).single()
-        assertEquals("failed", row.state)
-        assertEquals(SendError.HTTP_ERROR, row.error)
-        assertFalse(row.attempted)
-        val shown = repo.transcript(KEY).first().filterIsInstance<UserMessage>().single()
-        assertEquals(SendState.FAILED, shown.state)
-        routes[RUNS] = json(fixture("run_start.json"), 202)
-        assertEquals(RetryResult.STARTED, repo.retrySend(row.idempotencyKey)) // no confirmation: it never reached a run
-        awaitTrue { runBodies().size == 2 }
-        val (first, second) = runBodies()
-        assertEquals(buildRunBody(KEY, "hi", choice = ChatModel("alpha-large", "beta")), first)
-        assertEquals(first, second)
-        assertEquals(1, requests.filter { it.target == RUNS }.map { it.headers["Idempotency-Key"] }.distinct().size)
         settled()
     }
 

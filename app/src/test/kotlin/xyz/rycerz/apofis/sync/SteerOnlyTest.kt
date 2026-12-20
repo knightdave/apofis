@@ -84,6 +84,17 @@ class SteerOnlyTest {
 
     @Test
     fun deliveredByAnotherDrainNeverQueues() = runTest {
+        // 404 (run not found) first, then 409 (not accepting a steer): both halves of the refusal.
+        storedByADyingSubmit()
+        json(404, """{"error":{"code":"run_not_found","message":"no such run"}}""")
+        assertTrue(queue.drain())
+        db.activeRunDao().delete("run_1")
+        assertTrue(queue.drain())
+        assertEquals(SendError.STEER_NOT_DELIVERED, row().error)
+        assertEquals(listOf("/v1/runs/run_1/steer"), targets())
+        db.pendingSendDao().delete(row().idempotencyKey)
+        db.activeRunDao().upsert(ActiveRunEntity("run_1", KEY, null, "running", 1L))
+
         storedByADyingSubmit()
         json(409, """{"error":{"code":"run_not_accepting_steer","message":"Run is not accepting steer"}}""")
 
@@ -96,7 +107,8 @@ class SteerOnlyTest {
         assertNull(failed.runId)
         db.activeRunDao().delete("run_1") // the run ends: a queued row would start now
         assertTrue(queue.drain())
-        assertEquals(listOf("/v1/runs/run_1/steer"), targets())
+        assertEquals("/v1/runs/run_1/steer", withContext(Dispatchers.IO) { server.takeRequest(5, TimeUnit.SECONDS)!!.target })
+        assertEquals(2, server.requestCount)
 
         // Retry sends it as an ordinary message: its stored run body, as a new turn, no confirmation.
         json(202, """{"run_id":"run_2","status":"started","replayed":false}""")
@@ -107,17 +119,6 @@ class SteerOnlyTest {
         assertEquals("/v1/runs", run.target)
         assertEquals(buildRunBody(KEY, "go left"), run.body!!.utf8())
         assertEquals(PendingState.SENDING, row().state)
-    }
-
-    @Test
-    fun deliveredByAnotherDrainNotFoundNeverQueues() = runTest {
-        storedByADyingSubmit()
-        json(404, """{"error":{"code":"run_not_found","message":"no such run"}}""")
-        assertTrue(queue.drain())
-        db.activeRunDao().delete("run_1")
-        assertTrue(queue.drain())
-        assertEquals(SendError.STEER_NOT_DELIVERED, row().error)
-        assertEquals(listOf("/v1/runs/run_1/steer"), targets())
     }
 
     @Test

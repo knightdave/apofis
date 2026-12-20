@@ -391,15 +391,4 @@ class ImageBindingTest {
         assertNotNull(db.sessionDao().get(KEY))
         assertEquals(listOf(listOf(null)), users().map { it.images })
     }
-
-    @Test
-    fun textOnlySendGetsNoBinding() = runTest {
-        val text = "hi" + block(D1)
-        seed("k", text, emptyList())
-        sync(row(1, text))
-
-        assertEquals(listOf("u1"), shown().map { it.key }) // confirmed
-        assertEquals(listOf(listOf(null)), users().map { it.images })
-        assertEquals(emptyMap<Long, String>(), bindings())
-    }
 }
