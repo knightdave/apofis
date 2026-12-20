@@ -504,21 +504,26 @@ class ShareSheetTest : ShareFixture(queuedRule()) {
 
     /** An Accept of a share no longer in the slot, or for a connection no longer current, stores nothing and opens nothing. */
     @Test
-    fun staleAcceptStoresNothing() = inRoute(SHARED_A, seedA()) {
-        waitSelected { it == SHARED_A }
-        val a = offer("the share", listOf(photo(Color.RED)))
-        var opened = 0
-        val count: suspend (String, () -> Boolean, suspend (String) -> Unit) -> String? = { _, _, _ -> opened++; null }
-        assertFalse(acceptAs(a.copy(version = a.version + 1), SHARED_A, count)) // a version the slot does not hold
-        assertEquals(emptyList<String>(), imageFiles())
+    fun staleAcceptStoresNothing() {
+        newContainer()
+        try {
+            connect(SHARED_A, seedA())
+            val a = offer("the share", listOf(photo(Color.RED)))
+            var opened = 0
+            val count: suspend (String, () -> Boolean, suspend (String) -> Unit) -> String? = { _, _, _ -> opened++; null }
+            assertFalse(acceptAs(a.copy(version = a.version + 1), SHARED_A, count)) // a version the slot does not hold
+            assertEquals(emptyList<String>(), imageFiles())
 
-        val generation = container.connection.value!!.generation
-        bounded { container.connect(Credentials(url, "key-2")) } // a key change at the same server keeps the cache
-        val stale = ShareToken(a.version, generation, SHARED_A)
-        assertFalse(bounded { container.acceptShare(stale, count) })
-        assertEquals(emptyList<String>(), imageFiles())
-        assertEquals(0, opened)
-        assertEquals(a, container.pendingShare.value)
+            val generation = container.connection.value!!.generation
+            bounded { container.connect(Credentials(url, "key-2")) } // a key change at the same server keeps the cache
+            val stale = ShareToken(a.version, generation, SHARED_A)
+            assertFalse(bounded { container.acceptShare(stale, count) })
+            assertEquals(emptyList<String>(), imageFiles())
+            assertEquals(0, opened)
+            assertEquals(a, container.pendingShare.value)
+        } finally {
+            finish()
+        }
     }
 
     @Test

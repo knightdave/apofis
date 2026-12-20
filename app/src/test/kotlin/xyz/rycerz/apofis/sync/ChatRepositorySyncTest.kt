@@ -794,14 +794,6 @@ class ChatRepositorySyncTest {
     }
 
     @Test
-    fun titleFromCases() {
-        assertEquals("first line", titleFrom("first line\nsecond"))
-        assertEquals("real", titleFrom("\n   \n  real  \nmore"))
-        assertEquals("a".repeat(60), titleFrom("a".repeat(200)))
-        assertEquals("", titleFrom(""))
-    }
-
-    @Test
     fun syncWithBlockRunsInsideTheReplace() = runTest {
         db.sessionDao().upsert(session("apofis-s"))
         db.pendingSendDao().upsert(pending("apofis-s", "k"))

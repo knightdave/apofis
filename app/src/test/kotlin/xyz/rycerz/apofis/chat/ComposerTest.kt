@@ -1,5 +1,6 @@
 package xyz.rycerz.apofis.chat
 
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -21,6 +22,13 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+private const val K = "apofis-a"
+
+private fun sha(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
+
+private val D1 = sha(byteArrayOf(1))
+private val D2 = sha(byteArrayOf(2))
 
 class ComposerTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -476,5 +484,183 @@ class ComposerTest {
         } finally {
             collector.cancel()
         }
+    }
+
+    private fun <T> wait(block: suspend () -> T): T = runBlocking { withTimeout(10_000) { block() } }
+
+    /** Photos added and set ready with [digests], in order. */
+    private fun ready(key: String, vararg digests: String) =
+        composer.addImages(key, digests.size).also { ids -> ids.zip(digests).forEach { (id, d) -> composer.setImage(id, d) } }
+
+    @Test
+    fun sendWaitsForProcessing() {
+        type(K, "look")
+        val (id) = composer.addImages(K, 1)
+        val stores = mutableListOf<Pair<String, List<String>>>()
+        assertNull(composer.sendWithImages(K) { t, i -> stores += t to i })
+        assertFalse(composer.current(K).sending)
+        composer.setImage(id, D1)
+        wait { composer.sendWithImages(K) { t, i -> stores += t to i }!!.join() }
+        assertEquals(listOf("look" to listOf(D1)), stores)
+        assertEquals(emptyList<DraftImage>(), composer.current(K).images)
+        assertEquals("", composer.current(K).draft)
+    }
+
+    @Test
+    fun blankTextWithImageSends() {
+        ready(K, D1)
+        val stores = mutableListOf<Pair<String, List<String>>>()
+        wait { composer.sendWithImages(K) { t, i -> stores += t to i }!!.join() }
+        assertEquals(listOf("" to listOf(D1)), stores)
+        assertEquals(emptyList<DraftImage>(), composer.current(K).images)
+        // Nothing at all: still refused.
+        assertNull(composer.sendWithImages(K) { _, _ -> error("blank") })
+    }
+
+    @Test
+    fun failedImageDropped() {
+        type(K, "two")
+        ready(K, D1)
+        val (failed) = composer.addImages(K, 1)
+        composer.setImage(failed, null)
+        assertEquals(ComposerNote(NoteKind.IMAGE_FAILED), composer.current(K).note)
+        val stores = mutableListOf<List<String>>()
+        wait { composer.sendWithImages(K) { _, i -> stores += i }!!.join() }
+        assertEquals(listOf(listOf(D1)), stores)
+        assertEquals(emptyList<DraftImage>(), composer.current(K).images) // the failed thumb left with the send
+
+        // Only a failed photo and no text: nothing to send.
+        composer.setImage(composer.addImages(K, 1).single(), null)
+        assertNull(composer.sendWithImages(K) { _, _ -> error("nothing ready") })
+    }
+
+    @Test
+    fun unsentKeepsImages() {
+        type(K, "first")
+        ready(K, D1)
+        wait { composer.sendWithImages(K) { _, _ -> throw IllegalStateException("not stored") }!!.join() }
+        val unsent = composer.current(K).unsent!!
+        assertEquals("first", unsent.text)
+        assertEquals(listOf(D1), unsent.images)
+        assertEquals(emptyList<DraftImage>(), composer.current(K).images)
+
+        type(K, "second")
+        ready(K, D2)
+        composer.putBack(K)
+        val s = composer.current(K)
+        assertEquals("first\nsecond", s.draft)
+        assertEquals(listOf(D1, D2), s.images.map { it.digest })
+        assertEquals(2, s.images.map { it.id }.toSet().size)
+        assertNull(s.unsent)
+    }
+
+    @Test
+    fun removeWhileProcessing() {
+        type(K, "text")
+        val (id) = composer.addImages(K, 1)
+        composer.removeImage(K, id)
+        composer.setImage(id, D1) // the job finishing later sets nothing
+        assertEquals(emptyList<DraftImage>(), composer.current(K).images)
+        val stores = mutableListOf<List<String>>()
+        wait { composer.sendWithImages(K) { _, i -> stores += i }!!.join() }
+        assertEquals(listOf(emptyList<String>()), stores)
+    }
+
+    @Test
+    fun referencedImagesCoversDrafts() {
+        ready(K, D1)
+        composer.addImages(K, 1) // processing: no file yet
+        composer.setImage(composer.addImages("apofis-b", 1).single(), null) // failed
+        type("apofis-c", "x")
+        ready("apofis-c", D2)
+        assertEquals(setOf(D1, D2), composer.referencedImages())
+
+        val d3 = sha(byteArrayOf(3))
+        ready("apofis-d", d3)
+        wait { composer.sendWithImages("apofis-d") { _, _ -> throw IllegalStateException("not stored") }!!.join() }
+        assertEquals(setOf(D1, D2, d3), composer.referencedImages()) // unsent photos too
+        composer.remove("apofis-c")
+        assertEquals(setOf(D1, d3), composer.referencedImages())
+    }
+
+    @Test
+    fun moreThanTenPutBackRefused() {
+        val ten = (1..10).map { sha(byteArrayOf(it.toByte(), 9)) }
+        ready(K, *ten.toTypedArray())
+        wait { composer.sendWithImages(K) { _, _ -> throw IllegalStateException("not stored") }!!.join() }
+        val one = ready(K, D1).single()
+        composer.putBack(K)
+        assertNull(composer.current(K).unsent)
+        assertEquals(11, composer.current(K).images.size)
+        assertNull(composer.sendWithImages(K) { _, _ -> error("over the cap") })
+        val s = composer.current(K)
+        assertEquals(ComposerNote(NoteKind.IMAGES_LIMIT), s.note)
+        assertEquals(11, s.images.size)
+        assertFalse(s.sending)
+        composer.removeImage(K, one)
+        val stores = mutableListOf<List<String>>()
+        wait { composer.sendWithImages(K) { _, i -> stores += i }!!.join() }
+        assertEquals(listOf(ten), stores)
+    }
+
+    @Test
+    fun twentyJoinedInUnsentRefusedAndReferenced() {
+        val all = (1..20).map { sha(byteArrayOf(it.toByte(), 9)) }
+        for (part in all.chunked(10)) {
+            ready(K, *part.toTypedArray())
+            wait { composer.sendWithImages(K) { _, _ -> throw IllegalStateException("not stored") }!!.join() }
+        }
+        assertEquals(all, composer.current(K).unsent!!.images)
+        composer.putBack(K)
+        assertEquals(all, composer.current(K).images.map { it.digest })
+        assertNull(composer.sendWithImages(K) { _, _ -> error("over the cap") })
+        assertEquals(ComposerNote(NoteKind.IMAGES_LIMIT), composer.current(K).note)
+        assertEquals(all.toSet(), composer.referencedImages())
+    }
+
+    @Test
+    fun blankPartsNotJoined() {
+        fun failWith(text: String, vararg digests: String) {
+            type(K, text)
+            ready(K, *digests)
+            wait { composer.sendWithImages(K) { _, _ -> throw IllegalStateException("not stored") }!!.join() }
+        }
+        // Put back: a blank unsent text leaves the draft as it is; a blank draft takes the unsent text.
+        failWith("", D1)
+        type(K, "hello")
+        composer.putBack(K)
+        assertEquals("hello", composer.current(K).draft)
+        wait { composer.sendWithImages(K) { _, _ -> }!!.join() }
+        failWith("caption", D1)
+        composer.putBack(K)
+        assertEquals("caption", composer.current(K).draft)
+        wait { composer.sendWithImages(K) { _, _ -> }!!.join() }
+
+        // Whitespace only counts as blank too, on either side.
+        failWith("  ", D1)
+        type(K, "hello")
+        composer.putBack(K)
+        assertEquals("hello", composer.current(K).draft)
+        wait { composer.sendWithImages(K) { _, _ -> }!!.join() }
+        failWith("caption", D1)
+        type(K, "  ")
+        composer.putBack(K)
+        assertEquals("caption", composer.current(K).draft)
+        wait { composer.sendWithImages(K) { _, _ -> }!!.join() }
+
+        // The unsent join: blank on either side is left out; two captions join as before.
+        failWith("", D1)
+        failWith("second", D2)
+        assertEquals("second", composer.current(K).unsent!!.text)
+        failWith("", D1)
+        assertEquals("second", composer.current(K).unsent!!.text)
+        failWith("third", D2)
+        assertEquals("second\n\nthird", composer.current(K).unsent!!.text)
+        composer.discard(K, composer.current(K).unsent!!.id)
+        failWith("  ", D1)
+        failWith("fourth", D2)
+        assertEquals("fourth", composer.current(K).unsent!!.text)
+        failWith("  ", D1)
+        assertEquals("fourth", composer.current(K).unsent!!.text)
     }
 }

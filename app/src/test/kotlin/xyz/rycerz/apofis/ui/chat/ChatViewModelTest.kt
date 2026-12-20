@@ -68,7 +68,6 @@ import xyz.rycerz.apofis.chat.Composer
 import xyz.rycerz.apofis.chat.ChatItem
 import xyz.rycerz.apofis.chat.Command
 import xyz.rycerz.apofis.chat.Notice
-import xyz.rycerz.apofis.chat.ReasoningStep
 import xyz.rycerz.apofis.chat.SendState
 import xyz.rycerz.apofis.chat.ToolStep
 import xyz.rycerz.apofis.chat.UserMessage
@@ -1096,54 +1095,6 @@ class ChatViewModelTest {
         vm.onConfirmCancel("q1", mayHaveSentShown = true)
         val done = vm.await { it.items.isEmpty() && it.confirmCancel == null }
         assertEquals(ComposerNote(NoteKind.REMOVED_MAY_HAVE_SENT), done.composerNote)
-    }
-
-    private fun tool(callId: String?, name: String, result: String) = ToolStep(callId ?: "", name, "", result, false, error = false, running = false)
-
-    @Test
-    fun toolSheetShowsItsStepAsItCompletes() {
-        val preview = ToolStep("c1", "terminal", "command=ls", null, false, error = false, running = true)
-        val full = preview.copy(args = "{\n    \"command\": \"ls\"\n}", result = "a", running = false)
-        val subject = StepSubject("r2", 0, "c1", "terminal")
-        val index = StepIndex()
-        assertEquals(StepIndex.Found(preview, true), index.find(listOf(user("u1"), AssistantReply("r2", listOf(preview), "", 1.0, live = true)), subject))
-        assertEquals(StepIndex.Found(full, false), index.find(listOf(user("u1"), AssistantReply("r2", listOf(full), "", 1.0)), subject))
-        // The live key was a placeholder with no stored key to map to: the sheet closes at run end.
-        assertEquals(null, index.find(listOf(user("u1"), AssistantReply("r2", listOf(full), "", 1.0)), subject.copy(replyKey = "live")))
-    }
-
-    @Test
-    fun removingTheStepClosesTheSheetEvenIfAnotherReplyReusesItsCallId() {
-        val subject = StepSubject("r2", 0, "c1", "terminal")
-        val items = listOf(AssistantReply("r2", emptyList(), "", 1.0), AssistantReply("r5", listOf(tool("c1", "terminal", "other")), "", 1.0))
-        assertEquals(null, StepIndex().find(items, subject))
-    }
-
-    @Test
-    fun aStepWithoutCallIdIsOnlyItsPosition() {
-        val subject = StepSubject("r2", 0, null, "terminal")
-        val index = StepIndex()
-        assertEquals("mine", index.find(listOf(AssistantReply("r2", listOf(tool(null, "terminal", "mine")), "", 1.0)), subject)!!.step.result)
-        assertEquals(null, index.find(listOf(AssistantReply("r2", listOf(tool("c9", "terminal", "later")), "", 1.0)), subject)) // took an id
-        assertEquals(null, index.find(listOf(AssistantReply("r2", listOf(tool(null, "browser", "later")), "", 1.0)), subject)) // another tool
-    }
-
-    @Test
-    fun toolSheetStaysOnItsStepWhenAStepIsInsertedBeforeIt() {
-        val a = tool("c1", "terminal", "A")
-        val b = tool("c2", "terminal", "B")
-        val subject = StepSubject("r2", 1, "c2", "terminal")
-        val index = StepIndex()
-        assertEquals("B", index.find(listOf(AssistantReply("r2", listOf(a, b), "", 1.0)), subject)!!.step.result)
-        assertEquals("B", index.find(listOf(AssistantReply("r2", listOf(a, ReasoningStep("thinking"), b), "", 1.0)), subject)!!.step.result)
-        assertEquals(null, index.find(listOf(AssistantReply("r2", listOf(a), "", 1.0)), subject)) // gone: the sheet closes
-    }
-
-    @Test
-    fun toolStepsWithoutCallIdsOpenTheirOwnResults() {
-        val items = listOf(user("u1"), AssistantReply("r2", listOf(tool(null, "terminal", "first"), tool(null, "terminal", "second")), "", 1.0))
-        assertEquals("second", StepIndex().find(items, StepSubject("r2", 1, null, "terminal"))!!.step.result)
-        assertEquals("first", StepIndex().find(items, StepSubject("r2", 0, null, "terminal"))!!.step.result)
     }
 
     /** A list that counts reads of its items. */

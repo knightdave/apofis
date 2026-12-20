@@ -638,7 +638,7 @@ class SlashPaletteTest {
             }
         }
         val start = ChromeProbe.paletteScans
-        host(state("/" + "A".repeat(99_999), ComposerMode.STOP, live))
+        host(state("/" + "A".repeat(PALETTE_DRAFT_MAX), ComposerMode.STOP, live))
         stream(1)
         assertEquals("a draft longer than any slash word is never matched", start, ChromeProbe.paletteScans)
         ui = ui.copy(draft = "/")

@@ -334,4 +334,12 @@ class OtherPartitionTest {
         assertTrue("an over-cap disputed union kept its sightings", over.broken)
         assertTrue("an over-cap disputed union did not release its sightings", over.all.isEmpty())
     }
+
+    @Test
+    fun titleFromCases() {
+        assertEquals("first line", titleFrom("first line\nsecond"))
+        assertEquals("real", titleFrom("\n   \n  real  \nmore"))
+        assertEquals("a".repeat(60), titleFrom("a".repeat(200)))
+        assertEquals("", titleFrom(""))
+    }
 }
