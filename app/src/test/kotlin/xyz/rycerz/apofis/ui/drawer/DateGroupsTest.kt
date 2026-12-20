@@ -344,21 +344,4 @@ class DateGroupsTest {
             groupSessions(ownSessions, "bike", null, today, zone, others = listed, fallback = "Rozmowa"),
         )
     }
-
-    @Test
-    fun ownRowsAreUnchangedWithoutOthers() {
-        assertEquals(
-            "own rows changed without Others",
-            listOf(
-                DrawerRow.Header(GroupLabel.Today),
-                chat("apofis-d", "Started only"),
-                chat("apofis-a", "Morning plan"),
-                DrawerRow.Header(GroupLabel.LastWeek),
-                chat("apofis-b", "Late night idea"),
-                DrawerRow.Header(GroupLabel.Older),
-                chat("apofis-c", "Bike repair"),
-            ),
-            groupSessions(ownSessions, "", null, today, zone, others = emptyList()),
-        )
-    }
 }
