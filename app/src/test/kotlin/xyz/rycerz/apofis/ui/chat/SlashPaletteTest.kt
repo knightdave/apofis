@@ -626,7 +626,7 @@ class SlashPaletteTest {
         rule.onNode(row("stop")).assertIsNotFocused()
     }
 
-    /** A draft is matched against the commands once when it changes, never per streamed update, and never when long. */
+    /** A draft is matched against the commands once when it changes, never per streamed update, and never when long; streamed tokens never recompose the composer while the palette shows. */
     @Test
     fun paletteScannedOncePerDraftAndNeverWhenLong() {
         val live = LiveReply("run_1", "running", "Work", emptyList(), null, Connection.LIVE)
@@ -645,23 +645,9 @@ class SlashPaletteTest {
         frames(5)
         assertEquals(1, count(row("new")))
         val once = ChromeProbe.paletteScans
+        val bottom = ChromeProbe.bottomCompositions
         stream(6)
         assertEquals("not per streamed update", once, ChromeProbe.paletteScans)
-    }
-
-    /** Streamed tokens never recompose the composer while the palette shows. */
-    @Test
-    fun chromeStableWithPalette() {
-        val live = LiveReply("run_1", "running", "Work", emptyList(), null, Connection.LIVE)
-        host(state("/", ComposerMode.STOP, live))
-        frames(5)
-        assertEquals(1, count(row("new")))
-        val bottom = ChromeProbe.bottomCompositions
-        for (t in 1..5) {
-            val more = live.copy(text = "Work" + " more".repeat(t))
-            ui = ui.copy(live = more, items = withLive(history, more) { FIXED_NOW })
-            frames(2)
-        }
         assertEquals("the composer with its palette", bottom, ChromeProbe.bottomCompositions)
         assertEquals(1, count(row("new")))
     }
