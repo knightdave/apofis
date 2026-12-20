@@ -291,17 +291,6 @@ class ImageGcTest {
     }
 
     @Test
-    fun urlSwitchPurgesImages() {
-        val drafted = file(1, ageMs = 0)
-        val loose = file(2, ageMs = 0)
-        readyDraft("apofis-s", drafted)
-        wait { c.connect(Credentials("https://b.example/", "key-b")) }
-        assertEquals(emptyList<String>(), dir.list().orEmpty().toList())
-        assertEquals(emptySet<String>(), c.composer.keys)
-        assertFalse(exists(loose))
-    }
-
-    @Test
     fun sameServerReconnectKeepsImages() {
         val drafted = file(1)
         val young = file(2, ageMs = MINUTE)
@@ -410,7 +399,11 @@ class ImageGcTest {
         wait { c.collectImages() }
         assertTrue(exists(young))
         assertTrue(exists(future))
+        val drafted = file(3, ageMs = 0) // made after the ordinary collection: only the URL switch can remove it
+        readyDraft("apofis-s", drafted)
         wait { c.connect(Credentials("https://b.example/", "key-b")) }
+        assertFalse(exists(drafted)) // a URL switch purges even what a ready draft references
+        assertEquals(emptySet<String>(), c.composer.keys)
         assertFalse(exists(young))
         assertFalse(exists(future))
         assertEquals(emptyList<String>(), dir.list().orEmpty().toList())

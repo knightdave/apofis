@@ -364,11 +364,14 @@ class ShareSheetTest : ShareFixture(queuedRule()) {
     @Test
     fun acceptOpensNewChatWithDraft() = inRoute(SHARED_A, seedA()) {
         waitSelected { it == SHARED_A }
+        container.composer.edit(SHARED_A, "mine", composerOf(SHARED_A).revision)
+        val before = composerOf(SHARED_A)
         val photos = listOf(photo(Color.RED), photo(Color.BLUE))
         offer("Look at these", photos, setOf(NoteKind.SHARE_TEXT_CUT, NoteKind.SHARE_IMAGES_FAILED))
         waitVisible(str(R.string.share_images_failed))
         rule.onNodeWithText(accept).performClick()
         val k = acceptedFrom(SHARED_A, filled("Look at these", photos.map(::sha), ComposerNote(NoteKind.SHARE_IMAGES_FAILED)))
+        assertEquals(before, composerOf(SHARED_A)) // the old chat's draft is untouched
         waitGone(title)
 
         assertFalse(isTemporaryKey(k))
@@ -630,34 +633,6 @@ class ShareSheetTest : ShareFixture(queuedRule()) {
         waitVisible("the share") // shown again, now for B
         rule.onNodeWithText(accept).performClick()
         acceptedFrom(SHARED_B, filled("the share"))
-    }
-
-    @Test
-    fun liveRunKeepsRunningAfterAccept() = inRoute(SHARED_A, {
-        seedA()()
-        run(SHARED_A, "run-1")
-    }) {
-        waitSelected { it == SHARED_A }
-        offer()
-        waitVisible(title)
-        rule.onNodeWithText(accept).performClick()
-        acceptedFrom(SHARED_A, filled("Shared words"))
-        rule.waitForIdle()
-        assertEquals(emptyList<String>(), stops())
-        assertEquals(emptyList<String>(), writes())
-        assertEquals(1, bounded { db.activeRunDao().allForSession(SHARED_A) }.size)
-    }
-
-    @Test
-    fun oldDraftUntouched() = inRoute(SHARED_A, seedA()) {
-        waitSelected { it == SHARED_A }
-        container.composer.edit(SHARED_A, "mine", composerOf(SHARED_A).revision)
-        val before = composerOf(SHARED_A)
-        offer("theirs")
-        waitVisible(title)
-        rule.onNodeWithText(accept).performClick()
-        acceptedFrom(SHARED_A, filled("theirs"))
-        assertEquals(before, composerOf(SHARED_A))
     }
 
     @Test

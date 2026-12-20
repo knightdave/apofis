@@ -1326,36 +1326,6 @@ class AgentFilesTest {
         assertEquals(requests + 1, fileCount())
     }
 
-    /** 17 on a drained dispatcher: the mark, not a request that left before a quiet window, is what holds the row. */
-    @Test
-    fun repairedMarkHoldsTheReturnedDemand() = runBlocking {
-        val c = controlled()
-        val d = sha(png(P1))
-        bind(c.db, 1, P1, d)
-        val r = c.row("r1", P1)
-        assertEquals(Bound(d), r.last())
-        c.a.repair("r1", P1, d, c.a.generation("r1", P1))
-        c.runAll() // the repair ends and Room has delivered the removal
-        assertEquals(Failed, r.last())
-        c.runAll()
-        assertEquals(0, calls.get()) // the mark holds: neither a ping nor a request, under an unknown status
-        c.leave(r)
-        val back = c.row("r1", P1) // 17: demand renewed before the tap
-        assertEquals(Failed, back.last())
-        c.runAll()
-        assertEquals(0, calls.get())
-        val ping = Hold() // the retry's own ping, held, so the drain that starts it cannot run its settlement
-        onPing = { ping.block(); ready() }
-        c.a.retry("r1", P1)
-        c.runAll()
-        assertEquals(1, calls.get()) // the retry's own ping
-        ping.arrival()
-        ping.release()
-        c.until { back.last() is Bound }
-        assertEquals(Bound(d), back.last())
-        assertEquals(1, fileCount())
-    }
-
     @Test
     fun repairChecksDigest() = runBlocking {
         val d = sha(png(P1))

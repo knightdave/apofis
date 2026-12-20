@@ -67,6 +67,7 @@ class PublishWorkerTest {
         assertEquals(ListenableWorker.Result.retry(), run(local = false))
         current = api
         assertEquals(ListenableWorker.Result.success(), run(local = false))
+        assertEquals(PushState.On(NTFY_PACKAGE), r.ui.value.state) // the pending endpoint was published, not lost
     }
 
     @Test

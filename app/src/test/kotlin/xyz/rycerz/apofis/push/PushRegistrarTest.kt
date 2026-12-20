@@ -665,20 +665,6 @@ class PushRegistrarTest {
     }
 
     @Test
-    fun withoutConnectionTheWorkerRetries() = runTest {
-        with(World()) {
-            val r = registrar()
-            r.enableNow()
-            endpointFor()
-            current = null // a switch is running
-            assertFalse(r.publishPending())
-            current = apiA
-            assertTrue(r.publishPending())
-            assertEquals(PushState.On(NTFY_PACKAGE), r.ui.value.state)
-        }
-    }
-
-    @Test
     fun userOperationsScheduleWorkLeftBehind() = runTest {
         with(World()) {
             val r = registrar()
@@ -983,32 +969,15 @@ class PushRegistrarTest {
     // Merge review fixes, round 2.
 
     @Test
-    fun offAndASwitchRemoveTheProofWithTheRecord() = runTest {
-        with(World()) {
-            val r = registrar()
-            turnedOn(r)
-            assertTrue(prefs.contains(Keys.VERIFIED_AT))
-            r.disable()
-            assertTrue(!prefs.contains(Keys.VERIFIED_AT) && !prefs.contains(Keys.RECORD))
-        }
-        with(World()) {
-            val r = registrar()
-            turnedOn(r)
-            connection++
-            r.prepareSwitch()
-            assertTrue(!prefs.contains(Keys.VERIFIED_AT) && !prefs.contains(Keys.RECORD))
-        }
-    }
-
-    @Test
     fun offAndASwitchRemoveTheFlagWithTheRecord() = runTest { // (h)
         for (off in listOf(true, false)) {
             with(World()) {
                 val r = registrar()
                 turnedOn(r)
+                assertTrue(prefs.contains(Keys.VERIFIED_AT))
                 assertTrue(prefs.edit().putBoolean(Keys.SERVER_UNDONE, true).commit())
                 if (off) r.disable() else { connection++; r.prepareSwitch() }
-                assertTrue(!prefs.contains(Keys.SERVER_UNDONE) && !prefs.contains(Keys.RECORD))
+                assertTrue(!prefs.contains(Keys.VERIFIED_AT) && !prefs.contains(Keys.SERVER_UNDONE) && !prefs.contains(Keys.RECORD))
             }
         }
     }

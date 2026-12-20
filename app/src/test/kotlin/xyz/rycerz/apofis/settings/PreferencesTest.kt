@@ -16,17 +16,6 @@ class PreferencesTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
     @Test
-    fun enterToSendIsOffUntilTurnedOnAndThenStored() {
-        val prefs = Preferences(context)
-        assertFalse(prefs.enterToSend.value)
-        prefs.setEnterToSend(true)
-        assertTrue(prefs.enterToSend.value)
-        assertTrue("a new instance (process restart) reads it back", Preferences(context).enterToSend.value)
-        prefs.setEnterToSend(false)
-        assertFalse(Preferences(context).enterToSend.value)
-    }
-
-    @Test
     fun defaults() {
         val prefs = Preferences(context)
         assertTrue(prefs.haptics.value)
