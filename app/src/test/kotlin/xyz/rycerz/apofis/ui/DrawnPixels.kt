@@ -20,7 +20,9 @@ import kotlin.math.roundToInt
  * buffer of the window's surface. In a warm JVM its first capture after setContent was reproduced reading the bare
  * window instead of the composed content. That is consistent with HWUI dropping the content frame after Robolectric
  * stamped it with a host vsync earlier than the previous frame's (fake vsync plus host time minus fake time); the
- * native drop itself is inferred, not observed. FreshPixelCopy now gives every test's window copy this drawing.
+ * native drop itself is inferred, not observed. FreshPixelCopy gives every test's window copy the same fresh renderer
+ * (drawWindow); after a window's first copy it invalidates no layer, so a later copy shows only what the screen redrew
+ * by itself.
  *
  * Here every Compose layer is invalidated first, so a layer the dropped frame never painted (a blur, for one) is
  * recorded and painted again. A fresh renderer then draws one frame, its first, into a fresh reader, and
