@@ -284,6 +284,26 @@ class DateGroupsTest {
             ),
             rows,
         )
+
+        val tie = at(today, 9)
+        val mixed = groupSessions(
+            listOf(session("apofis-a", "Morning plan", tie)), "", null, today, zone,
+            others = listOf(
+                OtherEntry(f, "Backup notes", pinned = false, archived = false, startedAt = at(today.minusDays(9), 10), lastActive = tie),
+                OtherEntry(g, "First steps", pinned = false, archived = false, startedAt = at(today.minusDays(2), 8), lastActive = null),
+            ),
+        )
+        assertEquals(
+            "the groups lost activity time, start time or own priority on a tie",
+            listOf(
+                DrawerRow.Header(GroupLabel.Today),
+                chat("apofis-a", "Morning plan"),
+                DrawerRow.Other(f, "Backup notes"),
+                DrawerRow.Header(GroupLabel.LastWeek),
+                DrawerRow.Other(g, "First steps"),
+            ),
+            mixed,
+        )
     }
 
     /** An archived Other belongs to Archived alone, also when it is pinned. */

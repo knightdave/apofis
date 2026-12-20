@@ -50,6 +50,7 @@ import org.robolectric.RobolectricTestRunner
 import xyz.rycerz.apofis.Connected
 import xyz.rycerz.apofis.api.ApiError
 import xyz.rycerz.apofis.api.HermesApi
+import xyz.rycerz.apofis.db.ActiveRunEntity
 import xyz.rycerz.apofis.db.AppDatabase
 import xyz.rycerz.apofis.db.SessionEntity
 import xyz.rycerz.apofis.run.RunFollower
@@ -271,6 +272,17 @@ class OtherDrawerTest {
     fun othersAreShownForDisplayOnly() = graphTest {
         val vm = openDrawer()
         assertShown(vm, phase = "")
+        val other = vm.archivedRows.value.filterIsInstance<DrawerRow.Other>().single()
+        val sessions = db.sessionDao()
+        val seed = checkNotNull(sessions.get("apofis-a")).copy(archived = true, startedAt = 1_799_993_000.0)
+        val newer = DrawerRow.Chat("apofis-b", "Trees", selected = false, running = false, needsInput = false)
+        val older = DrawerRow.Chat("apofis-c", "Paths", selected = false, running = false, needsInput = false)
+        sessions.upsert(seed.copy(key = older.key, currentId = older.key, title = older.title, lastActiveAt = 1_799_994_500.0))
+        advanceUntilIdle()
+        sessions.upsert(seed.copy(key = newer.key, currentId = newer.key, title = newer.title, lastActiveAt = 1_799_996_000.0))
+        advanceUntilIdle()
+        assertEquals("the own archive changed with an Other", listOf(newer, older), vm.archived.value)
+        assertTrue("Archived did not merge the three rows by activity", vm.archivedRows.value == listOf(newer, other, older))
     }
 
     @Test
@@ -374,6 +386,40 @@ class OtherDrawerTest {
         assertTrue("setup: the production drawer does not list the own chat", vm.rows.value.chats().any { it.key == "apofis-a" })
         assertTrue("the closed switch showed an Other", noOther(vm))
         assertFalse("the closed drawer has a transient search", vm.othersEnabled)
+
+        val sessions = db.sessionDao()
+        val seed = checkNotNull(sessions.get("apofis-a")).copy(archived = true, pinned = false)
+        val newer = DrawerRow.Chat("apofis-b", "Trees", selected = false, running = true, needsInput = false)
+        val older = DrawerRow.Chat("apofis-tmp-c", "Paths", selected = false, running = false, needsInput = true)
+        sessions.upsert(seed.copy(key = older.key, currentId = older.key, title = older.title, pinned = true, startedAt = 1_799_994_500.0, lastActiveAt = null))
+        advanceUntilIdle()
+        sessions.upsert(seed.copy(key = newer.key, currentId = newer.key, title = newer.title, startedAt = 1_799_993_000.0, lastActiveAt = 1_799_996_000.0))
+        advanceUntilIdle()
+        val runs = db.activeRunDao()
+        runs.upsert(ActiveRunEntity("run-b", newer.key, null, "running", now))
+        runs.upsert(ActiveRunEntity("run-c", older.key, null, "waiting_for_approval", now))
+        advanceUntilIdle()
+        assertEquals("the own archive lost its order or run marks", listOf(newer, older), vm.archived.value)
+        assertTrue("Archived changed the own order or run marks", vm.archivedRows.value == vm.archived.value)
+
+        runs.delete("run-c")
+        vm.onSelect(older.key)
+        advanceUntilIdle()
+        assertEquals("setup: the temporary chat did not open", older.key, vm.selected.value)
+        val before = listOf(newer, older.copy(needsInput = false))
+        assertEquals("setup: the open chat left the own archive", before, vm.archived.value)
+        assertEquals("setup: the open chat left Archived", before, vm.archivedRows.value)
+        // The leave is registered before fill and its deletion cannot start until fill returns.
+        val next = vm.openFreshChatIf(older.key, { true }) {
+            withCleanup({
+                advanceUntilIdle()
+                assertTrue("setup: the leaving chat is gone from storage", sessions.get(older.key)?.archived == true)
+                assertEquals("setup: the leave did not change the own archive", listOf(newer), vm.archived.value)
+                assertTrue("Archived still lists the leaving chat", vm.archivedRows.value == listOf(newer))
+            }) { sessions.deleteRow(older.key) }
+        }
+        assertTrue("setup: no fresh chat opened", next != null && vm.selected.value == next)
+        advanceUntilIdle()
     }
 
     @Test
@@ -421,6 +467,12 @@ class OtherDrawerTest {
         val argument = "onOpenOther = openOther"
         val inArchived = code.substringAfter("ArchivedScreen(archived, ", "").substringBefore("\n")
         val inPanel = code.substringAfter(" DrawerContent(\n", "").substringBefore("onOpening = ")
+        val factory = code.substringAfter("internal fun drawerOf(", "").substringAfter("productionDrawer(", "").substringBefore("\n")
+        assertTrue("the drawer lost the search mode", literal("transientSearch = drawer.othersEnabled,").findAll(inPanel).count() == 1)
+        assertTrue(
+            "the drawer lost connectivity or the localized fallback",
+            literal(", container.online, { app.getString(R.string.chat_conversation) }, now)").findAll(factory).count() == 1,
+        )
         assertTrue(
             "the reader opens without a current decision",
             countsOf(literal(branch)) == mapOf(nav to 1) && countsOf(literal(tap)) == mapOf(nav to 1) && countsOf(literal(argument)) == mapOf(nav to 2) &&

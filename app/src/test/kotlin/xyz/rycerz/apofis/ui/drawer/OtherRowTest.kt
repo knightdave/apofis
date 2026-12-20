@@ -110,7 +110,7 @@ class OtherRowTest {
         }
     }
 
-    /** Every own action the rows asked for, as its name and key, in order. */
+    /** Every own action the rows asked for, with any Boolean argument and the key, in order. */
     private class RecordingActions : DrawerActions {
         val calls = ArrayList<String>()
 
@@ -127,11 +127,11 @@ class OtherRowTest {
         }
 
         override fun onPin(key: String, pinned: Boolean) {
-            calls += "onPin $key"
+            calls += "onPin $pinned $key"
         }
 
         override fun onArchive(key: String, archived: Boolean) {
-            calls += "onArchive $key"
+            calls += "onArchive $archived $key"
         }
 
         override fun onDeleteRequest(key: String) {
@@ -199,7 +199,7 @@ class OtherRowTest {
             node.config[SemanticsActions.OnLongClick].action!!()
             custom.forEach { it.action() }
         }
-        assertEquals("an own row's actions lost their key", (listOf("onLongPress") + names).map { "$it $key" }, actions.calls)
+        assertEquals("an own row called the wrong action or arguments", (listOf("onLongPress") + names).map { "$it $key" }, actions.calls)
     }
 
     @Test
@@ -215,7 +215,7 @@ class OtherRowTest {
     fun theOwnRowKeepsItsActions() {
         val actions = RecordingActions()
         showDrawer(listOf(DrawerRow.Header(GroupLabel.Today), chat("apofis-o", "Garden plans"), DrawerRow.Other(ref("tip-f"), "Backup notes")), actions)
-        assertOwnActions("apofis-o", actions, listOf("Rename", "Pin", "Archive", "Delete"), listOf("onRenameRequest", "onPin", "onArchive", "onDeleteRequest"))
+        assertOwnActions("apofis-o", actions, listOf("Rename", "Pin", "Archive", "Delete"), listOf("onRenameRequest", "onPin true", "onArchive true", "onDeleteRequest"))
     }
 
     @Test
@@ -231,7 +231,7 @@ class OtherRowTest {
     fun anArchivedOwnRowKeepsTwoActions() {
         val actions = RecordingActions()
         showArchived(listOf(chat("apofis-r", "Garden plans"), DrawerRow.Other(ref("pa_1"), "Backup notes")), actions)
-        assertOwnActions("apofis-r", actions, listOf("Unarchive", "Delete"), listOf("onArchive", "onDeleteRequest"))
+        assertOwnActions("apofis-r", actions, listOf("Unarchive", "Delete"), listOf("onArchive false", "onDeleteRequest"))
     }
 
     /** An untitled Other and its mark, on one node, in Polish. */
