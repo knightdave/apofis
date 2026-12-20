@@ -72,9 +72,11 @@ android {
         unitTests.isIncludeAndroidResources = true
         // runTest's own limit (60 s by default) must fire after the tests' inner 60 s watchdogs, so a hang names its line.
         unitTests.all {
-            it.forkEvery = 1; it.systemProperty("kotlinx.coroutines.test.default_timeout", "180s")
-            // Each class keeps its own JVM (forkEvery); several of them run at once to use the machine's cores.
+            it.systemProperty("kotlinx.coroutines.test.default_timeout", "180s")
+            // Test JVMs are reused across classes; several of them run at once to use the machine's cores.
             it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 4).coerceAtLeast(1)
+            // A JVM now runs many classes in turn, so it gets more than the default 512 MB heap.
+            it.maxHeapSize = "2g"
             // The runner must show a failed assertion's message and its full exception.
             it.testLogging {
                 events("failed")
