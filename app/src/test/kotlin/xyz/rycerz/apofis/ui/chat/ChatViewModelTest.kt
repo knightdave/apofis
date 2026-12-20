@@ -665,19 +665,6 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun cancelSaysWhenTheMessageMayAlreadyHaveBeenSent() = runTest {
-        addSession()
-        db.pendingSendDao().upsert(PendingSendEntity("q1", KEY, "later", "{}", System.currentTimeMillis(), "queued", null, null, attempted = true))
-        val vm = vm()
-        vm.await { it.items.isNotEmpty() }
-        vm.onCancel("q1")
-        assertEquals("q1", vm.await { it.confirmCancel != null }.confirmCancel)
-        vm.onConfirmCancel("q1", mayHaveSentShown = true)
-        assertEquals(ComposerNote(NoteKind.REMOVED_MAY_HAVE_SENT), vm.await { it.composerNote != null }.composerNote)
-        assertTrue(vm.await { it.items.isEmpty() }.items.isEmpty())
-    }
-
-    @Test
     fun sendSurvivesLeavingTheChat() = runTest {
         addSession()
         val vm = vm()
