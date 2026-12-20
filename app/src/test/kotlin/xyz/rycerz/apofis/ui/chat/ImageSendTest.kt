@@ -1072,6 +1072,11 @@ class ImageSendViewModelTest {
             pumpUntil("the stored event") { vm.state.value.storedSends == 1L }
             assertEquals("the sent row's key, never the other's", a, vm.state.value.storedKey)
         } finally {
+            // Main is swapped only when nothing can resume onto it any more: a view model's work still in flight on
+            // another thread reads Main as it resumes, and setMain refuses that. Its last steps run through this queue.
+            val jobs = created.map { it.viewModelScope.coroutineContext.job }
+            jobs.forEach { it.cancel() }
+            pumpUntil("the view models to stop") { jobs.all { it.isCompleted } }
             Dispatchers.setMain(UnconfinedTestDispatcher())
             while (true) (mainTasks.poll() ?: break).run()
         }
