@@ -11,9 +11,30 @@
 #   tools/emulator/run-e2e.sh --m4-model          the four model scenarios of Milestone 4 (at most 4 model starts)
 #   tools/emulator/run-e2e.sh --m5-model          the one picture method of Milestone 5: one model start, its own ledger, the add-on READY first
 #
-# Runs on the build host; it calls itself on the emulator host with --remote and --in-shell (internal).
+# Runs on the build host; it calls itself on the emulator host with --remote and --in-shell (internal). Every entry is refused (README.md, "Real-server runs are off"); the self-test drives the dormant body, run_selection.
 # tools/emulator/run-e2e-selftest.sh sources it (APOFIS_E2E_LIB=1) to test its safeguards without any host.
 set -euo pipefail
+
+REFUSED_EXIT=6
+usage() { echo "usage: $0 --smoke | --full | --scenario <name> | --test <Class[#method]> | --push | --push-model | --m4 | --m4-model | --m5-model" >&2; exit 2; }
+
+# The app can list chats this install did not create. A real-server run could carry other clients' titles and
+# previews into screenshots, UI trees and logs, and neither a filename allowlist nor a
+# key pattern can clean pixels. Every entry, the emulator host's internal --remote and --in-shell included, is refused
+# here, before any read, lock, ledger, command, host contact or export, and before the configuration below is processed;
+# there is no switch. A future run needs a separately reviewed isolation and evidence policy first (README.md,
+# "Real-server runs are off").
+main() {
+  case ${1:-} in
+    --smoke | --full | --scenario | --test | --push | --push-model | --m4 | --m4-model | --m5-model | --remote | --in-shell) ;;
+    *) usage ;;
+  esac
+  printf '%s\n' "REFUSED: real-server runs are off (tools/emulator/README.md); nothing was read, locked or contacted" >&2
+  exit "$REFUSED_EXIT"
+}
+# The library (every line below) only for a shell that sources this file with APOFIS_E2E_LIB=1 (run-e2e-selftest.sh);
+# an execution reaches main whatever its environment. "return" succeeds only in a sourced file; 2>&- opens nothing.
+{ (return 0 2>&-) && [ -n "${APOFIS_E2E_LIB:-}" ]; } || main "$@"
 
 HOST=${APOFIS_E2E_HOST:-}
 REMOTE_DIR=tmp/apofis-e2e          # relative to the remote home
@@ -1862,7 +1883,9 @@ gate_and_reserve() {
   fi
 }
 
-main() {
+# The body of a run, dormant: no entry of this script calls it; run-e2e-selftest.sh drives it offline.
+# shellcheck disable=SC2329
+run_selection() {
   local tests='' r free p
   case ${1:-} in
     --smoke) mode=smoke ;;
@@ -1874,9 +1897,7 @@ main() {
     --m4) mode=m4 ;;
     --m4-model) mode=m4-model ;;
     --m5-model) mode=m5-model ;;
-    --remote) shift; remote "$@"; return ;;
-    --in-shell) shift; in_shell "$@"; return ;;
-    *) echo "usage: $0 --smoke | --full | --scenario <name> | --test <Class[#method]> | --push | --push-model | --m4 | --m4-model | --m5-model" >&2; exit 2 ;;
+    *) usage ;;
   esac
   [ -n "$HOST" ] || die "Set APOFIS_E2E_HOST to the emulator SSH destination"
   # The whole command line is checked before anything happens: one option, and its one argument where it takes one.
@@ -1976,5 +1997,3 @@ main() {
   [ "$mode" != m4 ] || m4_server_reads
   log "PASSED; files in $E2E_OUT/$run_id (server checks and cleanup follow)"
 }
-
-[ -n "${APOFIS_E2E_LIB:-}" ] || main "$@"
