@@ -376,7 +376,7 @@ class OtherDrawerTest {
     }
 
     @Test
-    fun theClosedProductionDrawerShowsNoOther() = graphTest {
+    fun theProductionDrawerShowsCurrentAndArchivedOthers() = graphTest {
         listBoth()
         refreshDirectly()
         val held = idx.shown(flowOf(true)).first()
@@ -384,8 +384,11 @@ class OtherDrawerTest {
         val vm = drawer { productionDrawer(connected, null, {}, flowOf(true), { "Conversation" }) }
         advanceUntilIdle()
         assertTrue("setup: the production drawer does not list the own chat", vm.rows.value.chats().any { it.key == "apofis-a" })
-        assertTrue("the closed switch showed an Other", noOther(vm))
-        assertFalse("the closed drawer has a transient search", vm.othersEnabled)
+        assertTrue("the open switch did not list the current Other", vm.rows.value.filterIsInstance<DrawerRow.Other>().any { it.ref.key == otherKey("tip-f") })
+        assertFalse("an archived Other is in the groups", vm.rows.value.filterIsInstance<DrawerRow.Other>().any { it.ref.key == otherKey("pa_1") })
+        assertTrue("the open switch did not list the archived Other in Archived", vm.archivedRows.value.filterIsInstance<DrawerRow.Other>().any { it.ref.key == otherKey("pa_1") })
+        assertTrue("the open drawer has no transient search", vm.othersEnabled)
+        val other = vm.archivedRows.value.filterIsInstance<DrawerRow.Other>().single()
 
         val sessions = db.sessionDao()
         val seed = checkNotNull(sessions.get("apofis-a")).copy(archived = true, pinned = false)
@@ -400,7 +403,7 @@ class OtherDrawerTest {
         runs.upsert(ActiveRunEntity("run-c", older.key, null, "waiting_for_approval", now))
         advanceUntilIdle()
         assertEquals("the own archive lost its order or run marks", listOf(newer, older), vm.archived.value)
-        assertTrue("Archived changed the own order or run marks", vm.archivedRows.value == vm.archived.value)
+        assertTrue("Archived changed the own order or run marks", vm.archivedRows.value == listOf(newer, other, older))
 
         runs.delete("run-c")
         vm.onSelect(older.key)
@@ -408,14 +411,14 @@ class OtherDrawerTest {
         assertEquals("setup: the temporary chat did not open", older.key, vm.selected.value)
         val before = listOf(newer, older.copy(needsInput = false))
         assertEquals("setup: the open chat left the own archive", before, vm.archived.value)
-        assertEquals("setup: the open chat left Archived", before, vm.archivedRows.value)
+        assertEquals("setup: the open chat left Archived", listOf(newer, other, older.copy(needsInput = false)), vm.archivedRows.value)
         // The leave is registered before fill and its deletion cannot start until fill returns.
         val next = vm.openFreshChatIf(older.key, { true }) {
             withCleanup({
                 advanceUntilIdle()
                 assertTrue("setup: the leaving chat is gone from storage", sessions.get(older.key)?.archived == true)
                 assertEquals("setup: the leave did not change the own archive", listOf(newer), vm.archived.value)
-                assertTrue("Archived still lists the leaving chat", vm.archivedRows.value == listOf(newer))
+                assertTrue("Archived still lists the leaving chat", vm.archivedRows.value == listOf(newer, other))
             }) { sessions.deleteRow(older.key) }
         }
         assertTrue("setup: no fresh chat opened", next != null && vm.selected.value == next)
