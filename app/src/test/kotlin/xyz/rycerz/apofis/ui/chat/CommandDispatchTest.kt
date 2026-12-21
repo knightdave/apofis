@@ -664,11 +664,14 @@ class CommandDispatchTest {
     /** Lens L13: /stop answered 500 sent its request, keeps the draft, sets no note and shows the server error. */
     @Test
     fun stopServerErrorKeepsTheDraft() = runBlocking<Unit> {
-        session() // local only: opening it fetches nothing, so the status line can only change by the stop
+        session() // local only: opening it fetches nothing, but the opening still stamps the status line, so it must end first
         routes["POST /v1/runs/$RUN/stop"] = json(500, "{}")
         heldRun()
         val vm = vm()
         assertEquals(StatusLine.WORKING, vm.await { it.live != null }.status)
+        until { vm.opening != null } // the opening started
+        withContext(Dispatchers.Default) { withTimeout(60_000) { vm.opening!!.join() } } // and ended
+        assertFalse("the opening did not complete", vm.opening!!.isCancelled)
         vm.type("/stop")
         assertTrue(vm.ended { vm.onSendClick() })
         assertEquals(1, lines().count { it == "POST /v1/runs/$RUN/stop" })
