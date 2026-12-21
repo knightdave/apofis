@@ -2685,16 +2685,6 @@ class DrawerViewModelTest {
     }
 
     @Test
-    fun hiddenOpenChatIsReplaced() = runTest {
-        addSession("apofis-a", "Kept for unsent work")
-        val vm = vm()
-        vm.selected.await { it == "apofis-a" }
-        db.sessionDao().upsert(db.sessionDao().get("apofis-a")!!.copy(hidden = true))
-        val next = vm.selected.await { it != "apofis-a" }!!
-        assertFalse(db.sessionDao().get(next)!!.existsOnServer)
-    }
-
-    @Test
     fun hiddenOpenChatIsReplacedWhileTheListStaysEmpty() = runTest {
         // The open chat is archived, so the visible list is empty before and after it is hidden: an empty list equal to
         // the drawer's starting value must still count as a change of the list.

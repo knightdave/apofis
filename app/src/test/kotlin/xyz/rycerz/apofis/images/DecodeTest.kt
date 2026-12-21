@@ -780,10 +780,19 @@ class DecodeTest {
             val first = onClock(ImageInput.Bytes(small), held.decoder)
             within10s { held.entered.await() }
             val waiter = onClock(ImageInput.Bytes(small))
-            // The gate comes free while the waiter gives up: by its wait expiring, or by its caller's cancellation.
-            held.release()
-            if (i % 2 == 0) step(ImageLimits.GATE_WAIT_MS) else waiter.cancel()
-            assertTrue(within10s { first.await() } is Decoded.Ok)
+            if (i == 0) {
+                // The waiter times out while the holder still decodes: the holder then ends Ok, with its one decoder call.
+                step(ImageLimits.GATE_WAIT_MS)
+                assertEquals(UNREADABLE, within10s { waiter.await() }.reason())
+                held.release()
+                assertTrue(within10s { first.await() } is Decoded.Ok)
+                assertEquals(1, held.calls.get())
+            } else {
+                // The gate comes free while the waiter gives up: by its wait expiring, or by its caller's cancellation.
+                held.release()
+                if (i % 2 == 0) step(ImageLimits.GATE_WAIT_MS) else waiter.cancel()
+                assertTrue(within10s { first.await() } is Decoded.Ok)
+            }
             within10s { waiter.join() }
             within10s { workers().joinAll() }
         }
@@ -1087,23 +1096,6 @@ class DecodeTest {
         assertEquals(0, calls.get())
         hold.release()
         assertEquals(20 to 10, bounds((within10s { first.await() } as Encoded.Ok).jpeg))
-    }
-
-    @Test
-    fun oneDecodeAtATime() = runBlocking {
-        val held = Held()
-        val first = onClock(ImageInput.Bytes(png(10, 10)), held.decoder)
-        within10s { held.entered.await() }
-        val calls = AtomicInteger()
-        val second = onClock(ImageInput.Bytes(png(10, 10)), counting(calls))
-        step(ImageLimits.GATE_WAIT_MS)
-        assertEquals(UNREADABLE, within10s { second.await() }.reason())
-        assertEquals(0, calls.get())
-        held.release()
-        assertTrue(within10s { first.await() } is Decoded.Ok)
-        assertEquals(1, held.calls.get())
-        assertTrue(decode(ImageInput.Bytes(png(10, 10)), decoder = counting(calls)) is Decoded.Ok)
-        assertEquals(1, calls.get())
     }
 
     @Test

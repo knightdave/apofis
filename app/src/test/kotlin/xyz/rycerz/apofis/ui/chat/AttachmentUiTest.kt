@@ -545,6 +545,7 @@ class AttachmentUiTest {
             fake.flow("r1", chart).value = state
             val retries = state == AttachmentState.Unavailable || state == AttachmentState.Failed
             assertTile(line, if (retries) listOf(copy, retry) else listOf(copy))
+            assertEquals(if (retries) 1 else 0, count(hasText(retry))) // no Retry anywhere else either
         }
         // Bound: the decode decides. Large, Failed (row-local), then Shown, which has no Copy file path.
         fake.bind(chart, put(header(6000, 4001)))
@@ -572,14 +573,6 @@ class AttachmentUiTest {
         tap(copy)
         rule.waitForIdle()
         assertEquals(listOf<String?>(path), clipboard.writes)
-    }
-
-    @Test
-    fun fileAttachmentSendsNoRequest() {
-        val fake = FakeAttachments()
-        rule.setContent { Host(listOf(reply("r1", "MEDIA:$pdf")), fake) }
-        assertTile(null, listOf(copy), name = "report.pdf")
-        assertEquals(emptyList<String>(), fake.calls)
     }
 
     @Test

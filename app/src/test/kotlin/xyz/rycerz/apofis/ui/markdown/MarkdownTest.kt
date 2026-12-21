@@ -93,6 +93,9 @@ class MarkdownTest {
         assertEquals(listOf(para("<script>alert(1)</script>")), parseMarkdown("<script>alert(1)</script>"))
         assertEquals(listOf(para("a <b>c</b>")), parseMarkdown("a <b>c</b>"))
         assertEquals(listOf(para("<div>\nx\n</div>")), parseMarkdown("<div>\nx\n</div>"))
+        val html = "<div>\n**hi** [site](https://x.y)\n</div>"
+        assertEquals(listOf(para(html)), parseMarkdown(html))
+        assertEquals(listOf(para("<details>\n<summary>*s*</summary>"), para("text")), parseMarkdown("<details>\n<summary>*s*</summary>\n\ntext"))
     }
 
     private fun depth(blocks: List<MdBlock>): Int = blocks.maxOfOrNull { b ->
@@ -183,13 +186,6 @@ class MarkdownTest {
         assertEquals(listOf(para("a"), MdBlock.Rule, para("b")), parseMarkdown("a\n\n---\n\nb"))
         assertEquals(listOf(MdBlock.Rule), parseMarkdown("***"))
         assertEquals(listOf(para("~one~")), parseMarkdown("~one~")) // one tilde is text
-    }
-
-    @Test
-    fun rawHtmlBlocksAreLiteral() {
-        val html = "<div>\n**hi** [site](https://x.y)\n</div>"
-        assertEquals(listOf(para(html)), parseMarkdown(html))
-        assertEquals(listOf(para("<details>\n<summary>*s*</summary>"), para("text")), parseMarkdown("<details>\n<summary>*s*</summary>\n\ntext"))
     }
 
     @Test

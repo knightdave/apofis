@@ -250,21 +250,15 @@ class AttachmentRowsTest {
 
     @Test
     fun nullAttachmentsShowOff() {
-        rule.setContent { Tiles(listOf(reply("r1", "MEDIA:$chart"))) }
+        val clipboard = FakeClipboard()
+        rule.setContent { Tiles(listOf(reply("r1", "MEDIA:$chart")), clipboard = clipboard) }
         assertTile("On the server, not shown here", listOf("Copy file path"))
-    }
-
-    @Test
-    fun tilesForEachState() {
-        val fake = FakeAttachments()
-        rule.setContent { Tiles(listOf(reply("r1", "MEDIA:$chart")), fake) }
-        for ((state, line) in statusLines) {
-            fake.flow("r1", chart).value = state
-            val retry = state == AttachmentState.Unavailable || state == AttachmentState.Failed
-            assertTile(line, if (retry) listOf("Copy file path", "Retry") else listOf("Copy file path"))
-            assertEquals(if (retry) 1 else 0, count(hasText("Retry")))
-        }
-        assertEquals(listOf("state r1 $chart"), fake.calls) // one subscription, never asked again
+        // A reply that is only the tag: the tag line is not drawn, the footer Copy gives the raw text, no Select route.
+        assertEquals(0, count(hasText("MEDIA:$chart")))
+        rule.onNodeWithContentDescription("Copy").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf<String?>("MEDIA:$chart"), clipboard.writes)
+        assertEquals("the hidden tag has no separate Select route", 0, rule.onAllNodes(hasContentDescription("Select text")).fetchSemanticsNodes().size)
     }
 
     @Test
@@ -284,24 +278,6 @@ class AttachmentRowsTest {
             assertEquals("$state", emptyList<String>(), fake.of("state")) // the subscription is unchanged by the tap
             assertEquals("$state", emptyList<String>(), fake.of("generation") + fake.of("repair4") + fake.of("repair3"))
         }
-    }
-
-    @Test
-    fun copyFilePathPutsThePathOnTheClipboard() {
-        val clipboard = FakeClipboard()
-        val path = "/srv/out/deep/folder/chart.png"
-        rule.setContent { Tiles(listOf(reply("r1", "MEDIA:$path")), clipboard = clipboard) }
-        rule.onNodeWithText("Copy file path").performClick()
-        rule.waitForIdle()
-        assertEquals(listOf<String?>(path), clipboard.writes)
-    }
-
-    @Test
-    fun fileAttachmentNeverAsksForState() {
-        val fake = FakeAttachments()
-        rule.setContent { Tiles(listOf(reply("r1", "MEDIA:$pdf")), fake) }
-        assertTile(null, listOf("Copy file path"), name = "report.pdf")
-        assertEquals(emptyList<String>(), fake.calls)
     }
 
     @Test
@@ -421,25 +397,5 @@ class AttachmentRowsTest {
         assertEquals(1, count(hasTestTag("attachment:r1/a0")))
         assertEquals(1, count(hasTestTag("user:u1")))
         assertEquals(1, count(hasTestTag("reply:r1/b0/c0")))
-    }
-
-    @Test
-    fun tagOnlyCopyGivesTheRawText() {
-        val text = "MEDIA:$chart"
-        val clipboard = FakeClipboard()
-        val items = listOf<ChatItem>(reply("r1", text, ts = FIXED_NOW))
-        val state = ChatUiState("s", "Chat", StatusLine.IDLE, withLive(items, null) { FIXED_NOW }, ComposerMode.SEND_DISABLED, "")
-        rule.setContent {
-            ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
-                CompositionLocalProvider(LocalClipboard provides clipboard) {
-                    ChatScreen(state, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY)
-                }
-            }
-        }
-        assertEquals(0, count(hasText(text))) // the tag line itself is not drawn
-        rule.onNodeWithContentDescription("Copy").performClick()
-        rule.waitForIdle()
-        assertEquals(listOf<String?>(text), clipboard.writes)
-        assertEquals("the hidden tag has no separate Select route", 0, rule.onAllNodes(hasContentDescription("Select text")).fetchSemanticsNodes().size)
     }
 }

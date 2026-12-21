@@ -85,4 +85,49 @@ class StepIndexTest {
         assertNull(index.find(live(steps, ""), StepSubject("r2", 1, null, "terminal")))
         assertNull(index.find(live(steps, ""), StepSubject("r2", 7, null, "read")))
     }
+
+    private fun doneTool(callId: String?, name: String, result: String) = ToolStep(callId ?: "", name, "", result, false, error = false, running = false)
+
+    private fun userRow(key: String) = UserMessage(key, key, false, 1.0)
+
+    /** The tool sheet's cases on plain item lists (no Joined): live to stored, a reused call id, steps without call ids. */
+    @Test
+    fun toolSheetCases() {
+        run { // toolSheetShowsItsStepAsItCompletes
+            val preview = ToolStep("c1", "terminal", "command=ls", null, false, error = false, running = true)
+            val full = preview.copy(args = "{\n    \"command\": \"ls\"\n}", result = "a", running = false)
+            val subject = StepSubject("r2", 0, "c1", "terminal")
+            val index = StepIndex()
+            assertEquals(StepIndex.Found(preview, true), index.find(listOf(userRow("u1"), AssistantReply("r2", listOf(preview), "", 1.0, live = true)), subject))
+            assertEquals(StepIndex.Found(full, false), index.find(listOf(userRow("u1"), AssistantReply("r2", listOf(full), "", 1.0)), subject))
+            // The live key was a placeholder with no stored key to map to: the sheet closes at run end.
+            assertEquals(null, index.find(listOf(userRow("u1"), AssistantReply("r2", listOf(full), "", 1.0)), subject.copy(replyKey = "live")))
+        }
+        run { // removingTheStepClosesTheSheetEvenIfAnotherReplyReusesItsCallId
+            val subject = StepSubject("r2", 0, "c1", "terminal")
+            val items = listOf(AssistantReply("r2", emptyList(), "", 1.0), AssistantReply("r5", listOf(doneTool("c1", "terminal", "other")), "", 1.0))
+            assertEquals(null, StepIndex().find(items, subject))
+        }
+        run { // aStepWithoutCallIdIsOnlyItsPosition
+            val subject = StepSubject("r2", 0, null, "terminal")
+            val index = StepIndex()
+            assertEquals("mine", index.find(listOf(AssistantReply("r2", listOf(doneTool(null, "terminal", "mine")), "", 1.0)), subject)!!.step.result)
+            assertEquals(null, index.find(listOf(AssistantReply("r2", listOf(doneTool("c9", "terminal", "later")), "", 1.0)), subject)) // took an id
+            assertEquals(null, index.find(listOf(AssistantReply("r2", listOf(doneTool(null, "browser", "later")), "", 1.0)), subject)) // another tool
+        }
+        run { // toolSheetStaysOnItsStepWhenAStepIsInsertedBeforeIt
+            val a = doneTool("c1", "terminal", "A")
+            val b = doneTool("c2", "terminal", "B")
+            val subject = StepSubject("r2", 1, "c2", "terminal")
+            val index = StepIndex()
+            assertEquals("B", index.find(listOf(AssistantReply("r2", listOf(a, b), "", 1.0)), subject)!!.step.result)
+            assertEquals("B", index.find(listOf(AssistantReply("r2", listOf(a, ReasoningStep("thinking"), b), "", 1.0)), subject)!!.step.result)
+            assertEquals(null, index.find(listOf(AssistantReply("r2", listOf(a), "", 1.0)), subject)) // gone: the sheet closes
+        }
+        run { // toolStepsWithoutCallIdsOpenTheirOwnResults
+            val items = listOf(userRow("u1"), AssistantReply("r2", listOf(doneTool(null, "terminal", "first"), doneTool(null, "terminal", "second")), "", 1.0))
+            assertEquals("second", StepIndex().find(items, StepSubject("r2", 1, null, "terminal"))!!.step.result)
+            assertEquals("first", StepIndex().find(items, StepSubject("r2", 0, null, "terminal"))!!.step.result)
+        }
+    }
 }

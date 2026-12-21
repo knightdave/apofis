@@ -152,13 +152,6 @@ class RunInstructionsTest {
     }
 
     @Test
-    fun flipAfterTheFirstReadDoesNotChangeTheStoredText() = runBlocking {
-        val id = queue().enqueue(CHAT, "freeze this")
-        assertEquals(RUN_INSTRUCTIONS_READY, instructionOf(pending(id).requestBody))
-        assertEquals(1, supplier.calls)
-    }
-
-    @Test
     fun sizeCheckCountsTheInstructions() = runBlocking {
         // Every ASCII x adds one byte to the text column and one to input in the body. Use half the extra field
         // overhead as headroom so the old body fits, but the measured row with READY is still over the limit.

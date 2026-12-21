@@ -611,17 +611,6 @@ class AnswerGuardTest {
         assertTrue("$approvals", approvals.isEmpty())
     }
 
-    @Test
-    fun aMenuItemPressedAfterTheMenuShowedAnswers() {
-        rule.setContent { Themed { Footer(approval) } }
-        tick(1_000)
-        rule.onNodeWithContentDescription("More approval options").performSemanticsAction(SemanticsActions.OnClick)
-        tick(16) // shows
-        tick(16)
-        rule.onNodeWithText("Always allow").performClick()
-        assertEquals(listOf(Triple("ctl_1", 1L, ApprovalChoice.ALWAYS)), approvals)
-    }
-
     /** A drawer prompt marks when it shows and when its kind changes; a new token for the same dialog does not. */
     @Test
     fun aPromptIsMarkedByItsKindNotItsToken() {

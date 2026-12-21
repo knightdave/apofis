@@ -189,28 +189,17 @@ class SettingsUiTest {
     }
 
     @Test
-    fun switchRowToggles() {
-        show()
-        row("Vibration feedback")
-            .assertHeightIsAtLeast(48.dp)
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.On))
-            .performClick()
-        assertEquals(listOf<Any>("haptics false"), events)
-        assertEquals(listOf(selection), calls)
-        // Each switch is one node: its summary is read with it, and nothing inside it is a separate control.
-        assertEquals(1, rule.onAllNodes(hasText("Short vibrations on taps and gestures", substring = true)).fetchSemanticsNodes().size)
-    }
-
-    @Test
     fun everyNavigationAndSwitchRowGivesOneSelection() {
         show()
+        row("Vibration feedback").assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)).assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.On))
         val rows = listOf("Server", "Dynamic color", "Pure background", "Frosted glass", "Enter sends", "Vibration feedback", "Open-source licenses")
         for ((i, text) in rows.withIndex()) {
             row(text).assertHeightIsAtLeast(48.dp).performClick()
             assertEquals(text, List(i + 1) { selection }, calls)
         }
         assertEquals(listOf<Any>("connection", "dynamic false", "pure true", "blur true", "enter true", "haptics false", "licenses"), events)
+        // Each switch is one node: its summary is read with it, and nothing inside it is a separate control.
+        assertEquals(1, rule.onAllNodes(hasText("Short vibrations on taps and gestures", substring = true)).fetchSemanticsNodes().size)
         // Rows that only show a value are not controls and give nothing.
         rule.onNodeWithText("Version").assertHasNoClickAction()
         rule.onNodeWithText("MIT").assertHasNoClickAction()

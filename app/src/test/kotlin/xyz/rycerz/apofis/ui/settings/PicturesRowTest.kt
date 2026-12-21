@@ -68,8 +68,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import xyz.rycerz.apofis.AppContainer
 import xyz.rycerz.apofis.BuildConfig
+import xyz.rycerz.apofis.AppContainer
 import xyz.rycerz.apofis.R
 import xyz.rycerz.apofis.db.AppDatabase
 import xyz.rycerz.apofis.media.AddonStatus
@@ -200,12 +200,6 @@ class PicturesRowTest {
     }
 
     @Test
-    fun commandNamesTheCommit() {
-        rule.setContent { Theme { PicturesSheet(NEEDED, commit, onCopy = {}, onCheck = {}, onDismiss = {}) } }
-        sheetText(command).assertExists()
-    }
-
-    @Test
     fun copyPutsTheCommandOnTheClipboard() {
         val writes = mutableListOf<String>()
         val clipboard = object : Clipboard {
@@ -303,11 +297,6 @@ class PicturesRowTest {
     }
 
     @Test
-    fun debugBuildHasNoCommit() {
-        assertEquals("", BuildConfig.SERVER_COMMIT)
-    }
-
-    @Test
     fun wrapperFollowsTheStatus() {
         val status = MutableStateFlow(CHECKING)
         var checks = 0
@@ -388,6 +377,7 @@ class PicturesRowTest {
             bounded { first.status.first { it == NEEDED } }
             rule.runOnIdle { assertEquals("one tap, one ping", 2, pings.get()) }
             sheetText(command).assertDoesNotExist() // a debug build names no commit
+            assertEquals("the debug build's commit is empty, not malformed", "", BuildConfig.SERVER_COMMIT)
             sheetText(noCommit).assertExists()
 
             connect("key-2")

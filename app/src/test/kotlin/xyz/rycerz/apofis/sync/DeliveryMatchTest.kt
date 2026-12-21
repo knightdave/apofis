@@ -131,15 +131,6 @@ class DeliveryMatchTest {
     }
 
     @Test
-    fun prefixMismatch() = runTest {
-        seed("k", "look", listOf(D1))
-        sync(row(1, "look\n\n${hint(D2)}\n[screenshot]", kind = null))
-
-        assertEquals(listOf("u1", "pk"), shown().map { it.key })
-        assertEquals(emptyMap<Long, String>(), bindings())
-    }
-
-    @Test
     fun nullHintMatchesAnyDigest() = runTest {
         seed("k", "look", listOf(D1))
         sync(row(1, "look\n\n[Image attached: https://example.org/x.png]\n[screenshot]"))
@@ -175,6 +166,9 @@ class DeliveryMatchTest {
         val text = "hi\n\n${hint(D1)}\n[screenshot]"
         seed("k", text, emptyList())
         sync(row(1, text))
+        assertEquals(listOf("u1"), shown().map { it.key }) // confirmed by the first sync, before a second could repair it
+        assertEquals(listOf(null), shown().filterIsInstance<UserMessage>().single().images)
+        assertEquals(emptyMap<Long, String>(), bindings())
         sync(row(1, text), row(2, "working", role = "assistant")) // a later sync during the run
 
         val users = shown().filterIsInstance<UserMessage>()

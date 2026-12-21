@@ -15,6 +15,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
@@ -35,6 +36,7 @@ import xyz.rycerz.apofis.api.HermesApi
 import xyz.rycerz.apofis.db.ActiveRunEntity
 import xyz.rycerz.apofis.db.AppDatabase
 import xyz.rycerz.apofis.db.NoticeOutboxEntity
+import xyz.rycerz.apofis.db.PendingSendEntity
 import xyz.rycerz.apofis.db.SessionEntity
 import xyz.rycerz.apofis.notify.Notice
 import xyz.rycerz.apofis.notify.NoticeNotDelivered
@@ -146,20 +148,6 @@ class FollowerNoticeTest {
 
         f.settle(RUN)
 
-        assertTrue(outbox().isEmpty())
-        assertTrue(sent.isEmpty())
-    }
-
-    @Test
-    fun cancelledNoRow() = runTest {
-        val f = follower()
-        messages()
-        on(STATUS, status("cancelled"))
-        stored()
-
-        f.settle(RUN)
-
-        assertNull(db.activeRunDao().get(RUN))
         assertTrue(outbox().isEmpty())
         assertTrue(sent.isEmpty())
     }
@@ -338,6 +326,7 @@ class FollowerNoticeTest {
         stored()
         on(STATUS, status("cancelled"))
         f.settle(RUN)
+        assertNull(db.activeRunDao().get(RUN))
         stored()
         on(STATUS, json("""{"error":{"code":"run_not_found"}}""", 404))
         f.settle(RUN)
@@ -352,8 +341,11 @@ class FollowerNoticeTest {
         val done = CompletableDeferred<Unit>()
         val f = follower(done)
         f.resumeAll()
-        stored()
+        db.sessionDao().upsert(
+            SessionEntity(KEY, KEY, "", "Chat", pinned = false, archived = false, startedAt = 1.0, lastActiveAt = null, messageCount = 0, preview = null, stale = false, existsOnServer = true),
+        )
         db.activeRunDao().upsert(ActiveRunEntity("bad/id", KEY, null, "running", 1L))
+        db.pendingSendDao().upsert(PendingSendEntity("p1", KEY, "text p1", "{}", 1L, "sending", "bad/id", null))
         f.onRunStarted(KEY, "bad/id")
         done.await()
 
@@ -361,6 +353,10 @@ class FollowerNoticeTest {
         assertTrue(outbox().none { it.runId == "bad/id" })
         assertTrue(sent.none { it.runId == "bad/id" })
         assertTrue(listOf(KEY, "bad/id", true) in cleared)
+        assertEquals(listOf("FAILED"), db.replyOutcomeDao().observe(KEY).first().map { it.outcome })
+        assertTrue(db.activeRunDao().all().isEmpty())
+        assertEquals("unconfirmed", db.pendingSendDao().get("p1")!!.error)
+        assertEquals(0, server.requestCount)
     }
 
     @Test

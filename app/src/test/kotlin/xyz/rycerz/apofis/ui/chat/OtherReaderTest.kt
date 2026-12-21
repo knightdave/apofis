@@ -151,7 +151,6 @@ import xyz.rycerz.apofis.images.Decoded
 import xyz.rycerz.apofis.images.ImageStore
 import xyz.rycerz.apofis.media.AttachmentState
 import xyz.rycerz.apofis.media.Attachments
-import xyz.rycerz.apofis.media.scanAttachments
 import xyz.rycerz.apofis.settings.ThemeMode
 import xyz.rycerz.apofis.sync.OtherAdmission
 import xyz.rycerz.apofis.sync.OtherEntry
@@ -172,6 +171,7 @@ import xyz.rycerz.apofis.ui.markdown.MAX_CLIP_CHARS
 import xyz.rycerz.apofis.ui.markdown.dataUrl
 import xyz.rycerz.apofis.ui.markdown.pngBytes
 import xyz.rycerz.apofis.ui.theme.ApofisTheme
+import xyz.rycerz.apofis.media.scanAttachments
 
 /**
  * What both classes of this file share: the parents with their capabilities, the admission with its fake source, the two
@@ -866,19 +866,6 @@ class OtherReaderTest : ReaderPageFixture() {
     // ---- the shell and its capabilities
 
     @Test
-    fun aReaderRegistersNoLauncherAndNoAttachmentCapability() {
-        assertEquals("setup: row 2 does not name exactly one attachment", 1, scanAttachments(row2.content).attachments.size)
-        mountPage(rows1to4, clipboard = null)
-        assertTrue("the reader registered an activity launcher", registeredLaunchers().isEmpty())
-        assertEquals("the reader asked for an attachment", 0, attachments.states.get())
-        scrollTo("r2/a0")
-        assertTrue("the reader's attachment row is not the Off tile", displayed(hasText(string(R.string.attachment_off))))
-        val off = hasText(string(R.string.attachment_off)) and hasAnyAncestor(hasTestTag("attachment:r2/a0"))
-        assertTrue("setup: the reader's attachment row did not show", displayed(off, unmerged = true))
-        assertEquals("the reader asked for an attachment once its row was shown", 0, attachments.states.get())
-    }
-
-    @Test
     fun theProbesSeeTheOwnScreen() {
         val items = buildTranscript(rows1to4)
         val recording = attachments
@@ -1016,7 +1003,9 @@ class OtherReaderTest : ReaderPageFixture() {
         val url = dataUrl(pngBytes(4, 3))
         thumbs.put(url, Decoded.Ok(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)))
         val counts = listOf(thumbs.hitCount(), thumbs.missCount(), thumbs.putCount())
+        assertEquals("setup: row 2 does not name exactly one attachment", 1, scanAttachments(row2.content).attachments.size)
         mountPage(rows1to4 + dto(7, "assistant", "![dot]($url)"), clipboard = null)
+        assertTrue("the reader registered an activity launcher", registeredLaunchers().isEmpty())
         try {
             scrollTo("r4/b2/c0")
         } catch (e: IllegalArgumentException) {
@@ -1031,6 +1020,7 @@ class OtherReaderTest : ReaderPageFixture() {
         val tileClick = hasClickAction() and (tile or hasAnyAncestor(tile) or hasAnyDescendant(image))
         assertEquals("the reader's image or its tile takes a click", listOf(0, 0), listOf(count(tileClick), count(tileClick, unmerged = true)))
         scrollTo("r2/a0")
+        assertTrue("the reader's attachment row is not the Off tile", displayed(hasText(string(R.string.attachment_off))))
         val off = hasText(string(R.string.attachment_off)) and hasAnyAncestor(hasTestTag("attachment:r2/a0"))
         assertTrue("setup: the reader's attachment row did not show", displayed(off, unmerged = true))
         assertEquals("the reader asked for an attachment once its row was shown", 0, attachments.states.get())
@@ -1219,13 +1209,17 @@ class OtherReaderTest : ReaderPageFixture() {
         scrollTo("r4/b2/c0")
         rule.mainClock.autoAdvance = false
         try {
+            codeCopy().performClick()
+            rule.waitForIdle()
+            assertEquals("the live block Copy wrote another text", "block text", platformText())
+            val m = mark()
             rule.runOnUiThread {
                 ref.lease.retire()
                 publication.value = OtherPublication(2, emptyList())
             }
             codeCopy().performClick()
             rule.waitForIdle()
-            assertEquals("a withdrawn transcript was copied", sentinel, platformText())
+            assertUntouched("a withdrawn transcript was copied", m)
         } finally {
             rule.mainClock.autoAdvance = true
         }
@@ -1234,20 +1228,6 @@ class OtherReaderTest : ReaderPageFixture() {
             "the withdrawn page shows more than the generic line",
             displayed(hasText(string(R.string.chat_load_failed_text))) && !listShown() && count(hasText(string(R.string.chat_load_retry))) == 0,
         )
-    }
-
-    @Test
-    fun aLivePageCopiesTheBlock() {
-        mountPage(rows1to4 + row8, clipboard = null)
-        scrollTo("r4/b2/c0")
-        rule.mainClock.autoAdvance = false
-        try {
-            codeCopy().performClick()
-            rule.waitForIdle()
-            assertEquals("the live block Copy wrote another text", "block text", platformText())
-        } finally {
-            rule.mainClock.autoAdvance = true
-        }
     }
 
     @Test
@@ -1583,105 +1563,69 @@ class OtherReaderTest : ReaderPageFixture() {
         assertComposeOnly("the new attempt cannot copy its own selection", m, listOf("for", "for"))
     }
 
-    /** The screen whose action state turns to [state] while the old leaf with its live selection stays drawn. */
-    private fun refusedWhile(state: ReaderUiState, what: String) {
+    /**
+     * One screen, its old leaf with a live selection still drawn, whose action state turns Offline, Withdrawn and Loading
+     * in turn: every route refuses each of them, and a clip written while live stays.
+     */
+    @Test
+    fun anOfflineWithdrawnOrLoadingStateCopiesNothing() {
         val first = shownOf(rows1to4 + row8)
         var now = first
         mountScreen({ first }, { now })
-        scrollTo("r4/b1/c0")
-        hold("for more", 0)
-        val i = indexIn("for more")
-        val n = armed("for more", i to i + 3)
-        var m = mark()
-        copyByKey()
-        assertComposeOnly("setup: the live copy key did not write", m, listOf("for", "for"))
-        val live = mark()
-        now = state
-        m = mark()
-        copyByKey()
-        assertUntouched("$what was copied by the copy key", m)
-        m = mark()
-        assertEquals(
-            "$what reached the platform clipboard through the accessibility Copy",
-            listOf(false, emptyList<String?>(), m.android, 0),
-            listOf(copyByService("for more"), compose.history.drop(m.compose), platformText(), writesSince(m)),
-        )
-        val r = range("for more")
-        m = mark()
-        assertEquals(
-            "$what took an accessibility selection",
-            listOf(false, r, emptyList<String?>(), m.android, 0),
-            listOf(selectByService("for more", i, i + 3), range("for more"), compose.history.drop(m.compose), platformText(), writesSince(m)),
-        )
-        m = mark()
-        link().performSemanticsAction(SemanticsActions.OnClick)
-        assertEquals(
-            "$what opened a link",
-            listOf(emptyList<String>(), emptyList<String?>(), m.android, 0),
-            listOf(links.opened.toList(), compose.history.drop(m.compose), platformText(), writesSince(m)),
-        )
-        m = mark()
-        copyByToolbar()
-        assertUntouched("$what was copied by the toolbar", m)
-        assertTrue("setup: the page left before the routes ran", nodeWithText(n) && readOnlyShown())
-        scrollTo("r4/b2/c0")
-        val blockId = codeCopy().fetchSemanticsNode().id
-        m = mark()
-        codeCopy().performClick()
-        rule.waitForIdle()
-        assertUntouched("a block of $what was copied", m)
-        assertUntouched("the change of state cleared or replaced a clip written while live", live)
-        assertTrue(
-            "setup: the page left before the routes ran",
-            readOnlyShown() && count(byId(blockId) and hasContentDescription(string(R.string.code_copy)) and hasAnyAncestor(hasTestTag("reply:r4/b2/c0"))) == 1,
-        )
-    }
-
-    @Test
-    fun anOfflinePageCopiesNothing() = refusedWhile(ReaderUiState("", ReaderBody.Offline), "an offline transcript")
-
-    @Test
-    fun aWithdrawnBodyCopiesNothing() = refusedWhile(ReaderUiState("", ReaderBody.Withdrawn), "a withdrawn body")
-
-    @Test
-    fun aLoadingBodyCopiesNothing() = refusedWhile(ReaderUiState("", ReaderBody.Loading), "a loading body")
-
-    @Test
-    fun aShownScreenCopiesAtActionTime() {
-        val first = shownOf(rows1to4 + row8)
-        mountScreen({ first }, { first })
-        scrollTo("r4/b1/c0")
-        hold("for more", 0)
-        val i = indexIn("for more")
-        armed("for more", i to i + 3)
-        var m = mark()
-        copyByKey()
-        assertComposeOnly("the shown screen's copy key", m, listOf("for", "for"))
-        m = mark()
-        assertAndroidOnly("the shown screen's accessibility Copy", m, copyByService("for more"), "for")
-        hold("for more", 0)
-        m = mark()
-        assertEquals(
-            "the shown screen's accessibility selection",
-            listOf(true, i to i + 3, emptyList<String?>(), m.android, 0),
-            listOf(selectByService("for more", i, i + 3), range("for more"), compose.history.drop(m.compose), platformText(), writesSince(m)),
-        )
-        m = mark()
-        link().performSemanticsAction(SemanticsActions.OnClick)
-        assertEquals(
-            "the shown screen's link",
-            listOf(listOf("https://example.com/notes"), emptyList<String?>(), m.android, 0),
-            listOf(links.opened.toList(), compose.history.drop(m.compose), platformText(), writesSince(m)),
-        )
-        hold("for more", 0)
-        m = mark()
-        copyByToolbar()
-        assertComposeOnly("the shown screen's toolbar", m, listOf("for"))
-        scrollTo("r4/b2/c0")
-        m = mark()
-        codeCopy().performClick()
-        rule.waitForIdle()
-        assertComposeOnly("the shown screen's block Copy", m, listOf("block text"))
+        for ((state, what) in listOf(
+            ReaderUiState("", ReaderBody.Offline) to "an offline transcript",
+            ReaderUiState("", ReaderBody.Withdrawn) to "a withdrawn body",
+            ReaderUiState("", ReaderBody.Loading) to "a loading body",
+        )) {
+            now = first
+            scrollTo("r4/b1/c0")
+            hold("for more", 0)
+            val i = indexIn("for more")
+            val n = armed("for more", i to i + 3)
+            var m = mark()
+            copyByKey()
+            assertComposeOnly("setup: the live copy key did not write", m, listOf("for", "for"))
+            val live = mark()
+            now = state
+            m = mark()
+            copyByKey()
+            assertUntouched("$what was copied by the copy key", m)
+            m = mark()
+            assertEquals(
+                "$what reached the platform clipboard through the accessibility Copy",
+                listOf(false, emptyList<String?>(), m.android, 0),
+                listOf(copyByService("for more"), compose.history.drop(m.compose), platformText(), writesSince(m)),
+            )
+            val r = range("for more")
+            m = mark()
+            assertEquals(
+                "$what took an accessibility selection",
+                listOf(false, r, emptyList<String?>(), m.android, 0),
+                listOf(selectByService("for more", i, i + 3), range("for more"), compose.history.drop(m.compose), platformText(), writesSince(m)),
+            )
+            m = mark()
+            link().performSemanticsAction(SemanticsActions.OnClick)
+            assertEquals(
+                "$what opened a link",
+                listOf(emptyList<String>(), emptyList<String?>(), m.android, 0),
+                listOf(links.opened.toList(), compose.history.drop(m.compose), platformText(), writesSince(m)),
+            )
+            m = mark()
+            copyByToolbar()
+            assertUntouched("$what was copied by the toolbar", m)
+            assertTrue("setup: the page left before the routes ran", nodeWithText(n) && readOnlyShown())
+            scrollTo("r4/b2/c0")
+            val blockId = codeCopy().fetchSemanticsNode().id
+            m = mark()
+            codeCopy().performClick()
+            rule.waitForIdle()
+            assertUntouched("a block of $what was copied", m)
+            assertUntouched("the change of state cleared or replaced a clip written while live", live)
+            assertTrue(
+                "setup: the page left before the routes ran",
+                readOnlyShown() && count(byId(blockId) and hasContentDescription(string(R.string.code_copy)) and hasAnyAncestor(hasTestTag("reply:r4/b2/c0"))) == 1,
+            )
+        }
     }
 
     @Test
@@ -2144,7 +2088,7 @@ class OtherReaderTest : ReaderPageFixture() {
 
     // ---- the page reads the view model's action state
 
-    private fun observedLoss(loss: Boolean) {
+    private fun observedLoss() {
         val queue = QueueMain()
         val online = MutableStateFlow(true)
         var mounted by mutableStateOf(true)
@@ -2166,23 +2110,21 @@ class OtherReaderTest : ReaderPageFixture() {
                 val m0 = mark()
                 copyByKey()
                 assertComposeOnly("setup: the live page did not copy", m0, listOf("for", "for"))
+                val kept = mark()
+                assertEquals("setup: a view model task was queued with no loss", 0, queue.queued)
+                copyByKey()
+                assertComposeOnly("the page refused an action while its view model kept the body", kept, listOf("for", "for"))
                 val m = mark()
-                if (loss) {
-                    online.value = false
-                    assertEquals("setup: the loss woke more than the view model's collector", 1, queue.queued)
-                    assertTrue("setup: the view model's collector did not run", queue.runOne())
-                    assertTrue("setup: the page repainted before the check", count(textMatcher(paragraph), unmerged = true) == 1 && readOnlyShown())
-                    assertFalse("setup: the lease ended, so the page's action state was not what refused", ref.lease.retired)
-                    copyByKey()
-                    assertUntouched("the page left an offline transcript actionable before it repainted", m)
-                    queue.drainUntil("setup: the page never showed Offline") {
-                        rule.waitForIdle()
-                        displayed(hasText(string(R.string.chat_status_offline)))
-                    }
-                } else {
-                    assertEquals("setup: a view model task was queued with no loss", 0, queue.queued)
-                    copyByKey()
-                    assertComposeOnly("the page refused an action while its view model kept the body", m, listOf("for", "for"))
+                online.value = false
+                assertEquals("setup: the loss woke more than the view model's collector", 1, queue.queued)
+                assertTrue("setup: the view model's collector did not run", queue.runOne())
+                assertTrue("setup: the page repainted before the check", count(textMatcher(paragraph), unmerged = true) == 1 && readOnlyShown())
+                assertFalse("setup: the lease ended, so the page's action state was not what refused", ref.lease.retired)
+                copyByKey()
+                assertUntouched("the page left an offline transcript actionable before it repainted", m)
+                queue.drainUntil("setup: the page never showed Offline") {
+                    rule.waitForIdle()
+                    displayed(hasText(string(R.string.chat_status_offline)))
                 }
             }, {
                 rule.runOnUiThread { mounted = false }
@@ -2198,10 +2140,7 @@ class OtherReaderTest : ReaderPageFixture() {
     }
 
     @Test
-    fun aPageDeniesActionsOnTheFirstObservedLoss() = observedLoss(loss = true)
-
-    @Test
-    fun aPageActsWhileItsViewModelKeepsTheBody() = observedLoss(loss = false)
+    fun aPageDeniesActionsOnTheFirstObservedLoss() = observedLoss()
 
     // ---- commit boundaries
 

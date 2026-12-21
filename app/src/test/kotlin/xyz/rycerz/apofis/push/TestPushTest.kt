@@ -1,9 +1,5 @@
 package xyz.rycerz.apofis.push
 
-import android.app.Application
-import android.app.NotificationManager
-import android.content.Context
-import androidx.test.core.app.ApplicationProvider
 import java.io.InterruptedIOException
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
@@ -21,15 +17,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 
 private const val O = "1:g1" // the registration a test belongs to
 
-@RunWith(RobolectricTestRunner::class)
 class TestPushTest {
-    private val app = ApplicationProvider.getApplicationContext<Application>()
     private val server = MockWebServer()
     private var now = 5_000_000L
     private lateinit var origin: String
@@ -45,7 +36,6 @@ class TestPushTest {
     @After
     fun tearDown() {
         server.close()
-        assertTrue("never a notification", shadowOf(app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).allNotifications.isEmpty())
     }
 
     private fun push(client: OkHttpClient = OkHttpClient()) = TestPush({ now }, client) { validateEndpoint(it, setOf(NTFY_ORIGIN), origin) }

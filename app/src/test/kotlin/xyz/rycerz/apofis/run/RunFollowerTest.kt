@@ -1315,23 +1315,6 @@ class RunFollowerTest {
         assertNull(f.live(KEY).value)
     }
 
-    @Test
-    fun malformedRunIdEndsAsFailure() = runFollowerTest {
-        val done = CompletableDeferred<Unit>()
-        val f = follower(done)
-        f.resumeAll()
-        addSession()
-        addRun(runId = "bad/id")
-        addSend("p1", "sending", "bad/id")
-        f.onRunStarted(KEY, "bad/id")
-        done.await()
-
-        assertEquals(listOf("FAILED"), outcomes().map { it.outcome })
-        assertTrue(db.activeRunDao().all().isEmpty())
-        assertEquals("unconfirmed", db.pendingSendDao().get("p1")!!.error)
-        assertTrue(requests.isEmpty())
-    }
-
     // ---- fix round 2 ----
 
     private fun steerContent(vararg texts: String) =

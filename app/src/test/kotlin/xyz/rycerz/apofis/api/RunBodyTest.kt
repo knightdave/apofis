@@ -20,11 +20,6 @@ class RunBodyTest {
     private val files = mapOf(d1 to one, d2 to two)
 
     @Test
-    fun buildsValidJson() {
-        assertEquals("""{"session_id":"apofis-1","input":"hi"}""", buildRunBody("apofis-1", "hi"))
-    }
-
-    @Test
     fun escapesQuotesAndNewlines() {
         val text = "say \"hi\"\nand\\more"
         val body = buildRunBody("apofis-1", text)
