@@ -333,7 +333,7 @@ internal fun OtherRow(row: DrawerRow.Other, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(row.title.ifEmpty { stringResource(R.string.chat_conversation) }, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(stringResource(R.string.chat_read_only), Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, maxLines = 1)
+        Icon(painterResource(R.drawable.lucide_lock), stringResource(R.string.chat_read_only), Modifier.padding(start = 8.dp).size(16.dp), tint = scheme.onSurfaceVariant)
     }
 }
 
