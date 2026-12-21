@@ -2131,6 +2131,130 @@ check "evaluate: m5-model with its one method's failing row: fails, naming the r
   '[ "$rc" = 1 ] && has "$o" "FAIL  PictureE2eTest#agentPictureShows (code -2)" && has "$o" "MISSING or not passed: PictureE2eTest#agentPictureShows"'
 LEDGER=$HOME/.local/state/apofis-e2e/model-budget-m4 LEDGER_LIMIT=10 owned=() key_sent_local='' sessions_state='' journal=() published='' mode=smoke tmp=$t/tmp
 
+# 18. Refusal before any effect: the shipped entry refuses every selection, the internal --remote and --in-shell
+# included, before anything happens. Each case runs the real script as an executable in a fresh private tree: its own
+# HOME and XDG_RUNTIME_DIR, a cleared environment and a PATH of recorders only (any external command leaves a line in
+# calls, any other name a "not found" in the output). The key file of its HOME is a synthetic regular file under a
+# kernel open watch (the read spy, spy.py: an inotify IN_OPEN watch, armed and acknowledged with the line "armed" before
+# the case starts; after the case's process has exited the selftest closes the spy's input and the spy reads every
+# queued event without opening the watched file and answers "opens=<n>"). Any open of the key file, a read or an open
+# and close without reading a byte, leaves the case's marker "read". Without "armed" the case skips the script and
+# sets status 98. A missing or unrecognized reply leaves "spy-failed".
+REFUSED_LINE='REFUSED: real-server runs are off (tools/emulator/README.md); nothing was read, locked or contacted'
+REFUSE_TOOLS=(ssh rsync curl adb git flock sqlite3 python3 nix timeout mktemp od date grep cut tr ss sed awk cat ls rm mkdir
+  chmod cp mv find stat sleep pgrep kill jq env head tail sort uniq wc sha256sum dirname basename readlink id setsid unshare)
+mkdir -p "$t/refuse"
+cat >"$t/refuse/spy.py" <<'EOF'
+import ctypes, os, struct, sys
+libc = ctypes.CDLL(None, use_errno=True)
+fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+if fd < 0 or libc.inotify_add_watch(fd, os.fsencode(sys.argv[1]), 0x20) < 0:  # 0x20: IN_OPEN
+    sys.exit("spy: no watch")
+print("armed", flush=True)
+sys.stdin.read()  # end of file: the case's process has exited
+n = 0
+while True:
+    try:
+        b = os.read(fd, 65536)
+    except BlockingIOError:
+        break
+    i = 0
+    while i < len(b):
+        _, mask, _, size = struct.unpack_from("iIII", b, i)
+        n += bool(mask & 0x20)
+        i += 16 + size
+print("opens=%d" % n, flush=True)
+EOF
+refuse_env=() # extra variables for the next case only (NAME=value), reset by refuse_case
+refuse_case() { # <name> <script> <arguments...>: sets rc, refuse_out and refuse_dir (the case's directory)
+  refuse_dir=$t/refuse/$1
+  local s=$2 x spy c a ack res
+  shift 2
+  mkdir -p "$refuse_dir/home/.hermes" "$refuse_dir/xdg" "$refuse_dir/bin"
+  for x in "${REFUSE_TOOLS[@]}"; do printf '#!%s\nprintf "%%s\\n" "${0##*/} $*" >>%q\nexit 97\n' "$BASH" "$refuse_dir/calls" >"$refuse_dir/bin/$x"; done
+  chmod +x "$refuse_dir/bin/"*
+  printf 'SENTINEL=kept\n' >"$refuse_dir/home/.hermes/.env"
+  mkfifo "$refuse_dir.ctl" "$refuse_dir.ack"
+  python3 -I "$t/refuse/spy.py" "$refuse_dir/home/.hermes/.env" <"$refuse_dir.ctl" >"$refuse_dir.ack" &
+  spy=$!
+  exec {c}>"$refuse_dir.ctl" {a}<"$refuse_dir.ack"
+  IFS= read -r -t 10 ack <&"$a" || ack=none
+  rc=0
+  if [ "$ack" = armed ]; then
+    refuse_out=$(cd "$refuse_dir" && timeout -k 5 30 env -i HOME="$refuse_dir/home" XDG_RUNTIME_DIR="$refuse_dir/xdg" PATH="$refuse_dir/bin" "${refuse_env[@]}" "$BASH" "$s" "$@" 2>&1 {c}>&- {a}<&-) || rc=$?
+  else
+    rc=98 refuse_out='the read spy did not arm'
+  fi
+  exec {c}>&-
+  IFS= read -r -t 10 res <&"$a" || res=none
+  exec {a}<&-
+  if ! wait "$spy" || [[ $ack != armed || ! $res =~ ^opens=(0|[1-9][0-9]*)$ ]]; then
+    printf 'invalid read spy for %s\n' "${refuse_dir##*/}" >&2
+    res=none
+  fi
+  case ${refuse_dir##*/}:$rc:$res in
+    s[0-9]*:6:opens=0|usage*:2:opens=0) ;;
+    s[0-9]*:*|usage*:*) printf 'case %s rc=%s %s chars=%s\n' "${refuse_dir##*/}" "$rc" "$res" "${#refuse_out}" >&2 ;;
+  esac
+  case $res in opens=0) ;; opens=[1-9]*) : >"$refuse_dir/read" ;; *) : >"$refuse_dir/spy-failed" ;; esac
+  refuse_env=()
+}
+# shellcheck disable=SC2329 # invoked by check
+refuse_clean() { [ ! -e "$refuse_dir/read" ] && [ ! -e "$refuse_dir/calls" ] && [ "$(ls -A "$refuse_dir" | tr '\n' ' ')" = "bin home xdg " ] &&
+  [ -z "$(ls -A "$refuse_dir/xdg")" ] && [ "$(ls -A "$refuse_dir/home" | tr '\n' ' ')" = ".hermes " ] && [ "$(ls -A "$refuse_dir/home/.hermes")" = .env ]; }
+refuse_n=0
+for a in --smoke --full "--scenario connectAndChat" "--test SmokeE2eTest#connectViaLoopback" --push --push-model --m4 --m4-model \
+  --m5-model "--m4 extra" --scenario "--remote m4 18642 20261124-120000-abcd 0a1b2c3d - - -" \
+  "--in-shell m4 18642 $t/refuse/out/runs/20261124-120000-abcd 0a1b2c3d - - -"; do
+  read -ra words <<<"$a"
+  refuse_n=$((refuse_n + 1))
+  refuse_case "s$refuse_n" "$here/run-e2e.sh" "${words[@]}"
+  check "refusal: '${words[0]}' (case $refuse_n) refused with status 6 and the one fixed line, before any read, lock, ledger, command or contact" \
+    '[ "$rc" = 6 ] && [ "$refuse_out" = "$REFUSED_LINE" ] && refuse_clean'
+done
+# An invalid dormant setting (here a nonnumeric timeout, which the configuration expands under set -u) on a
+# public entry and on both internal ones, and the library switch on an executed script, change nothing: the dispatcher
+# runs before the configuration, and only a shell that sources the file gets the library.
+for a in "APOFIS_BUILD_TIMEOUT=x --smoke" "APOFIS_BOOT_TIMEOUT=x --remote m4 18642 20261124-120000-abcd 0a1b2c3d - - -" \
+  "APOFIS_TEST_TIMEOUT=x --in-shell m4 18642 $t/refuse/out/runs/20261124-120000-abcd 0a1b2c3d - - -" "APOFIS_E2E_LIB=1 --push"; do
+  read -ra words <<<"$a"
+  refuse_n=$((refuse_n + 1))
+  refuse_env=("${words[0]}")
+  refuse_case "s$refuse_n" "$here/run-e2e.sh" "${words[@]:1}"
+  check "refusal: '${words[1]}' with ${words[0]} (case $refuse_n) refused with status 6 and the one fixed line, before any read, lock, ledger, command or contact" \
+    '[ "$rc" = 6 ] && [ "$refuse_out" = "$REFUSED_LINE" ] && refuse_clean'
+done
+for a in --bogus ""; do
+  read -ra words <<<"$a"
+  refuse_case "usage${a:+-x}" "$here/run-e2e.sh" "${words[@]}"
+  check "refusal: '${a:-no argument}' gives the usage, status 2, purely" '[ "$rc" = 2 ] && has "$refuse_out" "usage: " && has "$refuse_out" "| --m5-model" && refuse_clean'
+done
+# The detectors, each shown to fire: a plain reader of the key file and a plain opener that reads no byte, then copies of
+# the real script with one line added as the first statement of main (so the shipped path meets the effect before its
+# refusal). Each condition matches only the effect of its probe or its one added line, never an effect of the script
+# around it, so its result on the base does not depend on the dispatcher.
+printf 'read -r _ <"$HOME/.hermes/.env" || :\n' >"$t/refuse/reader.sh"
+refuse_case reader "$t/refuse/reader.sh"
+check "refusal detector: a read of the key file is seen by the read spy" '[ -e "$refuse_dir/read" ]'
+printf ': <"$HOME/.hermes/.env"\n' >"$t/refuse/opener.sh"
+refuse_case opener "$t/refuse/opener.sh"
+check "refusal detector: an open and close of the key file without reading a byte is seen by the read spy" '[ -e "$refuse_dir/read" ]'
+refuse_early() { awk -v l="$2" '{ print } /^main\(\) \{$/ { print "  " l }' "$here/run-e2e.sh" >"$t/refuse/$1.sh"; }
+# shellcheck disable=SC2329 # invoked by check
+one_line() { [ "$(diff "$here/run-e2e.sh" "$t/refuse/$1.sh" | grep -c '^>')" = 1 ] && [ "$(diff "$here/run-e2e.sh" "$t/refuse/$1.sh" | grep -c '^<')" = 0 ]; }
+refuse_early early-read 'read -r _ <"$HOME/.hermes/.env" || :'
+refuse_case early-read "$t/refuse/early-read.sh" --smoke
+check "refusal detector: a key read added before the refusal is seen by the read spy" 'one_line early-read && [ -e "$refuse_dir/read" ]'
+refuse_early early-lock 'exec 7>"${XDG_RUNTIME_DIR:-/tmp}/apofis-e2e-detector.lock"'
+refuse_case early-lock "$t/refuse/early-lock.sh" --m4-model
+check "refusal detector: a lock taken before the refusal leaves its file in the case's own runtime directory" 'one_line early-lock && [ -e "$refuse_dir/xdg/apofis-e2e-detector.lock" ]'
+refuse_early early-remote '[ "${1:-}" != --remote ] || ssh h true || :'
+refuse_case early-remote "$t/refuse/early-remote.sh" --remote m4 18642 20261124-120000-abcd 0a1b2c3d - - -
+check "refusal detector: a host contact added on the --remote entry is recorded" 'one_line early-remote && grep -qx "ssh h true" "$refuse_dir/calls"'
+refuse_early early-shell '[ "${1:-}" != --in-shell ] || mkdir -p "$HOME/x" || :'
+refuse_case early-shell "$t/refuse/early-shell.sh" --in-shell m4 18642 "$t/refuse/out/runs/20261124-120000-abcd" 0a1b2c3d - - -
+check "refusal detector: a command added on the --in-shell entry is recorded" 'one_line early-shell && grep -qx "mkdir -p $t/refuse/early-shell/home/x" "$refuse_dir/calls"'
+
 # 17. Isolation (the preamble at the top): HOME is private and the recorders shadow curl, ssh and adb on the PATH (type -P
 # looks past shell functions: the sourced script defines adb() for the emulator host); after the cases that put the stand-in
 # for timeout first in PATH (the gate's cases, the kept chat's request cases and the recorder's own controls, each in its
