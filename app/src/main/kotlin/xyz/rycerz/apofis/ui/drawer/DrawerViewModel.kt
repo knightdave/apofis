@@ -52,7 +52,7 @@ import xyz.rycerz.apofis.sync.newSessionId
  * The one switch of the public entry. While false no production drawer shows another client's chat, current or
  * archived, so nothing in the app can open the reader. Only a change of this line turns it on.
  */
-internal const val OTHERS_SHOWN = false
+internal const val OTHERS_SHOWN = true
 
 /** The default of [DrawerViewModel]'s `others`: no Others, and no host attached. */
 private val NO_OTHERS: Flow<List<OtherEntry>> = flowOf(emptyList())
