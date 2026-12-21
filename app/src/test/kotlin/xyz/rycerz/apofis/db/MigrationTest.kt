@@ -90,11 +90,20 @@ class MigrationTest {
 
     @Test
     fun version1To4() = runTest {
-        create(1)
+        // With a v1 row too large for a cursor window: migration drops it unread.
+        create(1) {
+            it.execSQL("INSERT INTO MessageEntity (sessionKey, position, id, role, content, timestamp) VALUES ('apofis-a', 1, 2, 'tool', ?, 1.0)", arrayOf("y".repeat(3_000_000)))
+            // Queued work that was never tried and has no run: kept as well.
+            it.execSQL(
+                "INSERT INTO PendingSendEntity (idempotencyKey, sessionKey, text, requestBody, createdAt, state, runId, attempted) " +
+                    "VALUES ('q', 'apofis-a', 'queued unsent', '{}', 2, 'queued', NULL, 0)",
+            )
+        }
         val db = openAppDatabase(app, NAME)
         try {
             assertKept(db)
             assertTrue(db.messageDao().rows("apofis-a").isEmpty()) // 1 to 2 drops the uncut transcripts
+            assertEquals("queued unsent", db.pendingSendDao().get("q")!!.text)
             assertTrue(db.sessionDao().get("apofis-a")!!.stale)
         } finally {
             db.close()

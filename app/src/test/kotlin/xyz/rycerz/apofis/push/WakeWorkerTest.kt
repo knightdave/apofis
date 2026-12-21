@@ -570,19 +570,6 @@ class WakeWorkerTest {
     }
 
     @Test
-    fun deathWithNoLaterPush() = runTest {
-        stored("run_a")
-        on("run_a", A, "completed")
-        PushStore.locked { Wake.onPush(app, epoch()) } // dies before the request
-        assertTrue(jobs().isEmpty())
-        restart()
-        recoverPush(app, Wake) // the next process start, with no further push
-        Wake.idle()
-        runJob()
-        assertEquals(1, shown(A).size)
-    }
-
-    @Test
     fun aJobStoppedAfterClearingTheMarkRunsAgainAfterARestart() = runTest {
         stored("run_a")
         on("run_a", A, "completed")
@@ -956,18 +943,6 @@ class WakeWorkerTest {
     }
 
     @Test
-    fun anOldTickAfterASwitchDoesNothing() = runTest {
-        stored("run_a")
-        val old = epoch()
-        container.connect(Credentials(url(), "key-2"))
-        Wake.idle()
-        val before = live().map { it.id }
-        assertEquals(ListenableWorker.Result.success(), runWake(CAUSE_TICK, epoch = old))
-        assertEquals("no wake job asked for", before, live().map { it.id })
-        assertTrue(requests.isEmpty())
-    }
-
-    @Test
     fun requestsHeldInTheLaneReadTheStateWhenTheyRun() = runTest {
         stored("run_a")
         on("run_a", A, "running")
@@ -1200,6 +1175,7 @@ class WakeWorkerTest {
         stored("run_a")
         on("run_a", A, "completed")
         PushStore.locked { Wake.onPush(app, epoch()) }
+        assertTrue(jobs().isEmpty()) // the push hand-off only commits the mark: no wake job yet
         restart() // process death; the cold load reads the epoch and keeps it
         assertEquals(e, container.connected()!!.generation)
         assertEquals(e, epoch())

@@ -39,22 +39,24 @@ class DeleteAnswerTest {
 
     private val html = "<html><body>Not here</body></html>"
 
+    /** A 200 whose body is not the genuine delete answer (wrong id, object or flag, a numeric id, HTML, empty) throws. */
     @Test
-    fun wrongIdThrows() = runTest {
-        respond(200, """{"object":"hermes.session.deleted","id":"other","deleted":true}""")
-        assertEquals(ApiError.Protocol, deleteError())
-    }
-
-    @Test
-    fun wrongObjectThrows() = runTest {
-        respond(200, """{"object":"hermes.session","id":"s","deleted":true}""")
-        assertEquals(ApiError.Protocol, deleteError())
-    }
-
-    @Test
-    fun numericIdThrows() = runTest {
-        respond(200, """{"object":"hermes.session.deleted","id":123,"deleted":true}""")
-        assertEquals(ApiError.Protocol, deleteError("123"))
+    fun bad200Throws() = runTest {
+        val json = "application/json"
+        val rows = listOf(
+            Triple("""{"object":"hermes.session.deleted","id":"other","deleted":true}""", json, "s"),
+            Triple("""{"object":"hermes.session","id":"s","deleted":true}""", json, "s"),
+            Triple("""{"object":"hermes.session.deleted","id":123,"deleted":true}""", json, "123"),
+            Triple("""{"object":"hermes.session.deleted","id":"s"}""", json, "s"),
+            Triple("""{"object":"hermes.session.deleted","id":"s","deleted":"true"}""", json, "s"),
+            Triple("""{"object":"hermes.session.deleted","id":"s","deleted":false}""", json, "s"),
+            Triple(html, "text/html", "s"),
+            Triple("", json, "s"),
+        )
+        for ((body, type, id) in rows) {
+            respond(200, body, type)
+            assertEquals(body, ApiError.Protocol, deleteError(id))
+        }
     }
 
     @Test
@@ -76,30 +78,6 @@ class DeleteAnswerTest {
     }
 
     @Test
-    fun missingFlagThrows() = runTest {
-        respond(200, """{"object":"hermes.session.deleted","id":"s"}""")
-        assertEquals(ApiError.Protocol, deleteError())
-    }
-
-    @Test
-    fun stringFlagThrows() = runTest {
-        respond(200, """{"object":"hermes.session.deleted","id":"s","deleted":"true"}""")
-        assertEquals(ApiError.Protocol, deleteError())
-    }
-
-    @Test
-    fun deletedFalseThrows() = runTest {
-        respond(200, """{"object":"hermes.session.deleted","id":"s","deleted":false}""")
-        assertEquals(ApiError.Protocol, deleteError())
-    }
-
-    @Test
-    fun html200Throws() = runTest {
-        respond(200, html, "text/html")
-        assertEquals(ApiError.Protocol, deleteError())
-    }
-
-    @Test
     fun html404Throws() = runTest {
         respond(404, html, "text/html")
         assertEquals(ApiError.Http(404, null), deleteError())
@@ -109,12 +87,6 @@ class DeleteAnswerTest {
     fun genericJson404Throws() = runTest {
         respond(404, """{"error":{"code":"not_found"}}""")
         assertEquals(ApiError.Http(404, "not_found"), deleteError())
-    }
-
-    @Test
-    fun empty200Throws() = runTest {
-        respond(200, "")
-        assertEquals(ApiError.Protocol, deleteError())
     }
 
     @Test

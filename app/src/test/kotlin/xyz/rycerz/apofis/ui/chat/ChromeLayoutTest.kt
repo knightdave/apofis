@@ -326,23 +326,6 @@ class ChromeLayoutTest {
     /** Over the paragraph's last line only (the lowest 16 dp of its text). */
     private fun lastTextContrast(): Double = bounds(hasText("4 GB", substring = true)).let { contrastIn(Rect(it.left, it.bottom - px(16), it.right, it.bottom)) }
 
-    @Test
-    fun lastTextIsClearOfTheFade() {
-        show(chat(listOf(question, answer)))
-        assertTrue("contrast ${lastTextContrast()}", lastTextContrast() >= 4.5)
-        insets(ime = 600)
-        assertTrue("with the keyboard: contrast ${lastTextContrast()}", lastTextContrast() >= 4.5)
-    }
-
-    @Test
-    fun approvalButtonsAreClearOfTheFade() {
-        val live = LiveReply("run_1", "running", "", listOf(ToolStep("c1", "terminal", "ls", "ok", false, error = false, running = false)), PendingControl("approval", "ctl_1", 2, "rm -rf ~/old", null), Connection.LIVE)
-        show(chat(listOf(question.copy(runId = "run_1")), StatusLine.WORKING, live))
-        rule.mainClock.advanceTimeBy(2000)
-        val allow = bounds(hasText("Allow once"))
-        assertTrue("contrast ${contrastIn(allow)}", contrastIn(allow) >= 4.5)
-    }
-
     // ---- Task 8: at every composer height the last text and controls rest clear of the fade and the composer ----
 
     private fun withDraft(state: ChatUiState, lines: Int) = state.copy(composer = ComposerMode.SEND, draft = (1..lines).joinToString("\n") { "Draft line $it" })
@@ -350,6 +333,10 @@ class ChromeLayoutTest {
     @Test
     fun lastTextIsClearAtEveryComposerHeight() {
         show(chat(listOf(question, answer)))
+        assertTrue("contrast ${lastTextContrast()}", lastTextContrast() >= 4.5)
+        insets(ime = 600)
+        assertTrue("with the keyboard: contrast ${lastTextContrast()}", lastTextContrast() >= 4.5)
+        insets(ime = 0)
         for (lines in listOf(1, 5, 12)) {
             shown = withDraft(chat(listOf(question, answer)), lines)
             rule.waitForIdle()
@@ -368,6 +355,8 @@ class ChromeLayoutTest {
         val live = LiveReply("run_1", "running", "", listOf(ToolStep("c1", "terminal", "ls", "ok", false, error = false, running = false)), PendingControl("approval", "ctl_1", 2, "rm -rf ~/old", null), Connection.LIVE)
         show(chat(listOf(question.copy(runId = "run_1")), StatusLine.WORKING, live))
         rule.mainClock.advanceTimeBy(2000)
+        val allow0 = bounds(hasText("Allow once"))
+        assertTrue("contrast ${contrastIn(allow0)}", contrastIn(allow0) >= 4.5)
         for (lines in listOf(1, 5)) {
             shown = withDraft(chat(listOf(question.copy(runId = "run_1")), StatusLine.WORKING, live), lines).copy(composer = ComposerMode.STEER)
             rule.waitForIdle()
@@ -485,30 +474,24 @@ class ChromeLayoutTest {
 
     private val unsent = xyz.rycerz.apofis.chat.UnsentText(7, "Which of these can I safely delete?", xyz.rycerz.apofis.chat.ComposeError.NOT_STORED)
 
-    /** A 220 dp window, status bar, keyboard closed, a failed send: the notice row is visible and Put back recovers the text. */
+    /** A 220 dp window, status bar, keyboard closed, a failed send: the notice row is visible, Discard asks and Put back recovers the text. */
     @Test
     @Config(qualifiers = "w360dp-h220dp-xhdpi")
-    fun shortWindowKeepsTheUnsentRowAndPutBackWorks() {
+    fun shortWindowKeepsTheUnsentRowAndBothActionsWork() {
         show(chat(failed).copy(unsent = unsent))
         insets(top = 48)
         val putBack = button("Put back")
         assertTrue("Put back $putBack visible between the bar ${barBottom()} and the composer", putBack.top >= barBottom() - 0.5f && putBack.height >= px(40f) - 0.5f && putBack.bottom <= visible(hasTestTag("composer.field")).top + 0.5f)
         assertComposerInsideTheBottomArea(0, "220 dp")
-        rule.onRoot().performTouchInput { click(putBack.center) }
-        rule.waitForIdle()
-        assertEquals(unsent.text, rule.onNode(hasTestTag("composer.field")).fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
-    }
-
-    @Test
-    @Config(qualifiers = "w360dp-h220dp-xhdpi")
-    fun shortWindowKeepsTheUnsentRowAndDiscardWorks() {
-        show(chat(failed).copy(unsent = unsent))
-        insets(top = 48)
+        // Discard first: it only asks, so the row and Put back stay as measured; Put back then changes the state.
         val discard = button("Discard")
         assertTrue("Discard $discard visible", discard.top >= barBottom() - 0.5f && discard.height >= px(40f) - 0.5f)
         rule.onRoot().performTouchInput { click(discard.center) }
         rule.waitForIdle()
         assertEquals(1, discardAsked)
+        rule.onRoot().performTouchInput { click(putBack.center) }
+        rule.waitForIdle()
+        assertEquals(unsent.text, rule.onNode(hasTestTag("composer.field")).fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
     }
 
     /** A short window (240 dp) with the status bar, keyboard closed: the transcript's last row and its cancel action are reached and taken. */

@@ -137,6 +137,10 @@ class StreamingUiTest {
         // Every tick (50 ms, so within any 4 frames of 16 ms) shows more.
         for (i in 4 until lengths.size) assertTrue("grew by frame $i", lengths[i] > lengths[i - 4])
         assertTrue("still smoothing, not snapping: lag ${target.length - lengths.last()}", target.length - lengths.last() in 1..600)
+        // A correction inside the shown prefix during the reveal shows the whole new target in the same frame.
+        target = "X" + target.substring(1)
+        frame()
+        assertEquals(target, seen.last())
     }
 
     @Test
@@ -147,20 +151,6 @@ class StreamingUiTest {
         frame()
         target = "abc" + letters.repeat(10_000) // 100,003 characters
         frame(4) // within one tick (50 ms) of the change: over the budget, so all of it
-        assertEquals(target, shownNow)
-    }
-
-    @Test
-    fun aCorrectionShowsInTheSameFrame() {
-        var target by mutableStateOf("abc")
-        var shownNow = ""
-        rule.setContent { Themed { shownNow = rememberSmoothedText("r1", target, snap = false) } }
-        frame()
-        target = "abc" + letters.repeat(60)
-        frame(5)
-        assertTrue(shownNow.length in 4 until target.length)
-        target = "abX" + letters.repeat(60)
-        frame()
         assertEquals(target, shownNow)
     }
 
@@ -222,27 +212,6 @@ class StreamingUiTest {
     }
 
     @Test
-    fun handoffShowsStoredText() {
-        var items by mutableStateOf(liveItems("Start"))
-        var live by mutableStateOf<LiveReply?>(run("A", "Start"))
-        rule.setContent { Themed { Messages(items, live) } }
-        frame()
-        val long = "Start" + letters.repeat(80)
-        items = liveItems(long)
-        live = run("A", long)
-        frame(5)
-        assertTrue("mid reveal", shown("live").length < long.length)
-        // The stored transcript replaces the live reply with other text: exactly it, on the next frame, and it stays.
-        val stored = "Final" + "zyxwv".repeat(40)
-        items = listOf(AssistantReply("live", emptyList(), stored, FIXED_NOW))
-        live = null
-        frame()
-        assertEquals(stored, shown("live"))
-        frame(30)
-        assertEquals(stored, shown("live"))
-    }
-
-    @Test
     fun aStoppedRunShowsItsWholeStoredTextAtOnce() {
         var items by mutableStateOf(liveItems("Start"))
         var live by mutableStateOf<LiveReply?>(run("A", "Start"))
@@ -253,10 +222,14 @@ class StreamingUiTest {
         live = run("A", long)
         frame(5)
         assertTrue(shown("live").length < long.length)
-        items = listOf(AssistantReply("live", emptyList(), long, FIXED_NOW))
+        // The stored text extends the live target: it shows whole on the next frame (no smoothing, not the stale target), and it stays.
+        val stored = long + "zyxwv".repeat(40)
+        items = listOf(AssistantReply("live", emptyList(), stored, FIXED_NOW))
         live = null
         frame()
-        assertEquals(long, shown("live"))
+        assertEquals(stored, shown("live"))
+        frame(30)
+        assertEquals(stored, shown("live"))
     }
 
     @Test

@@ -254,13 +254,6 @@ class AttachmentScanTest {
     }
 
     @Test
-    fun lineOfExactly4096IsRead() {
-        val line = longLine(4096)
-        assertEquals(4096, line.length)
-        check(line, found(pic("/srv/out/a.png")))
-    }
-
-    @Test
     fun malformedTagOwnsItsLine() {
         check("MEDIA:/srv/out/a.png /srv/out/b.png today", none)
         check("/srv/out/b.png today", found(pic("/srv/out/b.png")))

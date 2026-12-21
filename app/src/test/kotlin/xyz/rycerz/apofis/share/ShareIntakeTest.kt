@@ -197,22 +197,6 @@ class ShareIntakeTest {
     }
 
     @Test
-    fun wildcardTypeIgnored() {
-        serve("a", noise(16))
-        for (type in listOf("*/*", "text/*", "application/octet-stream", "video/mp4", "image")) {
-            val one = sendImage(uri("a"), type = type).putExtra(Intent.EXTRA_TEXT, "caption")
-            val many = sendImages(listOf(uri("a")), type = type).putExtra(Intent.EXTRA_TEXT, "caption")
-            assertNull(type, validateShare(one))
-            assertNull(type, validateShare(many))
-            assertNull(type, shareGate(one, fresh = true))
-            assertNull(type, shareGate(many, fresh = true))
-        }
-        assertNull(validateShare(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "no type")))
-        assertNull(validateShare(Intent(Intent.ACTION_VIEW).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "view")))
-        assertEquals(0, opens("a"))
-    }
-
-    @Test
     fun readableProviderWithoutGrantRefused() {
         serve("a", noise(16))
         val one = sendImage(uri("a"), grant = false)
@@ -306,6 +290,42 @@ class ShareIntakeTest {
         assertEquals(0, opens("a"))
     }
 
+    /**
+     * A pair that is no share is refused before any extra is read; a wildcard or partial type under SEND or SEND_MULTIPLE
+     * is ignored even with a stream, a grant and a caption, also by the activity's gate.
+     */
+    @Test
+    fun noShareReadsNothingAndWildcardTypesAreIgnored() {
+        serve("a", noise(16))
+        val wildcards = listOf("*/*", "text/*", "application/octet-stream", "video/mp4", "image")
+        val pairs = (
+            wildcards.flatMap { listOf(Intent.ACTION_SEND to it, Intent.ACTION_SEND_MULTIPLE to it) } + listOf(
+                Intent.ACTION_SEND to "*/*",
+                Intent.ACTION_SEND_MULTIPLE to "*/*",
+                Intent.ACTION_SEND_MULTIPLE to "text/plain",
+                Intent.ACTION_SEND to "text/plain; charset=utf-8",
+                Intent.ACTION_SEND to "image",
+                Intent.ACTION_SEND to null,
+                Intent.ACTION_VIEW to "text/plain",
+                Intent.ACTION_VIEW to "image/png",
+            )
+        ).distinct()
+        for ((action, type) in pairs) {
+            val intent = Untouchable(action, type)
+            assertNull("$action $type", validateShare(intent))
+            assertEquals("$action $type", 0, intent.reads)
+            if (type in wildcards && action != Intent.ACTION_VIEW) {
+                val real = (if (action == Intent.ACTION_SEND) sendImage(uri("a"), type = type!!) else sendImages(listOf(uri("a")), type = type!!))
+                    .putExtra(Intent.EXTRA_TEXT, "caption")
+                assertNull(type, validateShare(real))
+                assertNull(type, shareGate(real, fresh = true))
+            }
+        }
+        assertNull(validateShare(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "no type")))
+        assertNull(validateShare(Intent(Intent.ACTION_VIEW).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "view")))
+        assertEquals(0, opens("a"))
+    }
+
     /** An intent whose every extra read counts and throws: a pair that is no share must never reach one. */
     private class Untouchable(action: String, type: String?) : Intent(action) {
         var reads = 0
@@ -317,24 +337,6 @@ class ShareIntakeTest {
         override fun getClipData(): ClipData? = touched()
         override fun hasExtra(name: String?): Boolean = touched()
         override fun getExtras(): Bundle? = touched()
-    }
-
-    @Test
-    fun noExtraReadForAPairThatIsNoShare() {
-        for ((action, type) in listOf(
-            Intent.ACTION_SEND to "*/*",
-            Intent.ACTION_SEND_MULTIPLE to "*/*",
-            Intent.ACTION_SEND_MULTIPLE to "text/plain",
-            Intent.ACTION_SEND to "text/plain; charset=utf-8",
-            Intent.ACTION_SEND to "image",
-            Intent.ACTION_SEND to null,
-            Intent.ACTION_VIEW to "text/plain",
-            Intent.ACTION_VIEW to "image/png",
-        )) {
-            val intent = Untouchable(action, type)
-            assertNull("$action $type", validateShare(intent))
-            assertEquals("$action $type", 0, intent.reads)
-        }
     }
 
     /** A present EXTRA_STREAM that is no URI (or no list of URIs) is no share; the ClipData is not used in its place. */

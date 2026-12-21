@@ -124,7 +124,8 @@ class ToolSheetTest {
         assertTrue("longest ${longestText()}", longestText() <= TEXT_PAGE_CHARS)
         rule.onNodeWithText("The arguments are shortened here.").assertExists()
 
-        val result = (1..30_000).joinToString("\n") { "row $it" }
+        val result = (1..200).joinToString("\n") { "row $it ".padEnd(200, 'x') }
+        assertTrue(result.length > TOOL_RESULT_DISPLAY_LIMIT)
         step = step.copy(result = result, running = false) // the result arrives while the sheet is open
         rule.waitForIdle()
         assertTrue("longest ${longestText()}", longestText() <= TEXT_PAGE_CHARS)

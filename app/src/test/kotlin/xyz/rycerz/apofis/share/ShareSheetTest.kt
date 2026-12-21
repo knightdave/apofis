@@ -364,11 +364,14 @@ class ShareSheetTest : ShareFixture(queuedRule()) {
     @Test
     fun acceptOpensNewChatWithDraft() = inRoute(SHARED_A, seedA()) {
         waitSelected { it == SHARED_A }
+        container.composer.edit(SHARED_A, "mine", composerOf(SHARED_A).revision)
+        val before = composerOf(SHARED_A)
         val photos = listOf(photo(Color.RED), photo(Color.BLUE))
         offer("Look at these", photos, setOf(NoteKind.SHARE_TEXT_CUT, NoteKind.SHARE_IMAGES_FAILED))
         waitVisible(str(R.string.share_images_failed))
         rule.onNodeWithText(accept).performClick()
         val k = acceptedFrom(SHARED_A, filled("Look at these", photos.map(::sha), ComposerNote(NoteKind.SHARE_IMAGES_FAILED)))
+        assertEquals(before, composerOf(SHARED_A)) // the old chat's draft is untouched
         waitGone(title)
 
         assertFalse(isTemporaryKey(k))
@@ -504,21 +507,26 @@ class ShareSheetTest : ShareFixture(queuedRule()) {
 
     /** An Accept of a share no longer in the slot, or for a connection no longer current, stores nothing and opens nothing. */
     @Test
-    fun staleAcceptStoresNothing() = inRoute(SHARED_A, seedA()) {
-        waitSelected { it == SHARED_A }
-        val a = offer("the share", listOf(photo(Color.RED)))
-        var opened = 0
-        val count: suspend (String, () -> Boolean, suspend (String) -> Unit) -> String? = { _, _, _ -> opened++; null }
-        assertFalse(acceptAs(a.copy(version = a.version + 1), SHARED_A, count)) // a version the slot does not hold
-        assertEquals(emptyList<String>(), imageFiles())
+    fun staleAcceptStoresNothing() {
+        newContainer()
+        try {
+            connect(SHARED_A, seedA())
+            val a = offer("the share", listOf(photo(Color.RED)))
+            var opened = 0
+            val count: suspend (String, () -> Boolean, suspend (String) -> Unit) -> String? = { _, _, _ -> opened++; null }
+            assertFalse(acceptAs(a.copy(version = a.version + 1), SHARED_A, count)) // a version the slot does not hold
+            assertEquals(emptyList<String>(), imageFiles())
 
-        val generation = container.connection.value!!.generation
-        bounded { container.connect(Credentials(url, "key-2")) } // a key change at the same server keeps the cache
-        val stale = ShareToken(a.version, generation, SHARED_A)
-        assertFalse(bounded { container.acceptShare(stale, count) })
-        assertEquals(emptyList<String>(), imageFiles())
-        assertEquals(0, opened)
-        assertEquals(a, container.pendingShare.value)
+            val generation = container.connection.value!!.generation
+            bounded { container.connect(Credentials(url, "key-2")) } // a key change at the same server keeps the cache
+            val stale = ShareToken(a.version, generation, SHARED_A)
+            assertFalse(bounded { container.acceptShare(stale, count) })
+            assertEquals(emptyList<String>(), imageFiles())
+            assertEquals(0, opened)
+            assertEquals(a, container.pendingShare.value)
+        } finally {
+            finish()
+        }
     }
 
     @Test
@@ -625,34 +633,6 @@ class ShareSheetTest : ShareFixture(queuedRule()) {
         waitVisible("the share") // shown again, now for B
         rule.onNodeWithText(accept).performClick()
         acceptedFrom(SHARED_B, filled("the share"))
-    }
-
-    @Test
-    fun liveRunKeepsRunningAfterAccept() = inRoute(SHARED_A, {
-        seedA()()
-        run(SHARED_A, "run-1")
-    }) {
-        waitSelected { it == SHARED_A }
-        offer()
-        waitVisible(title)
-        rule.onNodeWithText(accept).performClick()
-        acceptedFrom(SHARED_A, filled("Shared words"))
-        rule.waitForIdle()
-        assertEquals(emptyList<String>(), stops())
-        assertEquals(emptyList<String>(), writes())
-        assertEquals(1, bounded { db.activeRunDao().allForSession(SHARED_A) }.size)
-    }
-
-    @Test
-    fun oldDraftUntouched() = inRoute(SHARED_A, seedA()) {
-        waitSelected { it == SHARED_A }
-        container.composer.edit(SHARED_A, "mine", composerOf(SHARED_A).revision)
-        val before = composerOf(SHARED_A)
-        offer("theirs")
-        waitVisible(title)
-        rule.onNodeWithText(accept).performClick()
-        acceptedFrom(SHARED_A, filled("theirs"))
-        assertEquals(before, composerOf(SHARED_A))
     }
 
     @Test

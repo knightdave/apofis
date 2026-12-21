@@ -468,7 +468,7 @@ class ControlBlockTest {
     }
 
     @Test
-    fun aCommandThatBecomesBlankLeavesDenyOnly() {
+    fun aCommandFollowsBlankAndBack() {
         var pending by mutableStateOf(PendingControl("approval", "ctl_1", 1, "ls", null))
         footer { pending }
         rule.onNodeWithText("Allow once").assertExists()
@@ -477,13 +477,6 @@ class ControlBlockTest {
         rule.onNodeWithText("Deny").assertExists()
         assertEquals(0, rule.onAllNodesWithTextCount("Allow once"))
         assertEquals(0, rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ContentDescription) and hasClickAction()).fetchSemanticsNodes().size)
-    }
-
-    @Test
-    fun aBlankCommandThatGetsTextOffersAllow() {
-        var pending by mutableStateOf(PendingControl("approval", "ctl_1", 1, "  ", null))
-        footer { pending }
-        assertEquals(0, rule.onAllNodesWithTextCount("Allow once"))
         pending = pending.copy(command = "ls")
         rule.waitForIdle()
         rule.onNodeWithText("ls").assertExists()

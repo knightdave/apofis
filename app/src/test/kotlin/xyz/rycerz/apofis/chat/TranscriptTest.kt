@@ -190,6 +190,10 @@ class TranscriptTest {
         assertFalse(stepFor("""{"output": "$big", "error": null, "exit_code":"2"}""").error)
         assertTrue(stepFor("""{"output": "$big", "error": null, "exit_code":-1}""").error)
         assertTrue(stepFor("""{"output": "$big", "exit_code": 1${"0".repeat(5000)}}""").error) // long integer token
+        val ok = stepFor("""{"output": "$big", "exit_code": 0}""") // a huge result that is no failure is cut the same way
+        assertEquals(TOOL_RESULT_DISPLAY_LIMIT, ok.result!!.length)
+        assertTrue(ok.resultTruncated)
+        assertFalse(ok.error)
     }
 
     @Test
@@ -292,16 +296,6 @@ class TranscriptTest {
         assertEquals(ReasoningStep("I’m starting the probe."), reply.steps[0])
         assertTrue((reply.steps[1] as ToolStep).error) // exit_code 130
         assertEquals("", reply.text)
-    }
-
-    @Test
-    fun hugeToolResult() {
-        val huge = """{"output": "${"x".repeat(3_000_000)}", "exit_code": 0}"""
-        val items = buildTranscript(listOf(row(1, "assistant", toolCallsJson = call("c1")), row(2, "tool", huge, toolCallId = "c1")))
-        val step = toolSteps(items).single()
-        assertEquals(TOOL_RESULT_DISPLAY_LIMIT, step.result!!.length)
-        assertTrue(step.resultTruncated)
-        assertFalse(step.error)
     }
 
     @Test

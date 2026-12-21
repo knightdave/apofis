@@ -383,18 +383,6 @@ class ClarifyComposerTest {
     }
 
     @Test
-    fun answer404Expires() = runBlocking<Unit> {
-        val vm = answering()
-        vm.type("Downloads")
-        onClarify = json(404, """{"error":{"code":"run_not_found"}}""")
-        assertTrue(vm.ended { vm.onSendClick() })
-        val s = vm.await { it.answer?.sending != true && it.unsent != null }
-        assertEquals("Downloads", s.unsent!!.text)
-        assertEquals(ComposeError.ANSWER_EXPIRED, s.unsent!!.error)
-        assertTrue("not the chat-gone line: ${s.status}", s.status != StatusLine.CHAT_GONE)
-    }
-
-    @Test
     fun draftKeptAcrossQuestion() = runBlocking<Unit> {
         val vm = answering(before = { draft("my draft"); photo() })
         val s = vm.state.value
@@ -790,6 +778,9 @@ class ClarifyComposerTest {
         onClarify = json(404, """{"error":{"code":"run_not_found"}}""")
         assertTrue(vm.ended { vm.onSendClick() })
         val s = vm.await { it.unsent != null }
+        assertEquals("Downloads", s.unsent!!.text)
+        assertEquals(ComposeError.ANSWER_EXPIRED, s.unsent!!.error)
+        assertTrue("not the chat-gone line: ${s.status}", s.status != StatusLine.CHAT_GONE)
         assertEquals("q_a", s.live?.pending?.requestId)
         assertNull(s.answer)
         assertEquals("my draft", s.draft)
@@ -1126,22 +1117,12 @@ class ClarifyComposerTest {
     }
 
     @Test
-    fun labelIsAnswer() {
+    fun blankAnswerDisablesPrimary() {
         hosted()
         primary().assert(hasContentDescription("Answer"))
         assertTrue(exists(hasText("Your answer"))) // the field's hint in the answering mode
         rule.onNode(hasText("Which folder?")).assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
-    }
-
-    @Test
-    fun plusDisabledInAnswerMode() {
-        hosted()
         rule.onNode(hasContentDescription("Add photos")).assertIsNotEnabled()
-    }
-
-    @Test
-    fun blankAnswerDisablesPrimary() {
-        hosted()
         primary().assertIsNotEnabled()
         field().performTextInput("Downloads")
         draw { fieldText() == "Downloads" }
@@ -1175,26 +1156,6 @@ class ClarifyComposerTest {
         assertEquals("lost words", composer().unsent?.text)
         assertEquals("", composer().draft)
         assertEquals("", composer().answer?.text)
-    }
-
-    @Test
-    fun multiSelectNoButtons() {
-        val vm = hosted(clarify(choices = twoChoices, multi = true))
-        val pending = vm.state.value.live!!.pending!!
-        assertEquals(twoChoices, pending.choices) // decoded from the status JSON
-        assertTrue(pending.multiSelect)
-        assertTrue(exists(hasText("Which folder?")))
-        assertTrue(exists(hasText("Downloads"))) // listed as text
-        assertFalse(exists(hasText("Downloads") and hasClickAction()))
-        assertFalse(exists(hasText("Desktop") and hasClickAction()))
-    }
-
-    @Test
-    fun choiceButtonSendsText() {
-        val vm = hosted(clarify(choices = twoChoices))
-        tick(400)
-        vm.after { choice("Desktop").performClick() }
-        sentOnce("Desktop")
     }
 
     /** Lens L2: a choice follows the answer guard: an early tap sends nothing, one after the interval sends once. */
@@ -1496,10 +1457,14 @@ class ClarifyComposerTest {
         vm.after { choice(long).performClick() }
         sentOnce(long, request = "q_c")
         show(clarify("q_d", choices = twoChoices, multi = true))
-        vm.awaitState { it.answer?.requestId == "q_d" }
+        val pending = vm.awaitState { it.answer?.requestId == "q_d" && it.live?.pending?.requestId == "q_d" }.live!!.pending!!
+        assertEquals(twoChoices, pending.choices) // decoded from the status JSON
+        assertTrue(pending.multiSelect)
         draw { exists(hasText("Desktop")) }
         assertTrue(exists(hasText("Downloads")))
         assertFalse(exists(hasText("Downloads") and hasClickAction()))
+        assertFalse(exists(hasText("Desktop") and hasClickAction()))
+        assertTrue(exists(hasText("Which folder?")))
     }
 
     /** The expired answer's sentence, drawn while the notice holds other text. */

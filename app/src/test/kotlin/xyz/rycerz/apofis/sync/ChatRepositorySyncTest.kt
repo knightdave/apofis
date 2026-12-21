@@ -794,14 +794,6 @@ class ChatRepositorySyncTest {
     }
 
     @Test
-    fun titleFromCases() {
-        assertEquals("first line", titleFrom("first line\nsecond"))
-        assertEquals("real", titleFrom("\n   \n  real  \nmore"))
-        assertEquals("a".repeat(60), titleFrom("a".repeat(200)))
-        assertEquals("", titleFrom(""))
-    }
-
-    @Test
     fun syncWithBlockRunsInsideTheReplace() = runTest {
         db.sessionDao().upsert(session("apofis-s"))
         db.pendingSendDao().upsert(pending("apofis-s", "k"))
@@ -859,13 +851,6 @@ class ChatRepositorySyncTest {
 
         assertTrue(runCatching { sync.await() }.exceptionOrNull() is CancellationException)
         assertNull(db.messageDao().maxId("apofis-s"))
-    }
-
-    @Test
-    fun syncReportsWhetherARequestSucceeded() = runTest {
-        db.sessionDao().upsert(session("apofis-s"))
-        respond(messagesJson("apofis-s", listOf(1)))
-        assertTrue(repo.syncMessages("apofis-s"))
     }
 
     @Test

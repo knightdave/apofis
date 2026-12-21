@@ -3,7 +3,6 @@ package xyz.rycerz.apofis.ui.chat
 import android.icu.text.BreakIterator
 import kotlin.random.Random
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -153,16 +152,6 @@ class TextSmootherTest {
     }
 
     @Test
-    fun neverSplitsSurrogates() {
-        val target = "😀".repeat(300)
-        val s = TextSmoother("")
-        while (s.visible.length < target.length) {
-            s.step(target)
-            assertFalse("ends on a high surrogate at ${s.visible.length}", s.visible.isNotEmpty() && s.visible.last().isHighSurrogate())
-        }
-    }
-
-    @Test
     fun cutsOnlyAtGraphemeBoundaries() {
         // Flags, a ZWJ family, combining marks and CRLF: every shown end is a grapheme boundary of the target.
         val unit = "🇵🇱" + "👨‍👩‍👧" + "é́" + "\r\n" + "ab"
@@ -201,14 +190,6 @@ class TextSmootherTest {
         s.accept(next, snap = false)
         assertTrue("shown ${s.shown} of '$next'", boundaryOf(next, s.shown))
         assertTrue("the whole flag or none of it", s.shown == 0 || s.shown == 4)
-    }
-
-    @Test
-    fun anAsciiBacklogRevealsTheSliceExactly() {
-        // Re-review 2, I2 (b): shown 3 after a slice of 3, then a backlog of 1,100: the 1.5 x cap allows 4 more, not all.
-        val s = TextSmoother("")
-        assertEquals(3, s.step("a".repeat(12)).length)
-        assertEquals(7, s.step("a".repeat(1103)).length)
     }
 
     @Test

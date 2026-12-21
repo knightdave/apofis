@@ -984,32 +984,28 @@ class OtherIndexRefreshTest {
     }
 
     @Test
-    fun ownRootedPinA1() = ownRootedPin(
-        listOf(ownListed) + cli(0..198) + listRow("p", pinned = true) + pinQ,
-        cli(199..199) + listRow("p", pinned = true, root = "apofis-a") + pinQ,
-        tip = "apofis-a",
-    )
-
-    @Test
-    fun ownRootedPinA1Reversed() = ownRootedPin(
-        listOf(ownListed) + cli(0..198) + listRow("p", pinned = true, root = "apofis-a") + pinQ,
-        cli(199..199) + listRow("p", pinned = true) + pinQ,
-        tip = "apofis-a",
-    )
-
-    @Test
-    fun ownRootedPinA2() = ownRootedPin(
-        listOf(ownListed) + cli(0..198) + listRow("p", pinned = true) + pinQ,
-        cli(199..199) + listRow("p", source = "api_server", pinned = true, root = "apofis-a") + pinQ,
-        tip = "apofis-a",
-    )
-
-    @Test
-    fun ownRootedPinA2Reversed() = ownRootedPin(
-        cli(0..199) + listRow("p", source = "api_server", pinned = true, root = "apofis-a") + pinQ,
-        listOf(ownListed) + listRow("p", pinned = true) + pinQ,
-        tip = "p",
-    )
+    fun ownRootedPinCases() {
+        ownRootedPin( // A1
+            listOf(ownListed) + cli(0..198) + listRow("p", pinned = true) + pinQ,
+            cli(199..199) + listRow("p", pinned = true, root = "apofis-a") + pinQ,
+            tip = "apofis-a",
+        )
+        ownRootedPin( // A1Reversed
+            listOf(ownListed) + cli(0..198) + listRow("p", pinned = true, root = "apofis-a") + pinQ,
+            cli(199..199) + listRow("p", pinned = true) + pinQ,
+            tip = "apofis-a",
+        )
+        ownRootedPin( // A2
+            listOf(ownListed) + cli(0..198) + listRow("p", pinned = true) + pinQ,
+            cli(199..199) + listRow("p", source = "api_server", pinned = true, root = "apofis-a") + pinQ,
+            tip = "apofis-a",
+        )
+        ownRootedPin( // A2Reversed
+            cli(0..199) + listRow("p", source = "api_server", pinned = true, root = "apofis-a") + pinQ,
+            listOf(ownListed) + listRow("p", pinned = true) + pinQ,
+            tip = "p",
+        )
+    }
 
     /** An own row claiming [lineage], apofis-c, committed raw. */
     private fun Graph.claimRaw(lineage: String) {

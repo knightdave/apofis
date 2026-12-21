@@ -337,6 +337,7 @@ class MessagesUiTest {
             if (n == inputs.lastIndex) assertEquals(cluster, page)
             assertEquals("paging stays inside the bubble", 0, rule.onAllNodes(isDialog()).fetchSemanticsNodes().size)
             rule.onNodeWithContentDescription("Next part").performScrollTo().assertIsDisplayed()
+            if (message.state == SendState.FAILED) rule.onNodeWithText("Part 1").assertIsDisplayed() // a failed message pages inline
             rule.onNodeWithText("Show less").performScrollTo().performClick()
             rule.waitForIdle()
         }
@@ -811,16 +812,6 @@ class MessagesUiTest {
         rule.mainClock.advanceTimeBy(5 * frame)
         assertTrue(clipboard.writes.isEmpty())
         assertNull("a failed send has no whole-message Copy action", actionable(now, "p1"))
-    }
-
-    @Test
-    fun aFailedMessagePagesInline() {
-        val failed = UserMessage("p1", "w".repeat(20_000), false, FIXED_NOW, SendState.FAILED, idempotencyKey = "k")
-        rule.setContent { Themed { ChatScreen(state(listOf(failed)), object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY) } }
-        rule.onNodeWithText("Show more").performClick()
-        rule.onNodeWithContentDescription("Next part").performScrollTo().assertIsDisplayed()
-        rule.onNodeWithText("Part 1").assertIsDisplayed()
-        assertEquals("the failed message stays in the conversation", 0, rule.onAllNodes(isDialog()).fetchSemanticsNodes().size)
     }
 
     @Test

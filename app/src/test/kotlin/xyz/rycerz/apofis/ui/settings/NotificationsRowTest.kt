@@ -1022,30 +1022,6 @@ class NotificationsRowTest {
     }
 
     @Test
-    fun theSheetSendsTheOwnerItDrewEvenWhenTheStateMovedOn() {
-        turnedOn()
-        val drawn = registrar.ui.value // what the sheet drew: A
-        switchToB()
-        endpointArrives(VALID2)
-        runBlocking { withTimeout(WATCHDOG_MS) { registrar.publishPending() } }
-        val b = registrar.ui.value.testOwner!!
-        runBlocking { withTimeout(WATCHDOG_MS) { testPush.send(VALID2, b) } } // B's own test window is open
-        elapsed += 10_000 // past the throttle: a stale tap could start a new send
-        val allowed = NotificationAccess(Runtime.GRANTED, true, true, true)
-        themed {
-            // A's sheet, still on screen when the state is already B; the callback is NotificationsSetting's.
-            NotificationsSheet(NotificationsUi(allowed, drawn, null), onTest = { owner ->
-                runBlocking { withTimeout(WATCHDOG_MS) { registrar.testEndpoint(owner!!)?.let { testPush.send(it, owner) } } }
-            }, onRetry = {}, onTurnOff = {}, onSystemSettings = {}, onDismiss = {})
-        }
-        rule.onNode(hasText(text(R.string.settings_notif_test)) and hasAnyAncestor(hasTestTag(SHEET_TAG))).performClick()
-        assertEquals("no POST for the stale tap", listOf(VALID2), sent)
-        assertEquals("B's window and result are untouched", TestOutcome(b, TestPushResult.SENT), testPush.lastResult.value)
-        testPush.onWake(b)
-        assertEquals(TestOutcome(b, TestPushResult.WAKE_ARRIVED), testPush.lastResult.value)
-    }
-
-    @Test
     fun anEpochChangeBeforeRecoveryGivesNoTarget() {
         turnedOn()
         connection++

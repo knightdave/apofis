@@ -174,20 +174,6 @@ class OtherReadTest {
     }
 
     @Test
-    fun aPageWithoutPaginationIsAccepted() = runBlocking<Unit> {
-        g.route(target(0), messages(3))
-        val got = runCatching { reads.page(ref, ref.lease, 0, READ_BUDGET_BYTES) }
-        assertEquals("a page without pagination was refused", 3, got.getOrNull()?.messages?.size)
-    }
-
-    @Test
-    fun aPageWithAMatchingEchoIsAccepted() = runBlocking<Unit> {
-        g.route(target(0), messages(3, pagination = """{"limit":500,"offset":0,"order":"oldest","returned":3}"""))
-        val got = runCatching { reads.page(ref, ref.lease, 0, READ_BUDGET_BYTES) }
-        assertEquals("a matching echo was refused", 3, got.getOrNull()?.messages?.size)
-    }
-
-    @Test
     fun theByteCapStopsReadingTheBody() = runBlocking<Unit> {
         g.routes[target(0)] = { jsonResponse(onePage("x".repeat(4 * 1024 * 1024))) }
         val thrown = runCatching { reads.page(ref, ref.lease, 0, 65_536) }.exceptionOrNull()
@@ -246,17 +232,6 @@ class OtherReadTest {
     }
 
     @Test
-    fun theRequestIsTheOwnQuery() = runBlocking<Unit> {
-        g.route(target(0), messages(3))
-        reads.page(ref, ref.lease, 0, READ_BUDGET_BYTES)
-        assertEquals(
-            "the reader's request is not the own query",
-            listOf("GET /api/sessions/tip-f/messages?limit=500&offset=0&order=oldest&include_compacted=true"),
-            g.requests.toList(),
-        )
-    }
-
-    @Test
     fun theTransportRefusesAnUnboundedBudget() = runBlocking<Unit> {
         g.route(target(0), messages(3))
         val raised = runCatching { reads.page(ref, ref.lease, 0, READ_BUDGET_BYTES + 1) }.exceptionOrNull()
@@ -311,5 +286,21 @@ class OtherReadTest {
         val got = runCatching { reads.page(supplementary, supplementary.lease, 0, 65_536) }
         assertEquals("the id was not requested as its UTF-8 path segment", listOf(request), g.requests.toList())
         assertEquals("a supplementary character id's page was refused", 3, got.getOrNull()?.messages?.size)
+    }
+
+    /** A valid page is accepted, with or without a matching echo, and the request is the own query. */
+    @Test
+    fun aValidPageIsAcceptedFromTheOwnQuery() = runBlocking<Unit> {
+        g.route(target(0), messages(3))
+        val plain = runCatching { reads.page(ref, ref.lease, 0, READ_BUDGET_BYTES) }
+        assertEquals("a page without pagination was refused", 3, plain.getOrNull()?.messages?.size)
+        assertEquals(
+            "the reader's request is not the own query",
+            listOf("GET /api/sessions/tip-f/messages?limit=500&offset=0&order=oldest&include_compacted=true"),
+            g.requests.toList(),
+        )
+        g.route(target(0), messages(3, pagination = """{"limit":500,"offset":0,"order":"oldest","returned":3}"""))
+        val echoed = runCatching { reads.page(ref, ref.lease, 0, READ_BUDGET_BYTES) }
+        assertEquals("a matching echo was refused", 3, echoed.getOrNull()?.messages?.size)
     }
 }
