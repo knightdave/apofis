@@ -1299,7 +1299,7 @@ class DrawerViewModelTest {
     /** Lets every coroutine of the test's scheduler run (Room's work too, after onTestScheduler), then records and prints (an early stop keeps what was seen). */
     private suspend fun TestScope.seen(step: String, vm: DrawerViewModel): Seen {
         advanceUntilIdle()
-        return Seen(step, vm.selected.value, keys(), vm.rows.value.shown()).also { println("W04 seen $it") }
+        return Seen(step, vm.selected.value, keys(), vm.rows.value.shown()).also { println("drawer settled: $it") }
     }
 
     /** Own chat a; New; a again; New. Every settle is recorded; Room and the list are scored apart. */

@@ -314,8 +314,8 @@ class PristineListingTest {
                 val detail = c.getColumnIndexOrThrow("detail")
                 while (c.moveToNext()) lines += c.getString(detail)
             }
-            println("B1 plan $name: ${lines.size} lines")
-            lines.forEach { println("B1 plan $name: $it") }
+            println("query plan $name: ${lines.size} lines")
+            lines.forEach { println("query plan $name: $it") }
             plans += lines
         }
         // The lines of PendingSendEntity, ActiveRunEntity and NoticeOutboxEntity (no session index) are recorded above, not asserted.
