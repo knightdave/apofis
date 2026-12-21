@@ -2,6 +2,8 @@ package xyz.rycerz.apofis.ui.drawer
 
 import android.content.Context
 import android.os.Bundle
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -10,12 +12,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.ComposeUiTestConfig
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -24,6 +32,8 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule as createQueuedCompo
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
@@ -181,8 +191,8 @@ class OtherRowTest {
         val node = rule.onNode(hasText("Backup notes", substring = true) and hasClickAction()).fetchSemanticsNode()
         assertFalse("an Other row offers a long press", SemanticsActions.OnLongClick in node.config)
         assertFalse("an Other row has a custom actions property", SemanticsActions.CustomActions in node.config)
-        val texts = node.config[SemanticsProperties.Text].map { it.text }
-        assertTrue("an Other row lacks the mark", "Backup notes" in texts && "Read only" in texts)
+        assertEquals("an Other row does not read its title alone", listOf("Backup notes"), node.config[SemanticsProperties.Text].map { it.text })
+        assertEquals("an Other row lacks the mark", listOf("Read only"), node.config.getOrNull(SemanticsProperties.ContentDescription))
         rule.onNode(hasText("Backup notes", substring = true) and hasClickAction()).performClick()
         rule.waitForIdle()
         assertTrue("the Other row did not open exactly its ref", opened.size == 1 && opened.single() === ref)
@@ -240,7 +250,34 @@ class OtherRowTest {
     fun anOtherRowReadsInPolish() {
         showDrawer(listOf(DrawerRow.Header(GroupLabel.Today), DrawerRow.Other(ref("tip-h"), "")))
         val node = rule.onNode(hasText("Rozmowa") and hasClickAction()).fetchSemanticsNode()
-        assertEquals("an untitled Other row does not read in Polish", listOf("Rozmowa", "Tylko do odczytu"), node.config[SemanticsProperties.Text].map { it.text })
+        assertEquals("an untitled Other row does not read in Polish", listOf("Rozmowa"), node.config[SemanticsProperties.Text].map { it.text })
+        assertEquals("an untitled Other row's mark does not read in Polish", listOf("Tylko do odczytu"), node.config.getOrNull(SemanticsProperties.ContentDescription))
+    }
+
+    /** Two long titles that differ in their fourth letter and an untitled row, in Polish at double size, as wide as a panel row of a 320 dp screen. */
+    @Test
+    @Config(qualifiers = "pl-w320dp-h760dp-xhdpi", fontScale = 2f)
+    fun longTitlesKeepFourLettersBesideTheLock() {
+        val titles = listOf(
+            "Plan for the long weekend: garden beds, compost, seedlings and the watering rota",
+            "Plat for the long weekend: garden beds, compost, seedlings and the watering rota",
+            "",
+        )
+        show(null) {
+            Column(Modifier.width(208.dp)) { // the panel is three quarters of 320 dp, its rows 16 dp in from each side
+                titles.forEachIndexed { i, title -> OtherRow(DrawerRow.Other(ref("tip-$i"), title)) {} }
+            }
+        }
+        for (title in titles.map { it.ifEmpty { "Rozmowa" } }) {
+            val text = rule.onNode(hasText(title) and SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true).fetchSemanticsNode()
+            val layout = ArrayList<TextLayoutResult>().also { text.config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
+            assertTrue("the row of \"$title\" shows fewer than its first four letters", layout.getLineEnd(0, visibleEnd = true) >= 4)
+            val row = rule.onNode(hasText(title) and hasClickAction()).fetchSemanticsNode()
+            assertEquals("the row of \"$title\" does not read its whole title", listOf(title), row.config[SemanticsProperties.Text].map { it.text })
+            assertEquals("the row of \"$title\" does not read the mark", listOf("Tylko do odczytu"), row.config.getOrNull(SemanticsProperties.ContentDescription))
+            val lock = rule.onNode(hasContentDescription("Tylko do odczytu") and hasAnySibling(hasText(title)), useUnmergedTree = true).assertIsDisplayed().getBoundsInRoot()
+            assertTrue("the lock beside \"$title\" is cut", lock.right - lock.left >= 16.dp && lock.bottom - lock.top >= 16.dp)
+        }
     }
 
     // ---- the keys
@@ -346,7 +383,7 @@ class OtherRowTest {
     }
 
     /** The row of the Other "Backup notes": its mark tells it from a search field that holds the same text. */
-    private val markedRow = hasText("Backup notes") and hasText("Read only") and hasClickAction()
+    private val markedRow = hasText("Backup notes") and hasContentDescription("Read only") and hasClickAction()
 
     /** False once a test takes its content down, while its graph ends. */
     private var mounted by mutableStateOf(true)
