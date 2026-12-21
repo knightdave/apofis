@@ -752,14 +752,14 @@ check "selection: gate 2 (--test PushE2eTest#pushWakesKilledApp) reserves 1, pro
 check "selection: a multi-line scenario with one valid line is refused, selecting nothing" '! sel scenario "$(printf "connectAndChat\nbogus")" && [ -z "$tests" ] && ! sel test "$(printf "SurvivalE2eTest#connectAndChat\nX")"'
 # shellcheck disable=SC2329 # the class lookup accepts anything here: the token check alone must refuse
 check "selection: the strict token check refuses a multi-line name even past the class lookup" '! (known_test() { return 0; }; sel test "$(printf "SurvivalE2eTest\nX")")'
-rc=0; o=$( (no_core_dumps() { echo "PASSED THE CHECKS"; return 1; }; main --scenario "$(printf 'connectAndChat\nconnectAndChat x')") 2>&1) || rc=$?
-check "main: a multi-line scenario is refused before the lock" '[ "$rc" != 0 ] && lacks "$o" "PASSED THE CHECKS"'
+rc=0; o=$( (no_core_dumps() { echo "PASSED THE CHECKS"; return 1; }; run_selection --scenario "$(printf 'connectAndChat\nconnectAndChat x')") 2>&1) || rc=$?
+check "run_selection: a multi-line scenario is refused before the lock" '[ "$rc" != 0 ] && lacks "$o" "PASSED THE CHECKS"'
 for a in "--test push-model" "--test m4-model" "--m4 extra" "--push extra" "--test" "--test SurvivalE2eTest#connectAndChat extra" "--scenario bogus" "--m5-model extra" "--test m5-model"; do
   read -ra words <<<"$a"
   # The first step after the checks is stubbed to stop: a refusal that failed ends there, before any lock or the key.
   # shellcheck disable=SC2329
-  rc=0; o=$( (no_core_dumps() { echo "PASSED THE CHECKS"; return 1; }; main "${words[@]}") 2>&1) || rc=$?
-  check "main: '$a' refused before any side effect" '[ "$rc" != 0 ] && lacks "$o" "PASSED THE CHECKS"'
+  rc=0; o=$( (no_core_dumps() { echo "PASSED THE CHECKS"; return 1; }; run_selection "${words[@]}") 2>&1) || rc=$?
+  check "run_selection: '$a' refused before any side effect" '[ "$rc" != 0 ] && lacks "$o" "PASSED THE CHECKS"'
 done
 mkdir -p "$t/hw/.hermes"
 printf 'x apofis_push.py\ny apofis_push.py\n' >"$t/hw/.hermes/config.yaml"
@@ -1127,7 +1127,7 @@ m4_main() { # <ledger> <arguments...>
   local l=$1
   shift
   # shellcheck disable=SC2329
-  rc=0; o=$( (LEDGER=$l arg='' mode='' XDG_RUNTIME_DIR=$t/xdg; cd() { if [ "${FUNCNAME[1]}" = main ]; then echo "PASSED THE CHECKS"; exit 1; fi; builtin cd "$@"; }; main "$@") 2>&1) || rc=$?
+  rc=0; o=$( (LEDGER=$l arg='' mode='' XDG_RUNTIME_DIR=$t/xdg; cd() { if [ "${FUNCNAME[1]}" = run_selection ]; then echo "PASSED THE CHECKS"; exit 1; fi; builtin cd "$@"; }; run_selection "$@") 2>&1) || rc=$?
 }
 m4_main "$t/l4none" --m4-model
 check "whole mode: --m4-model with no ledger yet passes the checks, without an error line (control)" 'has "$o" "PASSED THE CHECKS" && [ ! -e "$t/l4none" ] && lacks "$o" "No such file"'
@@ -1320,7 +1320,7 @@ check "main: the usage names --m5-model, and so does the header comment" \
   '[ "$rc" = 2 ] && has "$o" "| --m5-model" && sed -n "1,20p" "$here/run-e2e.sh" | grep -q -- "--m5-model"'
 rc=0
 # shellcheck disable=SC2329
-o=$( (no_core_dumps() { echo "PASSED THE CHECKS"; return 1; }; main --m5-model extra) 2>&1) || rc=$?
+o=$( (no_core_dumps() { echo "PASSED THE CHECKS"; return 1; }; run_selection --m5-model extra) 2>&1) || rc=$?
 check "main: '--m5-model extra' is a bad argument (the option itself is known), refused before any side effect" \
   '[ "$rc" != 0 ] && has "$o" "bad arguments: one selection" && lacks "$o" "PASSED THE CHECKS"'
 
@@ -1866,7 +1866,7 @@ main_order() { # <selection>
     }
     # shellcheck disable=SC2329 # called by main
     take_lock() { echo "stage 0" >>"$t/order"; exit 0; }
-    main "$1"
+    run_selection "$1"
   ) >/dev/null 2>&1
 }
 : >"$t/order"
@@ -1909,7 +1909,7 @@ main_port() {
     }
     # shellcheck disable=SC2329 # called by main
     take_lock() { echo "stage 0" >>"$t/order"; exit 0; }
-    main "$1"
+    run_selection "$1"
   ) 2>&1 | sed 's/^\[e2e [0-9:]*\] //') || rc=$?
 }
 # shellcheck disable=SC2034 # read by check

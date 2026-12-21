@@ -121,18 +121,28 @@ The remote side sends a heartbeat every 5 s; when the connection is gone it stop
 exported without the build host's scan patterns). Ctrl-C or SIGTERM on the build host stops the remote run the same
 way and still waits for its cleanup and checks.
 
+## Real-server runs are off
+
+The app can list chats this install did not create. A real-server run could carry other clients' titles, previews and
+transcripts into screenshots, UI trees, logcat and test reports, and neither a filename allowlist nor a key pattern can
+clean that: the private text is in the pixels and the accessibility tree, not in a name or a secret-shaped string. So
+`run-e2e.sh` refuses every selection, and its internal `--remote` and `--in-shell` entries, before it reads anything,
+takes a lock, touches a ledger, runs a command, contacts a host or exports a file: it prints one `REFUSED:` line and
+exits with status 6. No switch, token or environment variable turns it back on.
+
+Only the self-test runs (`tools/emulator/run-e2e-selftest.sh`): it drives the harness body through its functions,
+offline, with recorders in place of every host.
+
+Any future run, an owner-authorized one included, first needs a separately reviewed isolation and evidence policy: an
+isolated synthetic server and account, conversations the run creates and removes by its own nonce, and a written rule
+for which evidence may leave the device.
+
 ## Running
 
+Only the offline self-test runs. All other selections are refused; the commands and download notes below describe the
+dormant real-server workflow, not prerequisites for the self-test.
+
 ```sh
-tools/emulator/run-e2e.sh --smoke                      # SmokeE2eTest and HarnessSelfTest, no model run
-tools/emulator/run-e2e.sh --scenario stopDuringRun     # one survival scenario, one model run
-tools/emulator/run-e2e.sh --test 'SmokeE2eTest#connectViaLoopback'
-tools/emulator/run-e2e.sh --full                       # every e2e test but PushE2eTest and the Milestone 4 classes: about 7 model runs, 15 minutes
-tools/emulator/run-e2e.sh --push                       # the push scenarios with a local fake ntfy, no model run
-tools/emulator/run-e2e.sh --push-model                 # pushWakesKilledApp, connectAndChat, replySurvivesProcessDeath
-tools/emulator/run-e2e.sh --m4                         # the Milestone 4 share and temporary chat scenarios: no live transport, no model run
-tools/emulator/run-e2e.sh --m4-model                   # imageSendConfirms, temporaryChatGoneAfterLeaving, modelChoiceReachesRun, replySurvivesProcessDeath
-tools/emulator/run-e2e.sh --m5-model                   # PictureE2eTest#agentPictureShows: one model start, its own ledger, the add-on READY first
 tools/emulator/run-e2e-selftest.sh                     # the script's own safeguards, locally: no host, no key
 ```
 
