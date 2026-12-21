@@ -448,7 +448,7 @@ internal fun sniff(head: ByteArray): ImageFormat? {
     }
 }
 
-/** Deletes temp files a killed process left behind; Task 5a calls it at container start. */
+/** Deletes temp files a killed process left behind; called at container start. */
 fun clearDecodeTemps(cacheDir: File) {
     cacheDir.listFiles { file -> file.name.startsWith("decode-") && file.name.endsWith(".tmp") }?.forEach { it.delete() }
 }

@@ -76,7 +76,7 @@ internal fun displayBaseUrl(url: String): String =
     url.toHttpUrlOrNull()?.newBuilder()?.username("")?.password("")?.query(null)?.fragment(null)?.build()?.toString().orEmpty()
 
 /**
- * Grouped cards of UI map section 8. Stateless: the caller owns the values, and each shows what is stored. One feedback
+ * The settings as grouped cards. Stateless: the caller owns the values, and each shows what is stored. One feedback
  * event per gesture: navigation rows and switch rows give a selection, the theme choice only its sheet row's, the slider
  * one per step it moves; nothing else does. [themeSheetOpen] and [scrollState] set the initial state (goldens).
  */

@@ -24,7 +24,7 @@ import xyz.rycerz.apofis.db.SessionEntity
 import xyz.rycerz.apofis.db.choice
 import xyz.rycerz.apofis.notify.NoticeNotDelivered
 
-/** Implemented by Task 8: told about every run this queue started. */
+/** Told about every run this queue started. */
 fun interface RunStarter {
     fun onRunStarted(sessionKey: String, runId: String)
 }
@@ -348,7 +348,7 @@ class SendQueue(
         require(!isReservedId(sessionKey)) { "reserved session id" }
         val session = requireNotNull(db.sessionDao().get(sessionKey)) { "unknown session" }
         val runs = db.activeRunDao()
-        // A message with images never steers: it waits behind the running reply (decision 5). A named run that ended
+        // A message with images never steers: it waits behind the running reply. A named run that ended
         // falls back to the queue, not to another run of the chat.
         val run = if (steer && images.isEmpty()) {
             (if (steerRun != null) runs.get(steerRun)?.takeIf { it.sessionKey == sessionKey } else runs.forSession(sessionKey))?.takeIf { it.status == "running" }
@@ -389,7 +389,7 @@ class SendQueue(
             return false
         }
         if (isBeingDeleted(session.key)) return false
-        // A row with images never steers (decision 5): like a steer whose run ended, it becomes a queued run send.
+        // A row with images never steers: like a steer whose run ended, it becomes a queued run send.
         val run = row.runId?.takeIf { row.images.isEmpty() }?.let { db.activeRunDao().get(it) }?.takeIf { it.sessionKey == row.sessionKey && it.status == "running" }
         if (run != null) return steer(row.copy(runId = run.runId))
         if (!row.steerOnly) return pendingDao.update(row.copy(state = PendingState.QUEUED, runId = null)) == 1

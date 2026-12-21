@@ -64,7 +64,7 @@ sealed interface DisplayChunk {
     /** Rows [from, to) of [table]; [widths] in characters, computed once from all cells and shared by every slice. */
     data class TableSlice(val table: MdBlock.Table, val from: Int, val to: Int, val widths: List<Int>, val first: Boolean, val last: Boolean) : DisplayChunk
 
-    /** Plain text, as milestone 1 showed every paragraph. */
+    /** Plain text, shown without parsing its markup. */
     data class Literal(val text: String) : DisplayChunk
 
     /**

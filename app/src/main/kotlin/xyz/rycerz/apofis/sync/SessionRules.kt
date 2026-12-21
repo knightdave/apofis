@@ -62,7 +62,7 @@ fun titleFrom(text: String): String {
     return if (cut.length == TITLE_LIMIT && cut.last().isHighSurrogate()) cut.dropLast(1) else cut
 }
 
-/** The longest title the app gives a chat: 100 (H11) minus the longest create suffix " (9)". */
+/** The longest title the app gives a chat: the server's 100 minus the longest create suffix " (9)". */
 const val TITLE_MAX = 96
 
 /**

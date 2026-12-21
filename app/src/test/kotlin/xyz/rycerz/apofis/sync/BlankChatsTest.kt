@@ -629,7 +629,7 @@ class BlankChatsTest {
     /**
      * The local Delete of a never-sent chat that is not the open one (`deleteNeverSent(key)`: no replacement, no landing) is the
      * cascade alone. Its last check is a landing's: a graph that closed while the cascade ran gets the closed exception, and the
-     * rows the cascade had already deleted return with the rollback (the second review's Minor 3, ruled intended).
+     * rows the cascade had already deleted return with the rollback (intended).
      */
     @Test
     fun aGraphClosingDuringAnUnselectedDeleteRollsBackTheCascade() = runTest {

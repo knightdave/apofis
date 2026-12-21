@@ -201,7 +201,7 @@ internal fun UserBubble(
 }
 
 /**
- * The Milestone 2 spinner: one linear turn per SPINNER_PERIOD while it is shown (its own active state), read in the
+ * The app's spinner: one linear turn per SPINNER_PERIOD while it is shown (its own active state), read in the
  * draw phase only; static under reduced motion.
  */
 @Composable

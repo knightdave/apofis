@@ -1,5 +1,8 @@
 # End-to-end tests on an emulator
 
+Runs against the real server are off: `run-e2e.sh` refuses every selection (see "Real-server runs are off" below).
+Only the offline self-test runs; the sections on real-server runs describe the dormant workflow.
+
 `run-e2e.sh` runs the end-to-end tests of the `:e2e` module on a headless Android emulator on another machine,
 against the real Hermes server on the build host.
 
@@ -274,7 +277,7 @@ contacts ntfy.sh or any other push host.
   `providers`, `model`, `provider`, `slug`, `models`, `capabilities`, `usage`, `limit` and `warning`, whether the answer
   holds that key (at the top level or on a provider row). It logs only `<key>=true|false|unknown` (`unknown` for a
   non-200 answer or a body that does not parse); no body, value or status is printed or kept.
-- **The model picker check.** `modelPickIsReachable` needs the slash palette (Task 8a-2), so it is in neither suite.
+- **The model picker check.** `modelPickIsReachable` needs the slash palette, so it is in neither suite.
   Run it once as `--test M4E2eTest#modelPickIsReachable` (no reservation) before the first run that includes
   `modelChoiceReachesRun`: it opens the model sheet through the palette, picks the same alternative that method would,
   proves the chat's stored choice, restores Server default the same way and sends nothing. Both methods use one picker
@@ -295,8 +298,8 @@ contacts ntfy.sh or any other push host.
   nothing else runs between the proof and the tap. An id the server adds to that chat between the proof and the
   phone's delete (the app's refresh after a finish can still write the row) is deleted without its own proof; a chat
   of one short message gets no new id. After the leave, `temporaryChatGoneAfterLeaving` judges by the server's answers
-  for each id, the phone's own row for that key and the note in the next chat; it does not observe the drawer: that
-  the drawer draws only local rows is pinned by the app's unit tests.
+  for each id, the phone's own row for that key and the note in the next chat; it does not observe the drawer:
+  which rows the drawer draws is covered by the app's unit tests.
 - **Errors of the app.** The device hides error dialogs (`hide_error_dialogs`, so a launcher not responding just after
   boot cannot cover the app). The run therefore fails when the exported logcat holds the system's line for a fatal
   exception (`AndroidRuntime`) or a not-responding (`ActivityManager`, `ANR in`) of the app or its test process, with a
@@ -306,7 +309,7 @@ contacts ntfy.sh or any other push host.
   answers 404 at cleanup counts as gone (the app deleted it): it passes the cleanup, which is not by itself a pass of
   the scenario.
 - **What the exported logcat names.** By design it names this run's test texts (prompts, captions) and journaled
-  session ids: Task 13b needs the ids as proof of ownership. The harness's own new lines (the share check, the two
+  session ids: the cleanup needs the ids as proof of ownership. The harness's own new lines (the share check, the two
   reads, the ledger and the refusals) name none of them, and never a model or provider (checked with canaries by the
   self-test).
 

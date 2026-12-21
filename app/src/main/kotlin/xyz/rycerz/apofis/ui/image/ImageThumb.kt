@@ -46,7 +46,7 @@ sealed interface ViewerImage {
     class Data(val bytes: ByteArray, val label: String) : ViewerImage
 }
 
-/** The connection's image store; null until one is provided (Task 5a): every stored image is then unavailable. */
+/** The connection's image store; null until one is provided: every stored image is then unavailable. */
 val LocalImageStore: ProvidableCompositionLocal<ImageStore?> = staticCompositionLocalOf { null }
 
 /** The connection's thumbnail cache; null: nothing is memoised, each new composition decodes again. */

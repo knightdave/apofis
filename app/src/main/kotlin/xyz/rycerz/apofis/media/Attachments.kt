@@ -10,7 +10,7 @@ data class Attachment(val path: String, val kind: AttachmentKind)
 data class AttachmentScan(val attachments: List<Attachment>, val tagOnly: Boolean)
 
 /**
- * The file paths an assistant reply's stored [text] names, by the line grammar of spec 6.1: `MEDIA:` tag lines and bare
+ * The file paths an assistant reply's stored [text] names, by this line grammar: `MEDIA:` tag lines and bare
  * picture paths in prose, in order of first appearance, at most [MAX_ATTACHMENTS]. Presentation only: it authorizes
  * nothing on the server.
  */
@@ -112,7 +112,7 @@ private fun tagCandidate(rest: CharSequence): CharSequence? {
     return if (r.isNotEmpty() && r.last() in PUNCT) r.subSequence(0, r.length - 1) else r
 }
 
-/** The kind of [p] when it passes the path test of spec 6.1, else null. U+0020 is allowed only when [spaces]. */
+/** The kind of [p] when it passes the path test below, else null. U+0020 is allowed only when [spaces]. */
 private fun kindOf(p: CharSequence, spaces: Boolean): AttachmentKind? {
     if (p.length !in 2..MAX_PATH || p[0] != '/' || p[1] == '/') return null
     var k = 0

@@ -58,7 +58,7 @@ private fun pictureFormat(path: String): ImageFormat? =
 
 /**
  * The picture add-on of one connection: its status (one shared ping, fresh for 10 minutes) and one coordinator per
- * (chat, reply, path) that turns a stored reply's picture path into a bound file (spec 6.3, 6.4). Collecting
+ * (chat, reply, path) that turns a stored reply's picture path into a bound file. Collecting
  * [Attachments.state] is the demand; at most two file requests run at a time. Logs nothing: a path never reaches a log.
  *
  * Every event (a collector arriving or leaving, a retry, a repair, a Room snapshot, a file answer, a ping) changes
@@ -549,7 +549,7 @@ class AgentFiles(
         reconcile(e)
     }
 
-    // ---- the attempt (spec 6.3, steps 5 to 10) ----
+    // ---- the attempt ----
 
     /** What an attempt's body decided; its exit hands it to [finish]. */
     private sealed interface Outcome {
@@ -645,7 +645,7 @@ class AgentFiles(
         beforeSlot(path)
         val outcome = slots.withPermit {
             currentCoroutineContext().ensureActive()
-            // Step 7: no binding (one in Room is read back if still entitled, see [finish]), then the attempt's own
+            // No binding (one in Room is read back if still entitled, see [finish]), then the attempt's own
             // authority: still installed and entitled, under a fresh READY with the limits it was stamped with.
             val bound = try {
                 db.agentFileDao().get(e.id.chat, e.messageId!!, path) != null
@@ -654,7 +654,7 @@ class AgentFiles(
             }
             if (bound) return@withPermit Outcome.Readback
             if (!monitored { entitled(a, job) && readyNow() }) {
-                return@withPermit Outcome.None // step 1 again, by reconciliation
+                return@withPermit Outcome.None // reconciliation decides again
             }
             val answer = try {
                 api.mediaFile(path, a.limits)
@@ -669,7 +669,7 @@ class AgentFiles(
         return outcome ?: refused(a, failure!!)
     }
 
-    /** Step 9, the response table of spec 5.3. The route 404 first waits for its own ping. */
+    /** What a refused file request means for the attempt. The route 404 first waits for its own ping. */
     private suspend fun refused(a: Attempt, x: ApiError): Outcome {
         val http = x as? ApiError.Http ?: return Outcome.Verdict(Failed)
         return when (http.status) {
@@ -709,7 +709,7 @@ class AgentFiles(
         }
     }
 
-    /** The commit (spec 6.4) under the repository lock; only the admitted write is shielded. */
+    /** The commit under the repository lock; only the admitted write is shielded. */
     private suspend fun admit(a: Attempt, file: MediaFile): Outcome {
         val e = a.entry
         val (chat, _, path) = e.id

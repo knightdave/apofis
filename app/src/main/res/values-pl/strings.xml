@@ -100,7 +100,6 @@
     <string name="chat_answer_gone">Ta prośba została już rozstrzygnięta lub wygasła.</string>
     <string name="chat_clarify_title">Hermes pyta</string>
     <string name="chat_clarify_hint">Twoja odpowiedź</string>
-    <string name="chat_clarify_send">Wyślij odpowiedź</string>
     <string name="chat_reasoning">Rozumowanie</string>
     <plurals name="steps_more">
         <item quantity="one">Pokaż jeszcze %d krok</item>

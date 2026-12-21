@@ -11,7 +11,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 
-// UI map section 1 with Android's weight flattening applied here, once: declared medium is Normal (400),
+// The type scale with Android's weight flattening applied here, once: declared medium is Normal (400),
 // declared semibold and bold are Medium (500).
 private fun style(size: TextUnit, weight: FontWeight = FontWeight.Normal, lineHeight: TextUnit = 1.3.em) = TextStyle(
     fontSize = size,

@@ -474,7 +474,7 @@ fun ChatScreen(
                                     onRunStarted = follow::onRunStarted,
                                 )
                             }
-                            // The first fetch of a chat with no stored rows, over the still empty list (decision 27: no delay).
+                            // The first fetch of a chat with no stored rows, over the still empty list (shown without a delay).
                             if (state.firstLoad && state.items.isEmpty()) {
                                 // Clipped above the line where the list's last row rests: in a short window (landscape, the
                                 // keyboard, the expanded editor) no bar draws under or around the composer.

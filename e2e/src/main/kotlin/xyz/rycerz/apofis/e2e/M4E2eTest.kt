@@ -14,10 +14,10 @@ import org.junit.rules.TestName
 import org.junit.runner.RunWith
 
 /**
- * Milestone 4: temporary chats and the per-chat model choice. temporaryToggleMarks starts no model run and runs with no
+ * Temporary chats and the per-chat model choice. temporaryToggleMarks starts no model run and runs with no
  * live transport (--m4); modelPickIsReachable starts none either (a single --test, once, before the paid choice method);
  * temporaryChatGoneAfterLeaving and modelChoiceReachesRun send one message each, no steer (--m4-model, reserved in the
- * Milestone 4 ledger). Prompts carry the run's nonce in their first line, so the chat's server title does; a chat is
+ * model-start ledger). Prompts carry the run's nonce in their first line, so the chat's server title does; a chat is
  * left only after every id the app will delete for it is journaled and proved this run's.
  */
 @RunWith(AndroidJUnit4::class)
@@ -163,7 +163,7 @@ class M4E2eTest {
         val localGone = app.chatGone(key) // the checked query: an unreadable answer fails, never "no row"
         // The note the app puts into the next chat when the delete failed, read from that chat's notes.
         val note = app.nodes { it.viewIdResourceName == "chat.notes" }.any { n -> app.nodesIn(n) { it.text?.toString() == app.str("chat_temporary_not_deleted") }.isNotEmpty() }
-        // The drawer is not observed: that it draws only local rows is pinned by the app's unit tests.
+        // The drawer is not observed here: which rows it draws is covered by the app's unit tests.
         app.log("after leaving: every id 404 session_not_found within 60 s $allGone, local row gone $localGone, note $note")
         when {
             allGone && localGone && !note -> app.log("temporary chat after leaving: deleted")
@@ -177,7 +177,7 @@ class M4E2eTest {
 
     /**
      * Zero starts: the model sheet is reachable through the palette, the alternative is picked and stored, and Server
-     * default is restored the same way; nothing is sent. Needs the slash palette (Task 8a-2). Task 13b runs it once,
+     * default is restored the same way; nothing is sent. Needs the slash palette. It runs once,
      * as a single --test, before modelChoiceReachesRun spends its start.
      */
     @Test

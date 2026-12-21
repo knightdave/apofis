@@ -90,7 +90,7 @@ data class ChatUiState(
     val answer: Answer? = null, // the clarify answer the field shows instead of the draft (see [ComposerMode.ANSWER])
 )
 
-/** The reasoning sheet's levels: null is the server's default, "none" is Off; five of the server's eight (decision 19). */
+/** The reasoning sheet's levels: null is the server's default, "none" is Off; five of the server's eight. */
 val REASONING_LEVELS = listOf(null, "none", "low", "medium", "high")
 
 /** An open choice sheet. */
