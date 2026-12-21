@@ -331,8 +331,8 @@ private fun StepRow(
 
 /**
  * Three 3 dp dots in [MaterialTheme.colorScheme.primary]: a running tool step, in the [dotWave] of the reply's dots
- * while [animate] (the step belongs to the live run). Otherwise, and under reduced motion, all three are solid, as in
- * milestone 1 (so its goldens keep their pixels): a stored call without a result in an idle chat stays still.
+ * while [animate] (the step belongs to the live run). Otherwise, and under reduced motion, all three are solid and
+ * do not move: a stored call without a result in an idle chat stays still.
  */
 @Composable
 internal fun MiniDots(modifier: Modifier = Modifier, animate: Boolean = true) {

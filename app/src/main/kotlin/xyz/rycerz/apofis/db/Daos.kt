@@ -10,18 +10,18 @@ import androidx.room.Update
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
-/** One lower-case hex digit, for the GLOB of [MINTED_SUFFIX] (review 3 I05). */
+/** One lower-case hex digit, for the GLOB of [MINTED_SUFFIX]. */
 private const val H = "[0-9a-f]"
 
 /**
  * The 36 characters newSessionId() puts after "apofis-": UUID.randomUUID().toString(), lower-case, version 4 (a literal
- * 4) and variant 10 (8, 9, a or b), as a GLOB pattern with literal hyphens and no `*` or `?` (review 3 I05).
+ * 4) and variant 10 (8, 9, a or b), as a GLOB pattern with literal hyphens and no `*` or `?`.
  */
 private const val MINTED_SUFFIX = H + H + H + H + H + H + H + H + "-" + H + H + H + H + "-4" + H + H + H + "-[89ab]" + H + H + H +
     "-" + H + H + H + H + H + H + H + H + H + H + H + H
 
 /**
- * F2's Room half (pivot ruling): true for a SessionEntity row this app minted locally that holds nothing. Over the
+ * True for a SessionEntity row this app minted locally that holds nothing. Over the
  * unaliased table, so the list projection, the candidate read and a later conditional DELETE use these exact words.
  * Row terms come first: a server-backed row fails at the first one, so the correlated reads run only for local rows.
  * Prefixes compare literally and case-sensitively (substr and =, never LIKE); the rest of the key is exactly the
@@ -48,20 +48,20 @@ internal const val PRISTINE = "(SessionEntity.existsOnServer = 0 AND SessionEnti
     " AND NOT EXISTS (SELECT 1 FROM NoticeOutboxEntity WHERE NoticeOutboxEntity.sessionKey = SessionEntity.`key`)" +
     " AND NOT EXISTS (SELECT 1 FROM NoticeStateEntity WHERE NoticeStateEntity.sessionKey = SessionEntity.`key`))"
 
-/** The drawer's list read (B1): the visible, non-archived rows ordered as SessionDao.observe orders them (Daos.kt:15), each with PRISTINE. */
+/** The drawer's list read: the visible, non-archived rows in the order of [SessionDao.observe], each with PRISTINE. */
 internal const val LISTING = "SELECT SessionEntity.*, CASE WHEN " + PRISTINE + " THEN 1 ELSE 0 END AS pristine FROM SessionEntity" +
     " WHERE archived = 0 AND hidden = 0 ORDER BY pinned DESC, COALESCE(lastActiveAt, startedAt) DESC"
 
-/** Blank candidates (B1): PRISTINE rows, newest start first, the key breaking ties, so every caller sees one order. */
+/** Blank candidates: PRISTINE rows, newest start first, the key breaking ties, so every caller sees one order. */
 internal const val BLANKS = "SELECT `key` FROM SessionEntity WHERE " + PRISTINE + " ORDER BY startedAt DESC, `key` DESC"
 
-/** Every table LISTING reads: a change of any of them reads the list again (B1, B2H). */
+/** Every table LISTING reads: a change of any of them reads the list again. */
 internal val LISTING_TABLES = arrayOf(
     "SessionEntity", "MessageEntity", "PendingSendEntity", "ActiveRunEntity", "ReplyOutcomeEntity",
     "ImageBindingEntity", "AgentFileEntity", "NoticeOutboxEntity", "NoticeStateEntity",
 )
 
-/** One row of the drawer's list and whether PRISTINE holds for it, from the same SELECT (B1). */
+/** One row of the drawer's list and whether PRISTINE holds for it, from the same SELECT. */
 data class SessionListing(@Embedded val session: SessionEntity, val pristine: Boolean)
 
 @Dao

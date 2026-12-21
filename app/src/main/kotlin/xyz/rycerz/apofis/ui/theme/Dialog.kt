@@ -17,7 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 /**
- * The app's confirmation dialog (UI map section 7): the page fill without tint, a 17 sp title, [text] scrolling when it
+ * The app's confirmation dialog: the page fill without tint, a 17 sp title, [text] scrolling when it
  * does not fit (large text, short windows), text buttons with the theme wash and at least 48 dp tall; [destructive]
  * colors the confirm label in error while it is enabled. No feedback event: a dialog answer is not a gesture of its own.
  */

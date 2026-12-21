@@ -384,7 +384,7 @@ class ChatRepository(
     }
 
     /**
-     * In the sync transaction, on the fetched rows, before a run end settles anything (R13, R17). First drops every
+     * In the sync transaction, on the fetched rows, before a run end settles anything. First drops every
      * binding no fetched row with its id still supports (a turn's user row whose own hints are exactly the bound digests'
      * first 32 hex); a repeated id keeps it while any of its rows does, whatever their order. Then binds each image send
      * the rows confirm to its row, only when that match is unambiguous. A binding is never rebuilt from anything else.

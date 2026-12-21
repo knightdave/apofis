@@ -80,7 +80,7 @@ import xyz.rycerz.apofis.ui.markdown.CopyResult
 import xyz.rycerz.apofis.ui.markdown.copyText
 import xyz.rycerz.apofis.ui.theme.ApofisTheme
 
-/** The row's pixel cap: an ordinary chart or photo draws inline; a larger picture is the Large tile (spec 6.3). */
+/** The row's pixel cap: an ordinary chart or photo draws inline; a larger picture is the Large tile. */
 internal val AgentRowLimits = DecodeLimits(maxPixels = 24_000_000L, formats = REPLY_FORMATS)
 
 /** The chat's picture coordinator; null (previews, goldens, no image store) shows every picture row as Off. */
@@ -93,7 +93,7 @@ val LocalAttachments = staticCompositionLocalOf<Attachments?> { null }
 internal val LocalAttachmentIo = staticCompositionLocalOf<CoroutineDispatcher> { Dispatchers.IO }
 
 /**
- * The row of [attachment], named by stored [reply] (spec 6.2). Its lazy slot is keyed by index, so a refresh can put
+ * The row of [attachment], named by stored [reply]. Its lazy slot is keyed by index, so a refresh can put
  * another path into it: everything inside (the state collection, the Copy note) belongs to one coordinator, reply and
  * path, and starts afresh when one of them changes.
  */
@@ -136,7 +136,7 @@ private fun AttachmentTile(attachments: Attachments?, reply: AssistantReply, att
 private class Retry(val generation: Long)
 
 /**
- * A bound picture (spec 6.3): decoded from the image store at the row's cap, memoised in the thumb cache. Ok is Shown,
+ * A bound picture: decoded from the image store at the row's cap, memoised in the thumb cache. Ok is Shown,
  * TOO_LARGE is Large (Open picture hands it to the viewer), any other failure is Failed with the row's own Retry, which
  * keeps the binding while the stored bytes still hash to their name and asks the coordinator to repair it otherwise.
  *

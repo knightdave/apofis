@@ -15,7 +15,7 @@ sealed interface Parsed {
     data object Message : Parsed
 }
 
-// The server's command word (H14): a letter, digit or underscore, then those or hyphens, ended by whitespace or the end.
+// The server's command word: a letter, digit or underscore, then those or hyphens, ended by whitespace or the end.
 // The whitespace is spelled out: `\s` is ASCII only on the JVM and Unicode on Android; this class is the same on both.
 private val COMMAND = Regex("""^/([\p{L}\p{N}_][\p{L}\p{N}_-]*)([\t\n\x0B\f\r\x{85}\p{Z}]|$)""")
 private val PALETTE = Regex("""^/[\p{L}\p{N}_-]*$""")
@@ -23,7 +23,7 @@ private val PALETTE = Regex("""^/[\p{L}\p{N}_-]*$""")
 private fun command(word: String): Command? = word.lowercase(Locale.ROOT).let { w -> Command.entries.firstOrNull { it.word == w } }
 
 /**
- * Decision 13: the draft with leading whitespace removed is a command line when it starts with a slash word. Anything
+ * The draft with leading whitespace removed is a command line when it starts with a slash word. Anything
  * else is a message, so `/etc/hosts`, `/ hi` and `//x` are sent as text.
  */
 fun parseCommand(draft: String): Parsed {

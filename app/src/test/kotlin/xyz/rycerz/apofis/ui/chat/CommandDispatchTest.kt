@@ -435,14 +435,14 @@ class CommandDispatchTest {
         assertTrue(steer.body!!.utf8().contains("go left"))
         assertFalse(steer.body!!.utf8().contains("/steer"))
         assertEquals("", composer().draft)
-        // The released state, from the same observer: the count and the key it pins on, like a send (ruling 1).
+        // The released state, from the same observer: the count and the key it pins on, like a send.
         vm.await { !it.sending && it.draft.isEmpty() && it.storedSends == 1L && it.storedKey == row.idempotencyKey }
         assertEquals(1, accepted.get())
         assertTrue(lines().none { it == "POST /v1/runs" })
     }
 
     /**
-     * Astra I7: the store, and with it the steer's request body, is built off the main thread, as a plain send's is. Main
+     * The store, and with it the steer's request body, is built off the main thread, as a plain send's is. Main
      * is a thread of its own here (the fixture's Main is unconfined, which runs anything anywhere), so what runs on Main
      * shows by its thread.
      */
@@ -482,7 +482,7 @@ class CommandDispatchTest {
         assertEquals(0L, vm.state.value.storedSends)
     }
 
-    /** Lens L8: a live run that is not running takes no steer. */
+    /** A live run that is not running takes no steer. */
     @Test
     fun steerOnARunNotRunningRefused() = runBlocking<Unit> {
         session(onServer = true)
@@ -511,7 +511,7 @@ class CommandDispatchTest {
             assertEquals("/steer look", composer().draft)
             assertEquals(1, composer().images.size)
         }
-        vm.type("/steer  ") // the refusal order: missing text first, photos or not (lens L16)
+        vm.type("/steer  ") // the refusal order: missing text first, photos or not
         assertFalse(vm.onSendClick())
         assertEquals(ComposerNote(NoteKind.CMD_NEEDS_TEXT), composer().note)
         assertTrue(rows().isEmpty())
@@ -562,7 +562,7 @@ class CommandDispatchTest {
         assertTrue(lines().none { it.startsWith("POST") })
     }
 
-    /** Astra I1: while /queue is being stored, a second Enter, an edit and another send are refused; one row. */
+    /** While /queue is being stored, a second Enter, an edit and another send are refused; one row. */
     @Test
     fun queueBeingStoredRefusesEverySecondSend() = runBlocking<Unit> {
         session(onServer = true)
@@ -583,7 +583,7 @@ class CommandDispatchTest {
         assertEquals("", composer().draft)
     }
 
-    /** Astra I2: the photo of a /queue being stored cannot go out with a second send too. */
+    /** The photo of a /queue being stored cannot go out with a second send too. */
     @Test
     fun queuedPhotoGoesInOneRowOnly() = runBlocking<Unit> {
         session(onServer = true)
@@ -604,7 +604,7 @@ class CommandDispatchTest {
         assertTrue(composer().images.isEmpty())
     }
 
-    /** Lens L9: a /queue too large to send stores nothing and keeps the draft with the note. */
+    /** A /queue too large to send stores nothing and keeps the draft with the note. */
     @Test
     fun queueTooLargeKeepsTheDraft() = runBlocking<Unit> {
         session(onServer = true)
@@ -677,7 +677,7 @@ class CommandDispatchTest {
         assertEquals(2, requests.count { it.method == "PATCH" })
     }
 
-    /** Lens L13: /stop answered 500 sent its request, keeps the draft, sets no note and shows the server error. */
+    /** /stop answered 500 sent its request, keeps the draft, sets no note and shows the server error. */
     @Test
     fun stopServerErrorKeepsTheDraft() = runBlocking<Unit> {
         session() // local only: opening it fetches nothing, but it still takes the newest-request stamp when it starts, so it must be over before the stop
@@ -695,7 +695,7 @@ class CommandDispatchTest {
         assertSame("no other open started", open, vm.opening)
     }
 
-    /** Lens L13: /title answered 500 sent its PATCH, keeps the draft, sets no title note and shows its own server error. */
+    /** /title answered 500 sent its PATCH, keeps the draft, sets no title note and shows its own server error. */
     @Test
     fun titleServerErrorKeepsTheDraft() = runBlocking<Unit> {
         session(onServer = true)
@@ -790,7 +790,7 @@ class CommandDispatchTest {
     fun invisibleOnlyTitleRefusedLocally() = runBlocking<Unit> {
         session(onServer = true)
         val vm = vm()
-        for (line in listOf("/title \u200B\u2060\u0007", "/title \uFFFC", "/title \u2065\uFFFC")) { // U+FFFC: what Hermes drops (Astra I4)
+        for (line in listOf("/title \u200B\u2060\u0007", "/title \uFFFC", "/title \u2065\uFFFC")) { // U+FFFC: what Hermes drops
             vm.type(line)
             assertFalse(vm.ended { vm.onSendClick() })
             assertEquals(ComposerNote(NoteKind.CMD_NEEDS_TEXT), composer().note)
@@ -802,7 +802,7 @@ class CommandDispatchTest {
 
     // ---- the one submit path ----
 
-    /** Control (true since Milestone 2 Task 8): an edit and Enter in one frame send the edited text. */
+    /** Control: an edit and Enter in one frame send the edited text. */
     @Test
     fun sameFrameEditAndEnterSendsTheEdit() = runBlocking<Unit> {
         session()
@@ -871,7 +871,7 @@ class CommandDispatchTest {
         assertTrue(rows().isEmpty())
     }
 
-    /** Lens L10: /model and /reasoning open their own sheets, clear the draft and store nothing. */
+    /** /model and /reasoning open their own sheets, clear the draft and store nothing. */
     @Test
     fun modelAndReasoningOpenTheirSheets() = runBlocking<Unit> {
         session()
@@ -904,7 +904,7 @@ class CommandDispatchTest {
         assertEquals(false, db.sessionDao().get(KEY)!!.fast)
     }
 
-    /** Astra M1: the note follows the stored choice, also when the shown one differs (it has not caught up). */
+    /** The note follows the stored choice, also when the shown one differs (it has not caught up). */
     @Test
     fun fastShowsTheStoredValueNotTheShownOne() = runBlocking<Unit> {
         session()
@@ -918,7 +918,7 @@ class CommandDispatchTest {
         assertNull(vm.state.value.choice.fast)
     }
 
-    /** Lens L11: with nothing stored (no row for the chat) /fast shows no note and keeps the draft. */
+    /** With nothing stored (no row for the chat) /fast shows no note and keeps the draft. */
     @Test
     fun fastWithNothingStoredShowsNothing() = runBlocking<Unit> {
         val key = "apofis-none"
@@ -930,7 +930,7 @@ class CommandDispatchTest {
         assertNull(db.sessionDao().get(key))
     }
 
-    /** Astra M2: a cleared view model takes nothing: no claim, no store, no command. */
+    /** A cleared view model takes nothing: no claim, no store, no command. */
     @Test
     fun dispatchAfterClearedTakesNothing() = runBlocking<Unit> {
         session()
@@ -1027,7 +1027,7 @@ class CommandDispatchTest {
         assertTrue(vm.ended { vm.onSendClick("run_0") }) // drawn for a run that has ended: queued, not steering run_1
         assertEquals(PendingState.QUEUED, rows().single().state)
 
-        // Lens L7: /steer goes to the drawn run too. run_0 has ended, so nothing is stored; run_1 is never steered.
+        // /steer goes to the drawn run too. run_0 has ended, so nothing is stored; run_1 is never steered.
         vm.type("/steer x")
         assertTrue(vm.ended { vm.onSendClick("run_0") })
         assertEquals("/steer x", composer().unsent?.text)

@@ -125,7 +125,7 @@ private const val RUN = "run_1"
 private fun digest(i: Int) = "%064x".format(i)
 
 /**
- * A clarify question answered through the composer (Task 8b): a real [ChatViewModel] over an in-memory database, a real
+ * A clarify question answered through the composer: a real [ChatViewModel] over an in-memory database, a real
  * queue and follower, and a stand-in server (the Hermes API server's own toolset has no clarify tool). The status read
  * shows [pendingJson]; [show] serves a `clarify.request` event carrying the change, which the status read lists from the
  * moment it is served (the stream then ends and the follower reconnects to wait for the next frame the test releases);
@@ -601,7 +601,7 @@ class ClarifyComposerTest {
         run(clarify())
         vm.await { it.composer == ComposerMode.ANSWER }
         vm.type("Desktop")
-        show(clarify("q_b")) // A expires into the field (the notice is full); B waits for it (ruling 10)
+        show(clarify("q_b")) // A expires into the field (the notice is full); B waits for it
         vm.await { it.answer?.expired == true && it.live?.pending?.requestId == "q_b" }
         vm.onDiscardUnsent()
         vm.onConfirmDiscard(vm.await { it.confirmDiscard != null }.confirmDiscard!!.id)
@@ -666,7 +666,7 @@ class ClarifyComposerTest {
         assertEquals(Answer(RUN, "q_a", 3, "Desktop"), c.current(KEY).answer)
     }
 
-    /** Ruling 2: /queue typed as the answer is stored through the answer's claim, with no photo of the set-aside draft. */
+    /** /queue typed as the answer is stored through the answer's claim, with no photo of the set-aside draft. */
     @Test
     fun queueInAnswerModeSendsNoImages() = runBlocking<Unit> {
         val vm = answering(before = { draft("with photo"); photo() })
@@ -686,7 +686,7 @@ class ClarifyComposerTest {
         assertEquals("Downloads", composer().answer?.text)
     }
 
-    // ---- fix round 1: the drawn revision, one place that ends a claim, the storing commands ----
+    // ---- the drawn revision, one place that ends a claim, the storing commands ----
 
     /** The view model coroutines [action] starts, not waited for. */
     private fun ViewModel.started(action: () -> Unit): List<Job> {
@@ -698,7 +698,7 @@ class ClarifyComposerTest {
 
     private suspend fun List<Job>.ended() = withContext(Dispatchers.Default) { withTimeout(60_000) { joinAll() } }
 
-    /** Astra C1: a submit drawn from another revision of the field takes nothing, whatever the field holds now. */
+    /** A submit drawn from another revision of the field takes nothing, whatever the field holds now. */
     @Test
     fun staleRevisionSubmitsNothing() = runBlocking<Unit> {
         session()
@@ -725,7 +725,7 @@ class ClarifyComposerTest {
         assertTrue(requests.none { it.method == "POST" })
     }
 
-    /** Astra R1: a command's clear ticks the revision, so a second submit drawn from the command line takes nothing. */
+    /** A command's clear ticks the revision, so a second submit drawn from the command line takes nothing. */
     @Test
     fun secondSubmitAfterACommandTakesNothing() = runBlocking<Unit> {
         session()
@@ -756,7 +756,7 @@ class ClarifyComposerTest {
         assertTrue(posts("/clarify").isEmpty())
     }
 
-    /** Astra I5 (a): after SENT, while the run still reports A, A stays closed; another question, or none, reopens it. */
+    /** After SENT, while the run still reports A, A stays closed; another question, or none, reopens it. */
     @Test
     fun sentQuestionStaysClosedUntilAnotherIsObserved() = runBlocking<Unit> {
         routes["POST /v1/runs/$RUN/steer"] = json(200, fixture("steer_response.json"))
@@ -787,7 +787,7 @@ class ClarifyComposerTest {
         vm.await { it.answer?.requestId == "q_b" }
     }
 
-    /** Astra I5 (b): after a 404 the text is in the notice once and A, still reported, is not reopened. */
+    /** After a 404 the text is in the notice once and A, still reported, is not reopened. */
     @Test
     fun expiredQuestionIsNotReopened() = runBlocking<Unit> {
         val vm = answering(before = { draft("my draft") })
@@ -814,7 +814,7 @@ class ClarifyComposerTest {
         assertNull(composer().answer)
     }
 
-    /** Astra I1 (d): a late result after the book was cleared leaves a new, edited buffer of another question alone. */
+    /** A late result after the book was cleared leaves a new, edited buffer of another question alone. */
     @Test
     fun lateSettleAfterClearLeavesTheNewBufferAlone() = runBlocking<Unit> {
         val vm = answering()
@@ -832,7 +832,7 @@ class ClarifyComposerTest {
         assertNull(composer().unsent)
     }
 
-    /** Astra I1 (e): a late result after the chat was removed brings no entry back. */
+    /** A late result after the chat was removed brings no entry back. */
     @Test
     fun lateSettleAfterRemoveLeavesNoEntry() = runBlocking<Unit> {
         val vm = answering()
@@ -846,7 +846,7 @@ class ClarifyComposerTest {
         assertFalse(KEY in connected.composer.keys)
     }
 
-    /** Astra I1 (f): an observation whose connection check fails, read inside the update, changes nothing. */
+    /** An observation whose connection check fails, read inside the update, changes nothing. */
     @Test
     fun observationOfAClosedConnectionChangesNothing() {
         val c = connected.composer
@@ -858,7 +858,7 @@ class ClarifyComposerTest {
         assertEquals(Answer(RUN, "q_a", 3, ""), c.current(KEY).answer)
     }
 
-    /** Astra M1: the claim takes only the buffer of exactly its run, request and generation. */
+    /** The claim takes only the buffer of exactly its run, request and generation. */
     @Test
     fun claimWithOtherIdsTakesNothing() {
         val c = connected.composer
@@ -871,7 +871,7 @@ class ClarifyComposerTest {
         assertEquals(before, c.current(KEY))
     }
 
-    /** Astra M1: the view model's own choice gate: A's buffer seeded while the run displays B: no claim, read or POST. */
+    /** The view model's own choice gate: A's buffer seeded while the run displays B: no claim, read or POST. */
     @Test
     fun choiceForAnotherRequestIsDroppedByTheViewModel() = runBlocking<Unit> {
         val vm = answering(clarify("q_b", choices = twoChoices))
@@ -885,7 +885,7 @@ class ClarifyComposerTest {
         assertTrue(posts("/clarify").isEmpty())
     }
 
-    /** T2: a question published by its event reaches the view model through the event's own status read; the stream's end waits until then. */
+    /** A question published by its event reaches the view model through the event's own status read; the stream's end waits until then. */
     @Test
     fun questionArrivesWithItsEventNotWithAReconnect() = runBlocking<Unit> {
         val vm = answering()
@@ -905,7 +905,7 @@ class ClarifyComposerTest {
         }
     }
 
-    /** T2: a drop with no control event still delivers a change, through the reconnect's status read. */
+    /** A drop with no control event still delivers a change, through the reconnect's status read. */
     @Test
     fun questionArrivesByReconnectWithoutAnEvent() = runBlocking<Unit> {
         val vm = answering()
@@ -917,7 +917,7 @@ class ClarifyComposerTest {
         vm.await { it.answer?.requestId == "q_b" }
     }
 
-    /** Lens L1: /steer typed as the answer stores only its text, steer-only, with none of the set-aside photos. */
+    /** /steer typed as the answer stores only its text, steer-only, with none of the set-aside photos. */
     @Test
     fun steerInAnswerModeStoresOnlyItsText() = runBlocking<Unit> {
         routes["POST /v1/runs/$RUN/steer"] = json(200, fixture("steer_response.json"))
@@ -937,7 +937,7 @@ class ClarifyComposerTest {
         assertNull(composer().note)
     }
 
-    /** Lens L1 and Astra M2: a failed store keeps the line in the field; only a steer that stored no row says so. */
+    /** A failed store keeps the line in the field; only a steer that stored no row says so. */
     @Test
     fun failedStoreKeepsAnswerText() = runBlocking<Unit> {
         val vm = answering()
@@ -957,7 +957,7 @@ class ClarifyComposerTest {
         assertTrue(posts("/clarify").isEmpty())
     }
 
-    /** Lens L3: /stop typed as the answer runs, and clears only the answer; the set-aside draft stays. */
+    /** /stop typed as the answer runs, and clears only the answer; the set-aside draft stays. */
     @Test
     fun stopTypedAsAnswerRunsAndClearsOnlyTheAnswer() = runBlocking<Unit> {
         val vm = answering(before = { draft("my draft") })
@@ -1032,7 +1032,7 @@ class ClarifyComposerTest {
         vm.type("Downloads")
         show(clarify("q_b", choices = twoChoices))
         val s = vm.await { it.live?.pending?.requestId == "q_b" && it.answer?.expired == true }
-        assertEquals("q_a", s.answer?.requestId) // one answer per chat (ruling 10)
+        assertEquals("q_a", s.answer?.requestId) // one answer per chat
         vm.onClarify(RUN, "q_b", 3, "Desktop")
         vm.onClarify(RUN, "q_a", 3, "Desktop")
         assertFalse(composer().answer!!.sending)
@@ -1180,7 +1180,7 @@ class ClarifyComposerTest {
         assertEquals("", composer().answer?.text)
     }
 
-    /** Lens L2: a choice follows the answer guard: an early tap sends nothing, one after the interval sends once. */
+    /** A choice follows the answer guard: an early tap sends nothing, one after the interval sends once. */
     @Test
     fun choicePressFollowsTheGuard() {
         val vm = hosted(clarify(choices = twoChoices))
@@ -1407,7 +1407,7 @@ class ClarifyComposerTest {
         assertEquals("Downloads", composer().unsent?.text)
     }
 
-    /** Astra C1: a submit drawn for answer A, after the holder settled A and shows a draft with a photo, takes nothing. */
+    /** A submit drawn for answer A, after the holder settled A and shows a draft with a photo, takes nothing. */
     @Test
     fun staleDrawnAnswerSendsNothing() {
         runBlocking { session() }
@@ -1432,7 +1432,7 @@ class ClarifyComposerTest {
         assertEquals(listOf(digest(1)), composer().images.map { it.digest })
     }
 
-    /** Astra I4: Stop drawn for R1 beside an answer being sent, released after R2 is drawn: nothing; a fresh press stops R2. */
+    /** Stop drawn for R1 beside an answer being sent, released after R2 is drawn: nothing; a fresh press stops R2. */
     @Test
     fun heldStopNeverStopsTheNextRun() {
         val stops = CopyOnWriteArrayList<String>()
@@ -1456,7 +1456,7 @@ class ClarifyComposerTest {
         assertEquals(listOf("run_2"), stops)
     }
 
-    /** Astra I7, lens L4: choices drawn from a bounded list, each at least 48 dp wide, a long label bounded in height. */
+    /** Choices drawn from a bounded list, each at least 48 dp wide, a long label bounded in height. */
     @Test
     fun choicesAreBounded() {
         val five = listOf("One", "Two", "Three", "Four", "Five")

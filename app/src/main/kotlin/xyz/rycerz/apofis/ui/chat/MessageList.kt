@@ -608,7 +608,7 @@ internal fun replyRows(key: String, text: String, closeFences: Boolean = false, 
 }
 
 /** The raw source (line endings LF) of logical block [blockIndex] of [replyText], from a fresh parse; null if none. */
-// Ruled: Copy gives the app's canonical text, line endings LF (normalized once at the boundary, as for display), which
+// Copy gives the app's canonical text, line endings LF (normalized once at the boundary, as for display), which
 // is what a terminal or editor expects; the original CR characters are not restored.
 internal fun blockSource(replyText: String, blockIndex: Int): String? {
     val t = lf(replyText)
@@ -664,7 +664,7 @@ private class Segments<T>(private val parts: List<List<T>>, private val ends: Li
  *
  * Telling an append from a replacement compares the old text with the new one's start: one vectorised comparison per
  * update. The producer already copies the whole text for every token (`text + delta`); a cheaper test needs a revision
- * from the run follower, which this milestone does not change. Line endings are made LF here, for the appended part
+ * from the run follower, which has none. Line endings are made LF here, for the appended part
  * only; a reply that holds a CR costs one more copy of the text per update.
  */
 internal class ReplyText {
@@ -899,7 +899,7 @@ internal data class TextRow(
     val joinBelow: Boolean,
     val fenceClosed: Boolean,
 ) : Row
-/** Attachment number [index] that a stored reply's text names (spec 6.2). */
+/** Attachment number [index] that a stored reply's text names. */
 internal data class AttachmentRow(val reply: AssistantReply, val index: Int, val attachment: Attachment) : Row {
     override val key get() = "${reply.key}/a$index"
 }

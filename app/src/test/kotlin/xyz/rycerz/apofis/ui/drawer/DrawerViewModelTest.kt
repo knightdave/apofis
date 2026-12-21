@@ -100,7 +100,7 @@ import xyz.rycerz.apofis.sync.isProvisional
 import xyz.rycerz.apofis.sync.isBeingDeleted
 import xyz.rycerz.apofis.sync.withRepositoryLock
 
-/** The bound of every hold a test of this class acquires: 10 s of real time (the milestone's rule). */
+/** The bound of every hold a test of this class acquires: 10 s of real time. */
 private const val HOLD_MS = 10_000L
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -174,7 +174,7 @@ class DrawerViewModelTest {
 
     @After
     fun tearDown() {
-        parks.forEach { it.release.complete(Unit) } // B2H: every park a test armed is released, whatever happened
+        parks.forEach { it.release.complete(Unit) } // every park a test armed is released, whatever happened
         val scopes = created.map { it.viewModelScope.coroutineContext.job }
         stores.forEach { it.clear() }
         scheduler?.advanceUntilIdle() // after onTestScheduler the view models end only when that scheduler runs
@@ -241,7 +241,7 @@ class DrawerViewModelTest {
 
     /**
      * [onSelected]: the sink of each new selection (the restart tests of #107 pass their own); [reads]: the drawer's read
-     * source; B2H's tests pass their decorator, every other call the production read.
+     * source; the parked-read tests pass their decorator, every other call the production read.
      */
     private fun vm(
         lastChat: String? = null,
@@ -282,7 +282,7 @@ class DrawerViewModelTest {
 
     /**
      * A test must not end while the drawer's refresh still runs: tearing down under it made every later test in this
-     * class that waits for a database-driven reaction time out (seen in fix round 2). Joins the refresh's own job.
+     * class that waits for a database-driven reaction time out (observed). Joins the refresh's own job.
      */
     private suspend fun refreshDone(vm: DrawerViewModel) =
         withContext(Dispatchers.Default) { withTimeout(60_000) { vm.refreshJob?.join() } }
@@ -297,10 +297,10 @@ class DrawerViewModelTest {
     /** The keys of the chat rows of one published row list. */
     private fun List<DrawerRow>.shown(): Set<String> = chats().mapTo(HashSet()) { it.key }
 
-    /** Every park armed in this test (B2H): tearDown releases each, so no held delivery outlives the test. */
+    /** Every park armed in this test: tearDown releases each, so no held delivery outlives the test. */
     private val parks = CopyOnWriteArrayList<Park>()
 
-    /** One held list result of [ParkedReads] (B2H): [read] is the result held, [reached] completes once it is held, [release] lets it go on. */
+    /** One held list result of [ParkedReads]: [read] is the result held, [reached] completes once it is held, [release] lets it go on. */
     class Park {
         @Volatile var read: ListRead? = null
         val reached = CompletableDeferred<Unit>()
@@ -308,7 +308,7 @@ class DrawerViewModelTest {
     }
 
     /**
-     * The drawer's read source as a test decorator (B2H, review 3 I04). It delegates to that exact production function
+     * The drawer's read source as a test decorator. It delegates to that exact production function
      * ([source]) and forwards every result unaltered: [completed] counts the list reads that completed, [agains] the
      * values of `again` the production read received (the initial one included), [delivered] holds every result forwarded,
      * in order. [park] arms the next result: it is saved into the [Park] and signalled, then held only by suspending this
@@ -955,7 +955,7 @@ class DrawerViewModelTest {
     }
 
     /**
-     * The startup lookup takes the provisional holds before its Room read and compares their generation after it (review 3, I01).
+     * The startup lookup takes the provisional holds before its Room read and compares their generation after it.
      * A share step of another drawer that begins and ends while that read is parked moves the generation and inserts the newest
      * history row after the read was taken: the lookup must read again and choose that chat, not decide from the parked rows.
      */
@@ -1293,16 +1293,16 @@ class DrawerViewModelTest {
         assertTrue(requests.isEmpty())
     }
 
-    /** One settled moment of a C3 sequence (W04): the open chat, Room's chat keys and the chats the drawer listed. */
+    /** One settled moment of a sequence: the open chat, Room's chat keys and the chats the drawer listed. */
     private data class Seen(val step: String, val selected: String?, val keys: Set<String>, val shown: Set<String>)
 
-    /** Lets every coroutine of the test's scheduler run (Room's work too, after onTestScheduler), then records and prints (I02: an early stop keeps what was seen). */
+    /** Lets every coroutine of the test's scheduler run (Room's work too, after onTestScheduler), then records and prints (an early stop keeps what was seen). */
     private suspend fun TestScope.seen(step: String, vm: DrawerViewModel): Seen {
         advanceUntilIdle()
         return Seen(step, vm.selected.value, keys(), vm.rows.value.shown()).also { println("W04 seen $it") }
     }
 
-    /** F3, first sequence (W04): own chat a; New; a again; New. Every settle is recorded; Room and the list are scored apart. */
+    /** Own chat a; New; a again; New. Every settle is recorded; Room and the list are scored apart. */
     @Test
     fun newThenAnotherChatThenNew() = runTest {
         onTestScheduler()
@@ -1324,20 +1324,20 @@ class DrawerViewModelTest {
         assertNotEquals("setup: New left a", a, c)
         assertTrue("setup: no request at all", requests.isEmpty())
         val log = listOf(start, first, back, again)
-        // Room and identity; B2N converts the lines marked REUSE.
+        // Room and identity.
         assertEquals(setOf(a), start.keys)
         assertEquals(setOf(a, b), first.keys)
         assertEquals(setOf(a, b), back.keys)
         assertEquals("the second New reuses the first blank", b, c)
         assertEquals(setOf(a, b), again.keys)
-        // History (B2H): only the own chat is listed; the blanks New opened hold nothing, so each is a placeholder.
+        // History: only the own chat is listed; the blanks New opened hold nothing, so each is a placeholder.
         assertEquals(setOf(a), start.shown)
         assertEquals(setOf(a), first.shown)
         assertEquals(setOf(a), back.shown)
         assertEquals(setOf(a), again.shown)
     }
 
-    /** B2H (inventory row 2, replacing W04's `deletingTheOpenBlankChat`, whose stimulus no longer exists): an untouched open blank has no row, so no prompt can name it. */
+    /** An untouched open blank has no row, so no prompt can name it. */
     @Test
     fun thePristineOpenChatHasNoRowAndNoDelete() = runTest {
         onTestScheduler()
@@ -1582,7 +1582,7 @@ class DrawerViewModelTest {
      * With the refresh still held, the Delete of the open never-sent chat is confirmed through the long press and must
      * have ended: prompt closed, no action in flight, the old chat gone and one replacement open, stored and editable,
      * no request but the refresh's own. The replacement is a blank nothing was typed on, so until its first edit it is
-     * no history row either (B2H); from that edit on it is listed. Then the refresh completes and [after] sees what it
+     * no history row either; from that edit on it is listed. Then the refresh completes and [after] sees what it
      * left: the prompt stays closed, no action is in flight, and the replacement, which holds a draft, is still listed.
      */
     private suspend fun TestScope.deleteWhileTheRefreshIsHeld(
@@ -1637,7 +1637,7 @@ class DrawerViewModelTest {
             }
             assertNotEquals("a distinct replacement is open", old, next)
             assertEquals("the replacement selection was saved", next, saved.lastOrNull())
-            // B2H: an untouched blank is no history row. Nothing is listed here: the deleted chat is gone and its replacement holds nothing yet.
+            // An untouched blank is no history row. Nothing is listed here: the deleted chat is gone and its replacement holds nothing yet.
             assertEquals("no history row: the deleted chat is gone and the replacement is an untouched blank", emptySet<String>(), vm.rows.value.shown())
             assertNull("the old chat is gone", db.sessionDao().get(old))
             val drawn = connected.composer.current(next).revision // the replacement's field is drawn now
@@ -1683,14 +1683,14 @@ class DrawerViewModelTest {
 
     /**
      * Issue 107 on this tree, the owner's own stimulus under contention: the open blank nothing was typed on. It has no
-     * composer entry, so the publisher leaves it out of the rows and out of every prompt (contract 7). While the drawer's
+     * composer entry, so the publisher leaves it out of the rows and out of every prompt. While the drawer's
      * own list GET is held, the long press, the Delete request and the accessibility actions open nothing, start nothing
      * and change nothing; after the release the blank is still open, still unlisted, and the stored selection is what it
      * was. No request but the GET is made, so there is no Delete dialog here that could stay busy. The actionable case
      * under contention, a drafted blank, is [openDrawerDeleteCompletesWhileTheListIsHeld]. On the #107 branch alone every
      * row was listed and this blank had a Delete: there the test was anUndraftedOpenBlankIsDeletedWhileTheListIsHeld,
      * whose first assertion (the blank has its row) is false on this tree. A device reproduction of the owner's report is
-     * not established by either (after B2H that interaction no longer exists for an undrafted chat; a phone check must
+     * not established by either (once untouched blanks left the history, that interaction no longer exists for an undrafted chat; a phone check must
      * type a draft first).
      */
     @Test
@@ -1842,8 +1842,8 @@ class DrawerViewModelTest {
     }
 
     /**
-     * Astra first review, finding 1. After its requests a refresh reads every chat key and hands the set to the composer,
-     * which forgets the idle revisions of the keys it did not read. On the head under review that read and that pruning
+     * After its requests a refresh reads every chat key and hands the set to the composer,
+     * which forgets the idle revisions of the keys it did not read. Before the fix that read and that pruning
      * were two steps of one coroutine with a resumption between them, and the local Delete takes no repository lock, so
      * it can replace the open never-sent chat in exactly that gap: the chat screen draws the replacement's field on a
      * fresh revision, then the stale key set (read before the replacement existed) prunes that revision, and the user's
@@ -1852,9 +1852,9 @@ class DrawerViewModelTest {
      * Deterministic here without a hook: Room's second read of all rows arms [ParkingMain], which then holds the
      * refresh's next resumption, the one after that read, while the Delete replaces the chat and the field is drawn
      * (`Composer.current(next).revision` is what the chat screen's field is drawn from and sends each edit with). On the
-     * fixed tree the held resumption comes after the refresh's key-read transaction has committed, and on the head under
-     * review after its bare read, so on neither does the refresh hold a database transaction there: the Delete is never
-     * made to wait for it. Red on the head under review at "the replacement's first edit".
+     * fixed tree the held resumption comes after the refresh's key-read transaction has committed, and before the fix
+     * after its bare read, so on neither does the refresh hold a database transaction there: the Delete is never
+     * made to wait for it. Red before the fix at "the replacement's first edit".
      */
     @Test
     fun aRefreshThatReadItsKeysBeforeTheDeleteKeepsTheReplacementsFirstEdit() = runTest {
@@ -1924,13 +1924,13 @@ class DrawerViewModelTest {
     }
 
     /**
-     * Astra first review, finding 1, the ordering itself. The refresh's second read of all rows is gated where Room runs
+     * The ordering itself. The refresh's second read of all rows is gated where Room runs
      * it (the query callback runs before the statement, on the thread about to execute it), and the Delete of the open
      * never-sent chat is confirmed while the gate is held. With the read and the composer's pruning in one Room
      * transaction, that transaction holds the database's write lock, so the Delete's own transaction waits for it: the
      * dialog stays open and busy, the old chat stays open and no mark is set. Once the gate opens the refresh prunes the
      * keys it read, which are those from before the replacement, and the Delete replaces the chat; the replacement's first
-     * edit applies. Read apart from the pruning (the head under review), the gate holds no transaction, so the Delete
+     * edit applies. Read apart from the pruning (before the fix), the gate holds no transaction, so the Delete
      * runs through it and closes its dialog: the red. The gate is released in the finally without waiting for the Delete
      * first, so the fixed tree's transaction is never made to wait for this test.
      */
@@ -2224,14 +2224,14 @@ class DrawerViewModelTest {
     }
 
     /**
-     * Astra first review, finding 2, the refusals a test can reach: a token the flow no longer shows (its dialog was
+     * The refusals a test can reach: a token the flow no longer shows (its dialog was
      * dismissed, or a newer prompt replaced it), a prompt of another kind, and a token already busy start no action and
      * delete nothing, and the open prompt stays as it was; the live token is claimed once and its action runs once. A
      * control, green before and after the fix.
      *
      * The refusal on the retry of a failed compare-and-set is not reached here: another writer would have to change the
      * flow inside `act`'s own evaluation, which no test controls. The reset of `started` at every evaluation is carried
-     * from the B2H tree and has no witness of its own.
+     * from an earlier change and has no witness of its own.
      */
     @Test
     fun aStaleTokenOrAnotherKindStartsNoAction() = runTest {
@@ -2275,7 +2275,7 @@ class DrawerViewModelTest {
     }
 
     /**
-     * Astra first review, finding 2, the token ownership of the retirement. An action cancelled while its request waits
+     * The token ownership of the retirement. An action cancelled while its request waits
      * ends without an outcome, and the handler that retires it releases only the busy state of its own token's prompt: a
      * newer prompt open at that moment, busy with an action of its own, stays busy until that action ends. The newer
      * action is a second Delete: it waits for the selection lock, which the cancelled one holds until its cleanup has run
@@ -2284,7 +2284,7 @@ class DrawerViewModelTest {
      * out, and the cancelled Delete's cleanup waits for that same lock, so the cancelled action cannot end while a pin's
      * request is out (the first draft of this test assumed it could and was red at "the cancelled action ended"). The
      * cancelled request's gate opens right after the cancel, as in [aCancelledDeleteInFlightLeavesItsDialogDismissible]:
-     * a cancelled call ends with its answer here. Green before the fix as well (the head under review had no handler);
+     * a cancelled call ends with its answer here. Green before the fix as well (the code before the fix had no handler);
      * it is the witness of the handler's token check (a break: the check removed).
      */
     @Test
@@ -2463,7 +2463,7 @@ class DrawerViewModelTest {
         val old = vm.selected.await { it != null }!!
         val composer = connected.composer
         composer.edit(old, "hello")
-        // Drafted before the wait: an undrafted blank is no history row on the B2H tree (the integration keeps this order).
+        // Drafted before the wait: an undrafted blank is no history row (the integration keeps this order).
         vm.rows.await { it.chats().any { c -> c.key == old } }
         val parked = CompletableDeferred<Unit>()
         val claiming = CompletableDeferred<Unit>()
@@ -2890,7 +2890,7 @@ class DrawerViewModelTest {
         assertEquals(prompt, vm.prompt.value)
     }
 
-    // ---- fix round 2: any removal closes an idle sheet, whoever refreshed ----
+    // ---- any removal closes an idle sheet, whoever refreshed ----
 
     @Test
     fun aSheetClosesWhenItsChatIsRemovedWithoutTheDrawerRefreshing() = runTest {
@@ -2978,10 +2978,10 @@ class DrawerViewModelTest {
         assertEquals(shown, vm.prompt.value)
     }
 
-    // ---- B2H: history shows no blank chat ----
+    // ---- history shows no blank chat ----
 
     /**
-     * Step 0 of B2H (review 3 I04), with real executors: B1's production read through the decorator holds no Room
+     * With real executors: the production list read through the decorator holds no Room
      * connection while a delivery is parked, so a queued send commits meanwhile; the parked result is forwarded unaltered
      * and the commit's invalidation gives one later read, begun after the commit, that shows the pending row.
      */
@@ -3020,7 +3020,7 @@ class DrawerViewModelTest {
     }
 
     /**
-     * B2H (inventory row 2): the Delete of a drafted local chat sends nothing and lands on a fresh blank, which has no row
+     * The Delete of a drafted local chat sends nothing and lands on a fresh blank, which has no row
      * itself; nothing identical to the deleted chat is listed.
      */
     @Test
@@ -3049,7 +3049,7 @@ class DrawerViewModelTest {
         assertEquals("the deleted chat's field is empty", "", connected.composer.current(e).draft)
     }
 
-    /** Contract 2: the first character lists a background blank by the composer alone, with no list read. */
+    /** The first character lists a background blank by the composer alone, with no list read. */
     @Test
     fun aFirstCharacterListsABackgroundBlankWithoutAListRead() = runTest {
         onTestScheduler()
@@ -3091,7 +3091,7 @@ class DrawerViewModelTest {
         assertEquals("listed by the composer alone, with no list read (third)", n3, reads.completed.get())
     }
 
-    /** Contract 3: losing the last protection hides the chat by a list read that began after the loss; the selection stays. */
+    /** Losing the last protection hides the chat by a list read that began after the loss; the selection stays. */
     @Test
     fun clearingTheLastProtectionHidesTheChatWithoutClosingIt() = runTest {
         onTestScheduler()
@@ -3129,7 +3129,7 @@ class DrawerViewModelTest {
     }
 
     /**
-     * Order 1 (review 3 I04): a list read that began before the store committed the queued send cannot hide the chat;
+     * Order 1: a list read that began before the store committed the queued send cannot hide the chat;
      * one begun after the loss lists it by its pending row. The staged markers tell a stale arrival (marker 1 only), a
      * later query start (marker 2 parked) and an actual later publication (marker 2 shown) apart.
      */
@@ -3180,7 +3180,7 @@ class DrawerViewModelTest {
     }
 
     /**
-     * Order 2 (review 3 I04; the ruling's second order, held as a control): a read that began after the commit but before
+     * Order 2 (held as a control): a read that began after the commit but before
      * the field emptied lists the chat by its pending row, and the loss still asks for a read of its own.
      */
     @Test
@@ -3228,11 +3228,11 @@ class DrawerViewModelTest {
         }
     }
 
-    /** One protection of B1's matrix (I07): [on] establishes it on the chat, [off] removes it where a removal exists. */
+    /** One protection of the unit matrices: [on] establishes it on the chat, [off] removes it where a removal exists. */
     private data class Guard(val name: String, val on: suspend (String) -> Unit, val off: (suspend (String) -> Unit)?)
 
     /**
-     * Every composer guard and every Room guard that keeps a blank listed (B2H; I07's integration twin of B1's matrices,
+     * Every composer guard and every Room guard that keeps a blank listed (the integration twin of the unit matrices,
      * which are the full proof of each factor). Each composer guard uses the fixture's composer; the local rows make no
      * request. Ids are derived from the chat's key, which is minted once per guard.
      */
@@ -3279,7 +3279,7 @@ class DrawerViewModelTest {
     }
 
     /**
-     * I07: each protection alone lists a blank with its four actions; removing it hides the chat again and closes its
+     * Each protection alone lists a blank with its four actions; removing it hides the chat again and closes its
      * idle prompt. Visibility never writes Room.
      */
     @Test
@@ -3315,7 +3315,7 @@ class DrawerViewModelTest {
         }
     }
 
-    /** Contract 5: the search matches stored titles; drafts are not searched. */
+    /** The search matches stored titles; drafts are not searched. */
     @Test
     fun searchMatchesTitlesNotDrafts() = runTest {
         onTestScheduler()
@@ -3338,7 +3338,7 @@ class DrawerViewModelTest {
         assertEquals(setOf("apofis-a", k), vm.rows.value.shown())
     }
 
-    /** Contract 6: only populated groups have headers; an untouched blank leaves none. */
+    /** Only populated groups have headers; an untouched blank leaves none. */
     @Test
     fun aPlaceholderLeavesNoHeaderBehind() = runTest {
         onTestScheduler()
@@ -3383,7 +3383,7 @@ class DrawerViewModelTest {
         assertFalse("a stale Archived action cannot pin the blank", db.sessionDao().get(key)!!.pinned)
     }
 
-    /** Contract 7: no prompt or action names an unlisted blank, through the long press or the accessibility paths. */
+    /** No prompt or action names an unlisted blank, through the long press or the accessibility paths. */
     @Test
     fun noPromptOrActionForAnUnlistedBlank() = runTest {
         onTestScheduler()
@@ -3410,8 +3410,8 @@ class DrawerViewModelTest {
     }
 
     /**
-     * Review 3 I03, the delayed-delivery fixture of I04: while the first projection is parked, a raw row grants no prompt
-     * and no startup selection is shown (contract 11); once it is published, the listed twin takes all four actions and a
+     * The parked-read fixture: while the first projection is parked, a raw row grants no prompt
+     * and no startup selection is shown; once it is published, the listed twin takes all four actions and a
      * placeholder takes none.
      */
     @Test
@@ -3476,7 +3476,7 @@ class DrawerViewModelTest {
         }
     }
 
-    /** Review 3 I03: prior visibility is kept across a loss only for a chat the preceding projection actually listed. */
+    /** Prior visibility is kept across a loss only for a chat the preceding projection actually listed. */
     @Test
     fun aClearedDraftNeverListedStaysUnlisted() = runTest {
         onTestScheduler()
@@ -3510,7 +3510,7 @@ class DrawerViewModelTest {
         }
     }
 
-    /** Contract 7: an idle prompt for a chat that becomes a placeholder closes in the step that publishes the rows; its token is spent. */
+    /** An idle prompt for a chat that becomes a placeholder closes in the step that publishes the rows; its token is spent. */
     @Test
     fun anOpenDeleteDialogClosesWhenItsChatBecomesAPlaceholder() = runTest {
         onTestScheduler()
@@ -3556,7 +3556,7 @@ class DrawerViewModelTest {
         assertEquals("half", connected.composer.current(k).draft)
     }
 
-    /** Contract 8 (review 3 I08; proof by break 6): reconcile and load use usable(), a Room read, never the listed rows. */
+    /** Reconcile and load use usable(), a Room read, never the listed rows. */
     @Test
     fun neitherASearchNorTheFilterReplacesTheOpenChat() = runTest {
         onTestScheduler()
@@ -3572,7 +3572,7 @@ class DrawerViewModelTest {
         assertEquals(setOf(e, "apofis-x"), keys()) // nothing minted
     }
 
-    /** Contract 9: listing makes no composer record per row; only the open chat's own bar collector observes its key. */
+    /** Listing makes no composer record per row; only the open chat's own bar collector observes its key. */
     @Test
     fun listingMakesNoComposerRecordPerRow() = runTest {
         onTestScheduler()
@@ -3585,7 +3585,7 @@ class DrawerViewModelTest {
         assertEquals("no composer record at all", emptySet<String>(), connected.composer.keys)
     }
 
-    /** F2-p: a share's fresh chat is listed only once it holds something; the blank it replaced is never listed. */
+    /** A share's fresh chat is listed only once it holds something; the blank it replaced is never listed. */
     @Test
     fun aShareNeverListsItsFreshChatBeforeItHoldsSomething() = runTest {
         onTestScheduler()
@@ -3610,7 +3610,7 @@ class DrawerViewModelTest {
         assertTrue("the old blank was listed: $seen", seen.none { e in it })
     }
 
-    /** Records every list the drawer publishes from now on (B2H; evidence only, since emissions come from several threads). */
+    /** Records every list the drawer publishes from now on (evidence only, since emissions come from several threads). */
     private fun TestScope.published(vm: DrawerViewModel): CopyOnWriteArrayList<Set<String>> {
         val seen = CopyOnWriteArrayList<Set<String>>()
         backgroundScope.launch(Dispatchers.Unconfined) { vm.rows.collect { seen += it.shown() } }
@@ -3618,7 +3618,7 @@ class DrawerViewModelTest {
     }
 }
 
-/** B2H test helpers: whether a list read holds the row of [key], and that row's pristine flag (null when it does not). */
+/** Test helpers: whether a list read holds the row of [key], and that row's pristine flag (null when it does not). */
 private fun ListRead.has(key: String) = rows.any { it.session.key == key }
 
 private fun ListRead.pristineOf(key: String) = rows.firstOrNull { it.session.key == key }?.pristine

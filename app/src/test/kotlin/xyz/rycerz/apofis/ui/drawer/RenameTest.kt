@@ -217,7 +217,7 @@ class RenameTest {
         assertEquals(listOf("a" + FACE.repeat(TITLE_MAX - 1)), confirmed)
     }
 
-    /** Astra I3: an unchanged title, even one longer than TITLE_MAX, is not offered for Save; an edit is capped. */
+    /** An unchanged title, even one longer than TITLE_MAX, is not offered for Save; an edit is capped. */
     @Test
     fun unchangedTitleIsNotRewritten() {
         val confirmed = CopyOnWriteArrayList<String>()
@@ -239,7 +239,7 @@ class RenameTest {
         assertEquals(listOf(FACE.repeat(TITLE_MAX)), confirmed)
     }
 
-    /** Astra I4, I6, lens L2, L14: what Hermes' sanitize_title drops, the spaces it keeps, the cut, the bounded read. */
+    /** What Hermes' sanitize_title drops, the spaces it keeps, the cut, the bounded read. */
     @Test
     fun cleanTitleMirrorsTheServer() {
         assertNull(cleanTitle("\uFFFC"))

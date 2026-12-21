@@ -22,7 +22,7 @@ import kotlinx.coroutines.delay
 import xyz.rycerz.apofis.ui.theme.Motion
 
 /**
- * Whether the chat keeps the bottom of the reversed list pinned (UI map section 2, "Auto-scroll"). Pure functions of
+ * Whether the chat keeps the bottom of the reversed list pinned. Pure functions of
  * the state and the frame time, so every rule is tested at its exact boundary.
  */
 internal data class FollowState(val following: Boolean, val holdUntilMs: Long)

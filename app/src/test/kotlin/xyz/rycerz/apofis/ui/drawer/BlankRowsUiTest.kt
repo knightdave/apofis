@@ -64,7 +64,7 @@ import xyz.rycerz.apofis.sync.SendQueue
 import xyz.rycerz.apofis.ui.theme.ApofisTheme
 
 /**
- * B2H's drawer rows (contract 10): an untouched blank draws no row and no actions beside the permanent New chat entry,
+ * The drawer's rows for blank chats: an untouched blank draws no row and no actions beside the permanent New chat entry,
  * and a drafted blank reads as an untitled row ("New chat") with Rename, Pin, Archive and Delete beside that button. The
  * configuration and the fixture are RenameTest's: the view model runs on an unconfined Main and Room on its own executors.
  */
@@ -161,7 +161,7 @@ class BlankRowsUiTest {
 
     private val isButton = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
 
-    /** Contract 10: an untouched blank has no node; the New chat entry stays a button; the titled row alone has actions. */
+    /** An untouched blank has no node; the New chat entry stays a button; the titled row alone has actions. */
     @Test
     fun aPlaceholderDrawsNoRowAndNoActions() {
         host()
@@ -172,7 +172,7 @@ class BlankRowsUiTest {
         assertEquals("the open blank is restored, only unlisted", k, vm.selected.value)
     }
 
-    /** Contract 10: a drafted blank reads as an untitled row with its four actions beside the New chat button; cleared, it goes. */
+    /** A drafted blank reads as an untitled row with its four actions beside the New chat button; cleared, it goes. */
     @Test
     fun aDraftedBlankDrawsAnUntitledRowWithItsActionsBesideTheNewAction() {
         host()
