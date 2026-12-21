@@ -112,7 +112,7 @@ private data class Book(
  * The composer of every chat of the cached server, by session key: the draft, the send being stored and text that
  * could not be stored. One per app, like the cache: emptied only together with the cached tables ([clear]). Sends run
  * in [scope]. Only entries with something to show are kept, so an idle chat takes only its revision (dropped by
- * [retain] once the chat is gone) and text is never evicted. Not kept across process death in this milestone.
+ * [retain] once the chat is gone) and text is never evicted. Not kept across process death.
  */
 class Composer(private val scope: CoroutineScope) {
     private val book = MutableStateFlow(Book())
@@ -135,9 +135,9 @@ class Composer(private val scope: CoroutineScope) {
 
     /**
      * Chats whose composer holds something (an entry: a draft, also whitespace; a send; unsent text or photos; a photo in
-     * any state; a note; an answer, blank, sending or closed) or whose deleted send is still in flight (B1). New chat
+     * any state; a note; an answer, blank, sending or closed) or whose deleted send is still in flight. New chat
      * never reuses one; the drawer never leaves one out. Derived from the one [book]; a rested revision alone is idle.
-     * Each value is a read-only wrapper: no consumer can remove a draft through it (review 3 I06).
+     * Each value is a read-only wrapper: no consumer can remove a draft through it.
      */
     val protectedKeys: Flow<Set<String>> =
         book.map { it.protectedKeys() }.distinctUntilChanged()

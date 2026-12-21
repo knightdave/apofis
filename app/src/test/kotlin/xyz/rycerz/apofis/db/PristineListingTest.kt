@@ -34,7 +34,7 @@ import xyz.rycerz.apofis.sync.ChatRepository
 import xyz.rycerz.apofis.sync.ListRead
 import xyz.rycerz.apofis.sync.newSessionId
 
-/** PRISTINE in both of its uses (the list projection and the candidate read), and the list read of one subscription (B1). */
+/** PRISTINE in both of its uses (the list projection and the candidate read), and the list read of one subscription. */
 @RunWith(RobolectricTestRunner::class)
 class PristineListingTest {
     private lateinit var server: MockWebServer
@@ -314,8 +314,8 @@ class PristineListingTest {
                 val detail = c.getColumnIndexOrThrow("detail")
                 while (c.moveToNext()) lines += c.getString(detail)
             }
-            println("B1 plan $name: ${lines.size} lines")
-            lines.forEach { println("B1 plan $name: $it") }
+            println("query plan $name: ${lines.size} lines")
+            lines.forEach { println("query plan $name: $it") }
             plans += lines
         }
         // The lines of PendingSendEntity, ActiveRunEntity and NoticeOutboxEntity (no session index) are recorded above, not asserted.

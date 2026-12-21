@@ -508,7 +508,7 @@ class ChatDeleteTest {
     }
 
     /**
-     * Astra first review, finding 5, as the controller ruled it: a taken replacement key is not refused by a read made
+     * A taken replacement key is not refused by a read made
      * before the change. The insert of the replacement aborts on the taken key and the transaction rolls back with it, so
      * the deletion of the old chat is undone too. The caller gets the exception, never `false`: false says the chat is
      * none such and sends the drawer down the server-first [ChatRepository.delete], which deletes the old chat all the
@@ -545,7 +545,7 @@ class ChatDeleteTest {
         assertEquals(0, server.requestCount)
     }
 
-    /** Astra first review, finding 5: the deleted chat's own key is no replacement; nothing changes. */
+    /** The deleted chat's own key is no replacement; nothing changes. */
     @Test
     fun neverSentDeleteRefusesItsOwnKeyAsTheReplacement() = runTest {
         neverSent(title = "t")

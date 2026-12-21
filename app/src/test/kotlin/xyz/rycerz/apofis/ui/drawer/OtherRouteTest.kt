@@ -125,8 +125,8 @@ import xyz.rycerz.apofis.ui.theme.ApofisTheme
 /**
  * The app's chat route over a real container, connected to a fixture server and an in-memory database, composed as AppNav
  * composes it (one route per connection, unkeyed, with the image locals MainActivity provides). Its drawer is the production
- * factory with a fixed clock; its server records every request and answers each route by method and full target; its host
- * stands for the drawer's host the closed switch does not attach.
+ * factory with a fixed clock; its server records every request and answers each route by method and full target. Unless
+ * [substituteHost] is false, the fixture attaches a host of its own, beside the one the drawer attaches while it shows Others.
  */
 abstract class ReaderRouteFixture {
     @get:Rule(order = 0)
@@ -225,7 +225,7 @@ abstract class ReaderRouteFixture {
     /** Per connection generation: the last connectivity value the fixture's host took from container.online, recorded after the host applied it. */
     val hostOnline = ConcurrentHashMap<Long, MutableStateFlow<Boolean?>>()
 
-    /** Per connection generation: the fixture's host, which stands for the drawer's host the closed switch does not attach. */
+    /** Per connection generation: the host the fixture attaches itself; empty when [substituteHost] is false. */
     val hostJobs = ConcurrentHashMap<Long, Job>()
 
     val url: String get() = server.url("/").toString()

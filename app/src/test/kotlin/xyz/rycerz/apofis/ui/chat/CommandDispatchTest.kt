@@ -49,6 +49,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -60,6 +61,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -235,13 +237,24 @@ class CommandDispatchTest {
     private fun ChatViewModel.type(text: String, key: String = KEY) = onDraftChange(text, connected.composer.current(key).revision)
 
     private suspend fun ChatViewModel.await(condition: (ChatUiState) -> Boolean): ChatUiState =
-        withContext(Dispatchers.Default) { withTimeout(60_000) { state.first(condition) } }
+        withContext(Dispatchers.Default) {
+            withTimeoutOrNull(60_000) { state.first(condition) } ?: throw AssertionError("no such state within 60 s; last status ${state.value.status}")
+        }
 
     private suspend fun <T> StateFlow<T>.await(condition: (T) -> Boolean): T =
         withContext(Dispatchers.Default) { withTimeout(60_000) { first(condition) } }
 
     /** A watchdog only: waits in real time for work on other threads (the server, Room). */
     private suspend fun until(condition: suspend () -> Boolean) = withContext(Dispatchers.Default) { withTimeout(60_000) { while (!condition()) delay(5) } }
+
+    /** The opening is a request too, and the request that started last owns the status line: waits until it has ended. */
+    private suspend fun ChatViewModel.opened(): Job {
+        until { opening != null }
+        val job = opening!!
+        withContext(Dispatchers.Default) { withTimeout(60_000) { job.join() } }
+        assertFalse("the opening did not complete", job.isCancelled)
+        return job
+    }
 
     /** Every store the holder took has ended (stored, failed or refused): the composer's own completion, not a poll. */
     private suspend fun settled() = withContext(Dispatchers.Default) { withTimeout(60_000) { connected.composer.settle() } }
@@ -422,14 +435,14 @@ class CommandDispatchTest {
         assertTrue(steer.body!!.utf8().contains("go left"))
         assertFalse(steer.body!!.utf8().contains("/steer"))
         assertEquals("", composer().draft)
-        // The released state, from the same observer: the count and the key it pins on, like a send (ruling 1).
+        // The released state, from the same observer: the count and the key it pins on, like a send.
         vm.await { !it.sending && it.draft.isEmpty() && it.storedSends == 1L && it.storedKey == row.idempotencyKey }
         assertEquals(1, accepted.get())
         assertTrue(lines().none { it == "POST /v1/runs" })
     }
 
     /**
-     * Astra I7: the store, and with it the steer's request body, is built off the main thread, as a plain send's is. Main
+     * The store, and with it the steer's request body, is built off the main thread, as a plain send's is. Main
      * is a thread of its own here (the fixture's Main is unconfined, which runs anything anywhere), so what runs on Main
      * shows by its thread.
      */
@@ -469,7 +482,7 @@ class CommandDispatchTest {
         assertEquals(0L, vm.state.value.storedSends)
     }
 
-    /** Lens L8: a live run that is not running takes no steer. */
+    /** A live run that is not running takes no steer. */
     @Test
     fun steerOnARunNotRunningRefused() = runBlocking<Unit> {
         session(onServer = true)
@@ -498,7 +511,7 @@ class CommandDispatchTest {
             assertEquals("/steer look", composer().draft)
             assertEquals(1, composer().images.size)
         }
-        vm.type("/steer  ") // the refusal order: missing text first, photos or not (lens L16)
+        vm.type("/steer  ") // the refusal order: missing text first, photos or not
         assertFalse(vm.onSendClick())
         assertEquals(ComposerNote(NoteKind.CMD_NEEDS_TEXT), composer().note)
         assertTrue(rows().isEmpty())
@@ -549,7 +562,7 @@ class CommandDispatchTest {
         assertTrue(lines().none { it.startsWith("POST") })
     }
 
-    /** Astra I1: while /queue is being stored, a second Enter, an edit and another send are refused; one row. */
+    /** While /queue is being stored, a second Enter, an edit and another send are refused; one row. */
     @Test
     fun queueBeingStoredRefusesEverySecondSend() = runBlocking<Unit> {
         session(onServer = true)
@@ -570,7 +583,7 @@ class CommandDispatchTest {
         assertEquals("", composer().draft)
     }
 
-    /** Astra I2: the photo of a /queue being stored cannot go out with a second send too. */
+    /** The photo of a /queue being stored cannot go out with a second send too. */
     @Test
     fun queuedPhotoGoesInOneRowOnly() = runBlocking<Unit> {
         session(onServer = true)
@@ -591,7 +604,7 @@ class CommandDispatchTest {
         assertTrue(composer().images.isEmpty())
     }
 
-    /** Lens L9: a /queue too large to send stores nothing and keeps the draft with the note. */
+    /** A /queue too large to send stores nothing and keeps the draft with the note. */
     @Test
     fun queueTooLargeKeepsTheDraft() = runBlocking<Unit> {
         session(onServer = true)
@@ -646,8 +659,11 @@ class CommandDispatchTest {
     @Test
     fun titleRenames() = runBlocking<Unit> {
         session(onServer = true)
+        routes["GET /api/sessions/$KEY/messages"] = json(500, "{}") // the opening's fetch fails: a known error before the rename
         routes["PATCH /api/sessions/$KEY"] = titled("Hello world")
         val vm = vm()
+        vm.opened()
+        vm.await { it.status == StatusLine.SERVER_ERROR }
         vm.type("/title  Hello   world ")
         assertTrue(vm.ended { vm.onSendClick() })
         assertEquals("", composer().draft)
@@ -661,33 +677,32 @@ class CommandDispatchTest {
         assertEquals(2, requests.count { it.method == "PATCH" })
     }
 
-    /** Lens L13: /stop answered 500 sent its request, keeps the draft, sets no note and shows the server error. */
+    /** /stop answered 500 sent its request, keeps the draft, sets no note and shows the server error. */
     @Test
     fun stopServerErrorKeepsTheDraft() = runBlocking<Unit> {
-        session() // local only: opening it fetches nothing, but the opening still stamps the status line, so it must end first
+        session() // local only: opening it fetches nothing, but it still takes the newest-request stamp when it starts, so it must be over before the stop
         routes["POST /v1/runs/$RUN/stop"] = json(500, "{}")
         heldRun()
         val vm = vm()
         assertEquals(StatusLine.WORKING, vm.await { it.live != null }.status)
-        until { vm.opening != null } // the opening started
-        withContext(Dispatchers.Default) { withTimeout(60_000) { vm.opening!!.join() } } // and ended
-        assertFalse("the opening did not complete", vm.opening!!.isCancelled)
+        val open = vm.opened()
         vm.type("/stop")
         assertTrue(vm.ended { vm.onSendClick() })
         assertEquals(1, lines().count { it == "POST /v1/runs/$RUN/stop" })
         assertEquals("/stop", composer().draft)
         assertNull(composer().note)
         vm.await { it.status == StatusLine.SERVER_ERROR }
+        assertSame("no other open started", open, vm.opening)
     }
 
-    /** Lens L13: /title answered 500 sent its PATCH, keeps the draft, sets no title note and shows its own server error. */
+    /** /title answered 500 sent its PATCH, keeps the draft, sets no title note and shows its own server error. */
     @Test
     fun titleServerErrorKeepsTheDraft() = runBlocking<Unit> {
         session(onServer = true)
         routes["PATCH /api/sessions/$KEY"] = json(500, "{}")
         val vm = vm()
         until { lines().any { it.startsWith("GET /api/sessions/$KEY/messages") } } // the opening fetch arrived: a final fact
-        withContext(Dispatchers.Default) { withTimeout(60_000) { vm.opening!!.join() } } // and ended
+        vm.opened() // and ended
         assertEquals(StatusLine.IDLE, vm.await { it.loaded }.status)
         vm.type("/title Plans B")
         assertTrue(vm.ended { vm.onSendClick() })
@@ -701,13 +716,17 @@ class CommandDispatchTest {
     @Test
     fun titleRefusedKeepsDraft() = runBlocking<Unit> {
         session(onServer = true)
+        routes["GET /api/sessions/$KEY/messages"] = json(500, "{}") // the opening's fetch fails: a known error before the title
         routes["PATCH /api/sessions/$KEY"] = json(400, """{"error":{"code":"invalid_title","message":"Title is already in use"}}""")
         val vm = vm()
+        vm.opened()
+        vm.await { it.status == StatusLine.SERVER_ERROR }
         vm.type("/title Taken")
         assertTrue(vm.ended { vm.onSendClick() })
         assertEquals(ComposerNote(NoteKind.CMD_TITLE_REFUSED), composer().note)
         assertEquals("/title Taken", composer().draft)
         assertEquals("Plans", db.sessionDao().get(KEY)!!.title)
+        vm.await { it.status == StatusLine.IDLE } // the refused title's own end is what clears the opening's error
         assertEquals(StatusLine.IDLE, vm.state.value.status) // not a server error
     }
 
@@ -771,7 +790,7 @@ class CommandDispatchTest {
     fun invisibleOnlyTitleRefusedLocally() = runBlocking<Unit> {
         session(onServer = true)
         val vm = vm()
-        for (line in listOf("/title \u200B\u2060\u0007", "/title \uFFFC", "/title \u2065\uFFFC")) { // U+FFFC: what Hermes drops (Astra I4)
+        for (line in listOf("/title \u200B\u2060\u0007", "/title \uFFFC", "/title \u2065\uFFFC")) { // U+FFFC: what Hermes drops
             vm.type(line)
             assertFalse(vm.ended { vm.onSendClick() })
             assertEquals(ComposerNote(NoteKind.CMD_NEEDS_TEXT), composer().note)
@@ -783,7 +802,7 @@ class CommandDispatchTest {
 
     // ---- the one submit path ----
 
-    /** Control (true since Milestone 2 Task 8): an edit and Enter in one frame send the edited text. */
+    /** Control: an edit and Enter in one frame send the edited text. */
     @Test
     fun sameFrameEditAndEnterSendsTheEdit() = runBlocking<Unit> {
         session()
@@ -852,7 +871,7 @@ class CommandDispatchTest {
         assertTrue(rows().isEmpty())
     }
 
-    /** Lens L10: /model and /reasoning open their own sheets, clear the draft and store nothing. */
+    /** /model and /reasoning open their own sheets, clear the draft and store nothing. */
     @Test
     fun modelAndReasoningOpenTheirSheets() = runBlocking<Unit> {
         session()
@@ -885,7 +904,7 @@ class CommandDispatchTest {
         assertEquals(false, db.sessionDao().get(KEY)!!.fast)
     }
 
-    /** Astra M1: the note follows the stored choice, also when the shown one differs (it has not caught up). */
+    /** The note follows the stored choice, also when the shown one differs (it has not caught up). */
     @Test
     fun fastShowsTheStoredValueNotTheShownOne() = runBlocking<Unit> {
         session()
@@ -899,7 +918,7 @@ class CommandDispatchTest {
         assertNull(vm.state.value.choice.fast)
     }
 
-    /** Lens L11: with nothing stored (no row for the chat) /fast shows no note and keeps the draft. */
+    /** With nothing stored (no row for the chat) /fast shows no note and keeps the draft. */
     @Test
     fun fastWithNothingStoredShowsNothing() = runBlocking<Unit> {
         val key = "apofis-none"
@@ -911,7 +930,7 @@ class CommandDispatchTest {
         assertNull(db.sessionDao().get(key))
     }
 
-    /** Astra M2: a cleared view model takes nothing: no claim, no store, no command. */
+    /** A cleared view model takes nothing: no claim, no store, no command. */
     @Test
     fun dispatchAfterClearedTakesNothing() = runBlocking<Unit> {
         session()
@@ -1008,7 +1027,7 @@ class CommandDispatchTest {
         assertTrue(vm.ended { vm.onSendClick("run_0") }) // drawn for a run that has ended: queued, not steering run_1
         assertEquals(PendingState.QUEUED, rows().single().state)
 
-        // Lens L7: /steer goes to the drawn run too. run_0 has ended, so nothing is stored; run_1 is never steered.
+        // /steer goes to the drawn run too. run_0 has ended, so nothing is stored; run_1 is never steered.
         vm.type("/steer x")
         assertTrue(vm.ended { vm.onSendClick("run_0") })
         assertEquals("/steer x", composer().unsent?.text)

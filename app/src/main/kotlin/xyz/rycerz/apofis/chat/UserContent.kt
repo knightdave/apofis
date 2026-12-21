@@ -14,7 +14,7 @@ private val MAX_MARKER_LINE = MARKERS.maxOf { it.length }
 private const val OTHER_BREAKS = "\r\u000B\u000C\u0085\u2028\u2029"
 
 /**
- * Splits [content] into its text and the server's image block at its very end (H2): a blank line, k hint lines, then
+ * Splits [content] into its text and the server's image block at its very end: a blank line, k hint lines, then
  * exactly k `[screenshot]` lines, k from 1 to 10. Anything else is text with no images. Total on any string; one
  * backward scan over at most eleven short marker lines, the hint lines and the blank lines it trims before the block.
  */

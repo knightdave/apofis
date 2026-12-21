@@ -71,7 +71,7 @@ internal val DarkPage = Color(0xFF121213)
 
 private fun Color.at(alpha: Float, over: Color) = copy(alpha = alpha).compositeOver(over)
 
-/** The static palette of UI map section 1 over its neutral page; [deriveScheme] adds the ladder. */
+/** The static palette over its neutral page; [deriveScheme] adds the ladder. */
 internal fun staticScheme(dark: Boolean): ColorScheme = if (dark) {
     darkColorScheme(
         primary = Color(0xFFB6C4FF),

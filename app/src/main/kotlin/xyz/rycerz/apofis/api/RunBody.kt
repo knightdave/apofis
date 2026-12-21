@@ -8,13 +8,13 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
-/** A chat's requested model, provider, reasoning level and fast mode; each is sent only when set (H7). */
+/** A chat's requested model, provider, reasoning level and fast mode; each is sent only when set. */
 data class ChatModel(val model: String? = null, val provider: String? = null, val reasoning: String? = null, val fast: Boolean? = null)
 
 /** A stored body names each image `apofis-image:<sha256>`; [expandImageRefs] turns it into a data URL at each attempt. */
 const val IMAGE_REF = "apofis-image:"
-const val MAX_BODY_BYTES = 9_000_000 // H3 allows 10,000,000
-const val MAX_IMAGES = 10 // H1: the server commits at most 10 images per message
+const val MAX_BODY_BYTES = 9_000_000 // the server allows 10,000,000
+const val MAX_IMAGES = 10 // the server commits at most 10 images per message
 
 // The longest expanded body an attempt builds, in characters. Above every admitted body once its session id and choice
 // are added (at most about 9,006,000), and low enough that the posted bytes stay under the server's 10,000,000 when the
@@ -29,7 +29,7 @@ const val RUN_INSTRUCTIONS_READY: String = RUN_INSTRUCTIONS + " It also replaces
 /**
  * The exact JSON sent to `POST /v1/runs`; callers store it so a retry sends the same bytes. Without images `input` is
  * the text; with images it is one user message: a text part (empty without a caption), then one `image_url` part per
- * digest in order (H1, H2). Choice keys follow `input`, each only when set. Non-null [instructions] come last.
+ * digest in order. Choice keys follow `input`, each only when set. Non-null [instructions] come last.
  */
 fun buildRunBody(
     sessionId: String,
