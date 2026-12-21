@@ -49,6 +49,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -60,6 +61,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -235,13 +237,24 @@ class CommandDispatchTest {
     private fun ChatViewModel.type(text: String, key: String = KEY) = onDraftChange(text, connected.composer.current(key).revision)
 
     private suspend fun ChatViewModel.await(condition: (ChatUiState) -> Boolean): ChatUiState =
-        withContext(Dispatchers.Default) { withTimeout(60_000) { state.first(condition) } }
+        withContext(Dispatchers.Default) {
+            withTimeoutOrNull(60_000) { state.first(condition) } ?: throw AssertionError("no such state within 60 s; last status ${state.value.status}")
+        }
 
     private suspend fun <T> StateFlow<T>.await(condition: (T) -> Boolean): T =
         withContext(Dispatchers.Default) { withTimeout(60_000) { first(condition) } }
 
     /** A watchdog only: waits in real time for work on other threads (the server, Room). */
     private suspend fun until(condition: suspend () -> Boolean) = withContext(Dispatchers.Default) { withTimeout(60_000) { while (!condition()) delay(5) } }
+
+    /** The opening is a request too, and the request that started last owns the status line: waits until it has ended. */
+    private suspend fun ChatViewModel.opened(): Job {
+        until { opening != null }
+        val job = opening!!
+        withContext(Dispatchers.Default) { withTimeout(60_000) { job.join() } }
+        assertFalse("the opening did not complete", job.isCancelled)
+        return job
+    }
 
     /** Every store the holder took has ended (stored, failed or refused): the composer's own completion, not a poll. */
     private suspend fun settled() = withContext(Dispatchers.Default) { withTimeout(60_000) { connected.composer.settle() } }
@@ -646,8 +659,11 @@ class CommandDispatchTest {
     @Test
     fun titleRenames() = runBlocking<Unit> {
         session(onServer = true)
+        routes["GET /api/sessions/$KEY/messages"] = json(500, "{}") // the opening's fetch fails: a known error before the rename
         routes["PATCH /api/sessions/$KEY"] = titled("Hello world")
         val vm = vm()
+        vm.opened()
+        vm.await { it.status == StatusLine.SERVER_ERROR }
         vm.type("/title  Hello   world ")
         assertTrue(vm.ended { vm.onSendClick() })
         assertEquals("", composer().draft)
@@ -664,20 +680,19 @@ class CommandDispatchTest {
     /** Lens L13: /stop answered 500 sent its request, keeps the draft, sets no note and shows the server error. */
     @Test
     fun stopServerErrorKeepsTheDraft() = runBlocking<Unit> {
-        session() // local only: opening it fetches nothing, but the opening still stamps the status line, so it must end first
+        session() // local only: opening it fetches nothing, but it still takes the newest-request stamp when it starts, so it must be over before the stop
         routes["POST /v1/runs/$RUN/stop"] = json(500, "{}")
         heldRun()
         val vm = vm()
         assertEquals(StatusLine.WORKING, vm.await { it.live != null }.status)
-        until { vm.opening != null } // the opening started
-        withContext(Dispatchers.Default) { withTimeout(60_000) { vm.opening!!.join() } } // and ended
-        assertFalse("the opening did not complete", vm.opening!!.isCancelled)
+        val open = vm.opened()
         vm.type("/stop")
         assertTrue(vm.ended { vm.onSendClick() })
         assertEquals(1, lines().count { it == "POST /v1/runs/$RUN/stop" })
         assertEquals("/stop", composer().draft)
         assertNull(composer().note)
         vm.await { it.status == StatusLine.SERVER_ERROR }
+        assertSame("no other open started", open, vm.opening)
     }
 
     /** Lens L13: /title answered 500 sent its PATCH, keeps the draft, sets no title note and shows its own server error. */
@@ -687,7 +702,7 @@ class CommandDispatchTest {
         routes["PATCH /api/sessions/$KEY"] = json(500, "{}")
         val vm = vm()
         until { lines().any { it.startsWith("GET /api/sessions/$KEY/messages") } } // the opening fetch arrived: a final fact
-        withContext(Dispatchers.Default) { withTimeout(60_000) { vm.opening!!.join() } } // and ended
+        vm.opened() // and ended
         assertEquals(StatusLine.IDLE, vm.await { it.loaded }.status)
         vm.type("/title Plans B")
         assertTrue(vm.ended { vm.onSendClick() })
@@ -701,13 +716,17 @@ class CommandDispatchTest {
     @Test
     fun titleRefusedKeepsDraft() = runBlocking<Unit> {
         session(onServer = true)
+        routes["GET /api/sessions/$KEY/messages"] = json(500, "{}") // the opening's fetch fails: a known error before the title
         routes["PATCH /api/sessions/$KEY"] = json(400, """{"error":{"code":"invalid_title","message":"Title is already in use"}}""")
         val vm = vm()
+        vm.opened()
+        vm.await { it.status == StatusLine.SERVER_ERROR }
         vm.type("/title Taken")
         assertTrue(vm.ended { vm.onSendClick() })
         assertEquals(ComposerNote(NoteKind.CMD_TITLE_REFUSED), composer().note)
         assertEquals("/title Taken", composer().draft)
         assertEquals("Plans", db.sessionDao().get(KEY)!!.title)
+        vm.await { it.status == StatusLine.IDLE } // the refused title's own end is what clears the opening's error
         assertEquals(StatusLine.IDLE, vm.state.value.status) // not a server error
     }
 

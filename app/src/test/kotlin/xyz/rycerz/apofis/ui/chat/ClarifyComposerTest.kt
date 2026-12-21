@@ -65,6 +65,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockResponseBody
@@ -328,10 +329,21 @@ class ClarifyComposerTest {
     }
 
     private suspend fun ChatViewModel.await(condition: (ChatUiState) -> Boolean): ChatUiState =
-        withContext(Dispatchers.Default) { withTimeout(60_000) { state.first(condition) } }
+        withContext(Dispatchers.Default) {
+            withTimeoutOrNull(60_000) { state.first(condition) } ?: throw AssertionError("no such state within 60 s; last status ${state.value.status}")
+        }
 
     /** A watchdog only: waits in real time for the server's thread. */
     private suspend fun until(condition: suspend () -> Boolean) = withContext(Dispatchers.Default) { withTimeout(60_000) { while (!condition()) delay(5) } }
+
+    /** The opening is a request too, and the request that started last owns the status line: waits until it has ended. */
+    private suspend fun ChatViewModel.opened(): Job {
+        until { opening != null }
+        val job = opening!!
+        withContext(Dispatchers.Default) { withTimeout(60_000) { job.join() } }
+        assertFalse("the opening did not complete", job.isCancelled)
+        return job
+    }
 
     private suspend fun settled() = withContext(Dispatchers.Default) { withTimeout(60_000) { connected.composer.settle() } }
 
@@ -495,12 +507,17 @@ class ClarifyComposerTest {
     @Test
     fun unclearFailureKeepsAnswerEditable() = runBlocking<Unit> {
         val vm = answering()
+        vm.opened()
         vm.type("Downloads")
         // A server error, a body that is no answer, and a 409 after which the question is still pending: unclear.
         for (reply in listOf(json(500, """{"error":{"code":"internal"}}"""), json(200, "<html>"), json(409, """{"error":{"code":"stale_generation"}}"""))) {
+            // A chat only on this phone fetches nothing when opened, but that open is the newest request and clears the error.
+            vm.onOpened()
+            vm.opened()
+            vm.await { it.status == StatusLine.WORKING }
             onClarify = reply
             assertTrue(vm.ended { vm.onSendClick() })
-            val s = vm.await { it.answer?.sending == false }
+            val s = vm.await { it.answer?.sending == false && it.status == StatusLine.SERVER_ERROR }
             assertEquals("Downloads", s.draft)
             assertEquals(ComposerMode.ANSWER, s.composer)
             assertNull(s.unsent)
@@ -774,10 +791,15 @@ class ClarifyComposerTest {
     @Test
     fun expiredQuestionIsNotReopened() = runBlocking<Unit> {
         val vm = answering(before = { draft("my draft") })
+        vm.opened()
         vm.type("Downloads")
+        // First an unclear failure: its server error stays until the 404's own end replaces it. The answer stays editable.
+        onClarify = json(500, """{"error":{"code":"internal"}}""")
+        assertTrue(vm.ended { vm.onSendClick() })
+        vm.await { it.status == StatusLine.SERVER_ERROR }
         onClarify = json(404, """{"error":{"code":"run_not_found"}}""")
         assertTrue(vm.ended { vm.onSendClick() })
-        val s = vm.await { it.unsent != null }
+        val s = vm.await { it.unsent != null && it.status != StatusLine.SERVER_ERROR }
         assertEquals("Downloads", s.unsent!!.text)
         assertEquals(ComposeError.ANSWER_EXPIRED, s.unsent!!.error)
         assertTrue("not the chat-gone line: ${s.status}", s.status != StatusLine.CHAT_GONE)
