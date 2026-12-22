@@ -139,7 +139,10 @@ abstract class ShareFixture(composeRule: ComposeContentTestRule = createComposeR
     protected fun connect(lastChat: String?, seed: suspend () -> Unit = {}) = bounded {
         container.connect(Credentials(url, "key-1"))
         seed()
-        lastChat?.let { container.preferences.lastChat = it }
+        lastChat?.let {
+            container.preferences.lastChat = it
+            container.connected()!!.fresh = false // that chat was opened
+        }
     }
 
     private fun ownerOf(conn: Connected) = owners.getOrPut(conn.generation) {

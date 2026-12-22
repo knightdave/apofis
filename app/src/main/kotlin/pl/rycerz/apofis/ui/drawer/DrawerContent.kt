@@ -7,9 +7,6 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.focusGroup
-import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -118,14 +115,7 @@ fun DrawerContent(
 ) {
     val empty = rows.isEmpty() && query.isEmpty() && !hasArchived
     val minList = with(LocalDensity.current) { (48 * fontScale).dp.roundToPx() } // one row at the current text size
-    // The drawer moves focus into its sheet when it opens, which would focus the search field and raise the keyboard.
-    // That programmatic entry is refused; moving focus in with a keyboard (Tab, arrows) still works.
-    BoxWithConstraints(
-        modifier
-            .fillMaxHeight()
-            .focusProperties { onEnter = { if (requestedFocusDirection == FocusDirection.Enter) cancelFocusChange() } }
-            .focusGroup(),
-    ) {
+    BoxWithConstraints(modifier.fillMaxHeight()) {
         val viewport = constraints.maxHeight
         var fixed by remember { mutableIntStateOf(0) } // header plus footer, px, from the last layout
         // Header, list and footer fill the panel, the list scrolling between them. When that leaves the list less than

@@ -345,7 +345,10 @@ abstract class ReaderRouteFixture {
         bounded {
             container.connect(Credentials(url, "key-1"))
             seed()
-            lastChat?.let { container.preferences.lastChat = it }
+            lastChat?.let {
+                container.preferences.lastChat = it
+                container.connected()!!.fresh = false // that chat was opened
+            }
         }
         if (substituteHost) startHost(current(), container)
     }

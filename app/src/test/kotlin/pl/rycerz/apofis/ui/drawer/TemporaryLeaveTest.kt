@@ -1015,6 +1015,7 @@ class TemporaryLeaveTest : TemporaryFixture() {
             stopOk("run_t")
             deleted(T)
             c.preferences.lastChat = T
+            c.connected()!!.fresh = false // that chat was opened
             val graph = ViewModelStore()
             val first = vm(lastChat = T, on = c.connected()!!, into = graph)
             first.selected.await { it == T }
@@ -1038,6 +1039,7 @@ class TemporaryLeaveTest : TemporaryFixture() {
         session(A)
         deleted(T)
         c.preferences.lastChat = T
+        c.connected()!!.fresh = false // that chat was opened
         val graph = ViewModelStore()
         vm(lastChat = T, on = c.connected()!!, into = graph).selected.await { it == T }
 
