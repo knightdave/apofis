@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -555,6 +556,43 @@ class BlankChatsTest {
     fun aWaitingNewRescansAfterFixedReplacement() = runTest {
         fixedWhileWaiting(cancel = false)
         fixedWhileWaiting(cancel = true)
+        assertTrue(requests.isEmpty())
+    }
+
+    /** Room resumes its caller before its own transaction coroutine ends; resuming in place makes that order certain. */
+    @Test
+    fun aCancelledExactDeleteStillRunsItsCallback() = runTest {
+        val v = victim()
+        val fixed = newSessionId()
+        val priorCalls = callbacks.get()
+        val entered = CountDownLatch(1)
+        val proceed = CountDownLatch(1)
+        val thrown = AtomicBoolean()
+        query = { sql, args ->
+            if (sql == "DELETE FROM MessageEntity WHERE sessionKey = ?" && args == listOf(v)) {
+                entered.countDown()
+                check(proceed.await(10, TimeUnit.SECONDS))
+            }
+        }
+        val exact = async(Dispatchers.Unconfined) {
+            try {
+                repo.deleteNeverSent(v, fixed)
+            } catch (e: CancellationException) {
+                thrown.set(true)
+                throw e
+            }
+        }
+        try {
+            assertTrue("setup: the delete reached its transaction", entered.await(4, TimeUnit.SECONDS))
+            exact.cancel()
+        } finally {
+            proceed.countDown()
+            exact.joinBounded()
+            query = { _, _ -> }
+        }
+        assertTrue("setup: the block returned to its cancelled caller only after Room's coroutine ended", thrown.get())
+        assertEquals(setOf(fixed), rows().keys)
+        assertEquals("the callback ran after the committed delete", priorCalls + 1, callbacks.get())
         assertTrue(requests.isEmpty())
     }
 
