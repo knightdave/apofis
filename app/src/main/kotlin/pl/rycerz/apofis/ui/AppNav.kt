@@ -196,6 +196,7 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
     // Held here, not in the lists: the read-only page takes the place of the drawer or Archived, and Back returns to the same row.
     val drawerList = key(conn) { rememberLazyListState() }
     val archivedList = key(conn, showArchived) { rememberLazyListState() } // Archived opened anew starts at its top
+    LaunchedEffect(drawer, drawerList) { drawer.query.drop(1).collect { drawerList.requestScrollToItem(0) } } // another search starts at its first hit
     val scope = rememberCoroutineScope()
     /** A tap on an Other row opens the page only on a current decision of the graph's authority: a stale row whose offer was withdrawn, or whose id an own row now claims, opens nothing. */
     val openOther: (OtherRef) -> Unit = { ref -> scope.launch { if (conn.others.admission.confirm(ref, ref.lease)) reader.open(ref) } }

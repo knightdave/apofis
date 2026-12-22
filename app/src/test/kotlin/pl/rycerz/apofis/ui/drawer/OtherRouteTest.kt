@@ -23,6 +23,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToKeyAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
@@ -32,6 +33,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule as createQueuedCompo
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
@@ -876,6 +878,24 @@ class OtherRouteTest : ReaderRouteFixture() {
         back().performClick()
         openArchived()
         assertTrue("Archived opened anew does not start at its top", displayed(firstRow))
+    }
+
+    /** A search typed while the drawer is scrolled down shows its newest hits, not the old place among them. */
+    @Test
+    fun aSearchInAScrolledDrawerStartsAtItsFirstHit() {
+        longList(archived = false)
+        connect()
+        compose()
+        waitSelected()
+        openPanel()
+        waitFor("setup: the list does not start at its first row") { displayed(firstRow) }
+        rule.onNode(hasScrollToKeyAction() and hasAnyAncestor(panel)).performScrollToKey(otherKey("tip-f"))
+        rule.waitForIdle()
+        assertTrue("setup: the list is not scrolled to the far row alone", displayed(farRow) && !displayed(firstRow))
+        rule.onNode(hasSetTextAction() and hasAnyAncestor(panel)).performTextInput("Filler")
+        waitFor("setup: the forty hits did not arrive") { drawer().rows.value.filterIsInstance<DrawerRow.Other>().map { it.title } == List(40) { "Filler $it" } }
+        rule.waitForIdle()
+        assertTrue("the search does not start at its first hit", displayed(firstRow and hasAnyAncestor(panel)))
     }
 
     /** A notification tap for [key] at the current epoch, as the notifier builds it. */
