@@ -144,7 +144,7 @@ workers = {
     "android": ANDROID_RUNS,
     "unit": ["./gradlew --build-cache -PdebugTestShard=${{ matrix.shard }}/${{ strategy.job-total }} "
              "testDebugUnitTest --rerun verifyRoborazziDebug"],
-    "policy": ["./gradlew --build-cache testReleaseUnitTest --rerun --tests 'xyz.rycerz.apofis.push.ReleasePolicyTest'"],
+    "policy": ["./gradlew --build-cache testReleaseUnitTest --rerun --tests 'pl.rycerz.apofis.push.ReleasePolicyTest'"],
 }
 for name, commands in workers.items():
     job = jobs[name]

@@ -26,7 +26,7 @@ while IFS= read -r line; do
         android.permission.ACCESS_NETWORK_STATE | android.permission.WAKE_LOCK | android.permission.RECEIVE_BOOT_COMPLETED) ;;
         android.permission.ACCESS_LOCAL_NETWORK) ;; # servers on the local network (see above)
         android.permission.POST_NOTIFICATIONS) ;; # reply finished / needs your answer (see above)
-        xyz.rycerz.apofis.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION) ;;
+        pl.rycerz.apofis.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION) ;;
         "") bad="$bad
 unparsable: $line" ;;
         *) bad="$bad

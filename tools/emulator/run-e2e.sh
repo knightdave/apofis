@@ -52,7 +52,7 @@ CLEANUP_EXIT=5
 E2E_ROOT=.                         # the repository (main runs from its top)
 E2E_OUT=$E2E_ROOT/build/e2e        # verified copies
 DEVICE_OUT=/data/local/tmp/apofis-e2e
-PKG=xyz.rycerz.apofis.e2e
+PKG=pl.rycerz.apofis.e2e
 RUNNER=$PKG/androidx.test.runner.AndroidJUnitRunner
 AVD=apofis-e2e
 IMAGE="system-images;android-37.0;default;x86_64"
@@ -850,7 +850,7 @@ check_sessions() {
 # A test class of the e2e module, or one of its test methods: "<Class>" or "<Class>#<method>", by its source file.
 known_test() {
   local src c=${1%%#*} m=${1#*#} f
-  src=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/e2e/src/main/kotlin/xyz/rycerz/apofis/e2e || return 1
+  src=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/e2e/src/main/kotlin/pl/rycerz/apofis/e2e || return 1
   [[ $1 =~ ^[A-Z][A-Za-z0-9]*(#[a-z][A-Za-z0-9]*)?$ ]] && f=$src/$c.kt && [ -f "$f" ] && grep -q '^ *@Test' "$f" || return 1
   [[ $1 != *'#'* ]] || grep -A1 '^ *@Test' "$f" | grep -qE "^ *fun $m\("
 }
@@ -1580,7 +1580,7 @@ evaluate() {
 }
 
 # The app's processes, by the names the system logs: the app, the e2e test process, and any named process of either.
-APP_PROCS='xyz\.rycerz\.apofis(\.e2e)?(:[A-Za-z0-9_.]+)?'
+APP_PROCS='pl\.rycerz\.apofis(\.e2e)?(:[A-Za-z0-9_.]+)?'
 
 # app_error_logged <logcat>: 0 when the system logged a fatal exception ("Process: <name>, PID: <n>" of AndroidRuntime)
 # or a not-responding ("ANR in <name>" of ActivityManager) of one of the app's processes, 1 when it logged none, else

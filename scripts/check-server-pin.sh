@@ -16,7 +16,7 @@ strings_path=app/src/main/res/values/strings.xml
 manifest_path=server/apofis-media/plugin.yaml
 init_path=server/apofis-media/__init__.py
 core_path=server/apofis-media/media_core.py
-kotlin_path=app/src/main/kotlin/xyz/rycerz/apofis/media/AddonStatus.kt
+kotlin_path=app/src/main/kotlin/pl/rycerz/apofis/media/AddonStatus.kt
 warning=
 sha=${GITHUB_SHA-}
 

@@ -43,6 +43,8 @@ APKs are published on the [Releases](https://github.com/knightdave/apofis/releas
 
 To follow normal releases only, open the app's settings in Obtainium, turn off "Include prereleases" and turn on "Verify the 'latest' tag" before checking for updates. If your installed pre-release has a higher versionCode than the latest normal release, Android will not install that release over it. Wait for a normal release with a higher versionCode.
 
+The app id is `pl.rycerz.apofis`. Earlier builds used `xyz.rycerz.apofis`; Android treats the two as different apps, so the new one installs beside the old one and nothing moves across: connection, API key, settings, queued messages, local-only chats and the photos you sent stay in the old app. In Obtainium add the repository again as a new app; the old entry stops at the last build with the old id. Before removing the old app, let it send everything queued and turn push off in its own settings.
+
 ## Verify a release
 
 Every APK, pre-releases included, is signed with one key. Its certificate's SHA-256 digest is recorded in [release/signing-cert.sha256](release/signing-cert.sha256):

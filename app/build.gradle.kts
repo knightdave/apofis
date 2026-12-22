@@ -11,7 +11,7 @@ plugins {
 }
 
 android {
-    namespace = "xyz.rycerz.apofis"
+    namespace = "pl.rycerz.apofis"
     compileSdk {
         version = release(libs.versions.compileSdk.get().toInt()) {
             minorApiLevel = libs.versions.compileSdkMinor.get().toInt()
@@ -20,7 +20,7 @@ android {
     buildToolsVersion = libs.versions.buildTools.get()
 
     defaultConfig {
-        applicationId = "xyz.rycerz.apofis"
+        applicationId = "pl.rycerz.apofis"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = System.getenv("APOFIS_VERSION_CODE")?.toInt() ?: 1

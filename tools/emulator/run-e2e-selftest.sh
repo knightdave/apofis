@@ -245,8 +245,8 @@ instrument_for() {
   local row c m v
   while read -r row v; do
     c=${row%%.*} m=${row#*.}
-    printf 'INSTRUMENTATION_STATUS: class=xyz.rycerz.apofis.e2e.%s\nINSTRUMENTATION_STATUS: test=%s\nINSTRUMENTATION_STATUS_CODE: 1\n' "$c" "$m"
-    printf 'INSTRUMENTATION_STATUS: class=xyz.rycerz.apofis.e2e.%s\nINSTRUMENTATION_STATUS: test=%s\nINSTRUMENTATION_STATUS_CODE: %s\n' "$c" "$m" "$([ "$v" = PASS ] && echo 0 || echo -2)"
+    printf 'INSTRUMENTATION_STATUS: class=pl.rycerz.apofis.e2e.%s\nINSTRUMENTATION_STATUS: test=%s\nINSTRUMENTATION_STATUS_CODE: 1\n' "$c" "$m"
+    printf 'INSTRUMENTATION_STATUS: class=pl.rycerz.apofis.e2e.%s\nINSTRUMENTATION_STATUS: test=%s\nINSTRUMENTATION_STATUS_CODE: %s\n' "$c" "$m" "$([ "$v" = PASS ] && echo 0 || echo -2)"
   done
   printf 'INSTRUMENTATION_CODE: -1\n'
 }
@@ -723,7 +723,7 @@ STEPS=$t/steps12c APOFIS_E2E_LIB=1 bash -c '
 check "watchdog FIFO cannot be made: warns, releases the lock and runs the sessions step, exit 0" '[ "$rc" = 0 ] && has "$(cat "$t/out12c")" "WARNING: could not arm" && lacks "$(cat "$t/out12c")" "did not finish" && [ "$(cat "$t/steps12c" 2>/dev/null)" = "$(printf "lock\nsessions")" ]'
 
 # 13. Every instrumentation test class writes its own result rows (Evidence), which the cleanup requires.
-for f in "$here"/../../e2e/src/main/kotlin/xyz/rycerz/apofis/e2e/*.kt; do
+for f in "$here"/../../e2e/src/main/kotlin/pl/rycerz/apofis/e2e/*.kt; do
   grep -q '^ *@Test' "$f" || continue
   check "$(basename "$f" .kt) writes result rows (Evidence rule)" 'grep -q "@get:Rule val evidence = Evidence(" "$f"'
 done
@@ -1108,7 +1108,7 @@ check "device setup: error dialogs of other apps are hidden before the tests (a 
   'grep -q "adb shell .setprop log.tag.adbd S; settings put global hide_error_dialogs 1;" "$here/run-e2e.sh"'
 
 # The ids: a temporary chat's id is an app id; a push record or any other prefix is not, here and in AppDriver.
-kre=$(sed -nE 's/^private val SESSION_ID = Regex\("([^"]*)"\).*/\1/p' "$e2e/kotlin/xyz/rycerz/apofis/e2e/AppDriver.kt")
+kre=$(sed -nE 's/^private val SESSION_ID = Regex\("([^"]*)"\).*/\1/p' "$e2e/kotlin/pl/rycerz/apofis/e2e/AppDriver.kt")
 U=0a1b2c3d-0000-4000-8000-000000000001
 check "ids: apofis-tmp-<uuid> accepted, apofis-push-<uuid>-1 and other prefixes refused, by the harness and by AppDriver" \
   '[ -n "$kre" ] && (for re in "$SESSION_RE" "$kre"; do [[ $TMP1 =~ ^$re$ && $K1 =~ ^$re$ ]] || exit 1; for x in "apofis-push-$U-1" "apofis-tmp-push-$U" "apofis-probe-$U" "apofis-tmp-$U-1" "apofis-TMP-$U"; do ! [[ $x =~ ^$re$ ]] || exit 1; done; done) &&
@@ -1225,22 +1225,22 @@ check "evaluate --m4: a method missing: fails" '[ "$rc" = 1 ] && has "$o" "MISSI
 
 # The verdict on errors of the app from the system's own lines (the device hides error dialogs).
 T0='11-25 01:00:00.000  1234  1234'
-lc "$T0 E AndroidRuntime: FATAL EXCEPTION: main" "$T0 E AndroidRuntime: Process: xyz.rycerz.apofis, PID: 1234" "$T0 E AndroidRuntime: java.lang.IllegalStateException: boom"
+lc "$T0 E AndroidRuntime: FATAL EXCEPTION: main" "$T0 E AndroidRuntime: Process: pl.rycerz.apofis, PID: 1234" "$T0 E AndroidRuntime: java.lang.IllegalStateException: boom"
 check "app errors: a crash of the app is found" 'app_error_logged "$t/lc.txt"'
-lc "$T0 E AndroidRuntime: FATAL EXCEPTION: Instr: androidx.test.runner.AndroidJUnitRunner" "$T0 E AndroidRuntime: Process: xyz.rycerz.apofis.e2e, PID: 1240"
+lc "$T0 E AndroidRuntime: FATAL EXCEPTION: Instr: androidx.test.runner.AndroidJUnitRunner" "$T0 E AndroidRuntime: Process: pl.rycerz.apofis.e2e, PID: 1240"
 check "app errors: a crash of the test process is found" 'app_error_logged "$t/lc.txt"'
-lc "$T0 E ActivityManager: ANR in xyz.rycerz.apofis (xyz.rycerz.apofis/.MainActivity)" "$T0 E ActivityManager: PID: 1234"
+lc "$T0 E ActivityManager: ANR in pl.rycerz.apofis (pl.rycerz.apofis/.MainActivity)" "$T0 E ActivityManager: PID: 1234"
 check "app errors: a not-responding of the app is found" 'app_error_logged "$t/lc.txt"'
 lc "$T0 E ActivityManager: ANR in com.google.android.apps.nexuslauncher (com.google.android.apps.nexuslauncher/.NexusLauncherActivity)" \
-  "$T0 E AndroidRuntime: Process: xyz.rycerz.apofisx, PID: 1300" "$T0 E AndroidRuntime: Process: com.example.other, PID: 1301"
+  "$T0 E AndroidRuntime: Process: pl.rycerz.apofisx, PID: 1300" "$T0 E AndroidRuntime: Process: com.example.other, PID: 1301"
 check "app errors: the launcher's not-responding and other apps' crashes (a longer name too) are not the app's" '! app_error_logged "$t/lc.txt"'
 lc "$T0 I ApofisE2e: scenario starts" "$T0 I ApofisE2e: scenario ends"
 check "app errors: a clean log passes" '! app_error_logged "$t/lc.txt"'
 # A match on the FIRST line, then more than a pipe buffer (128 KiB here) of ordinary lines: the verdict must still see it.
 long_tail() { { printf '%s\r\n' "$@"; for i in $(seq 3000); do printf '%s I ApofisE2e: an ordinary line of the run, number %05d\r\n' "$T0" "$i"; done; } >"$t/long.txt"; }
-long_tail "$T0 E AndroidRuntime: Process: xyz.rycerz.apofis, PID: 1234"
+long_tail "$T0 E AndroidRuntime: Process: pl.rycerz.apofis, PID: 1234"
 check "app errors: a crash on the first line of a log longer than 128 KiB is found (CRLF lines)" '[ "$(wc -c <"$t/long.txt")" -gt 131072 ] && app_error_logged "$t/long.txt"'
-long_tail "$T0 E ActivityManager: ANR in xyz.rycerz.apofis (xyz.rycerz.apofis/.MainActivity)"
+long_tail "$T0 E ActivityManager: ANR in pl.rycerz.apofis (pl.rycerz.apofis/.MainActivity)"
 check "app errors: a not-responding on the first line of a log longer than 128 KiB is found" 'app_error_logged "$t/long.txt"'
 long_tail "$T0 I ApofisE2e: scenario starts"
 check "app errors: the same long log with no error passes" '! app_error_logged "$t/long.txt"'
@@ -1250,10 +1250,10 @@ check "share log: one TOO_LARGE line on the first line of a long log passes" 'sh
 check "app errors: the exported logcat takes the system's crash and not-responding lines" 'grep -q "adb logcat -d -v threadtime .* AndroidRuntime:E ActivityManager:E .\*:S." "$here/run-e2e.sh"'
 cp "$t/ev/instrument.txt" "$t/ev/instrument.keep"
 for m in "${M4_TESTS[@]}"; do echo "${m/\#/.} PASS"; done | instrument_for >"$t/ev/instrument.txt"
-printf '%s\n' "$S TOO_LARGE" "$T0 E AndroidRuntime: FATAL EXCEPTION: main" "$T0 E AndroidRuntime: Process: xyz.rycerz.apofis, PID: 1234" >"$t/ev/logcat.txt"
+printf '%s\n' "$S TOO_LARGE" "$T0 E AndroidRuntime: FATAL EXCEPTION: main" "$T0 E AndroidRuntime: Process: pl.rycerz.apofis, PID: 1234" >"$t/ev/logcat.txt"
 rc=0; o=$( (mode=m4; evaluate "$t/ev") 2>&1) || rc=$?
 check "evaluate: every method passed but the app crashed: fails with the fixed message, no log text" '[ "$rc" = 1 ] && has "$o" "FAILED: the system logged a crash or a not-responding of the app" && lacks "$o" "FATAL" && lacks "$o" "PID"'
-long_tail "$T0 E ActivityManager: ANR in xyz.rycerz.apofis (xyz.rycerz.apofis/.MainActivity)" "$S TOO_LARGE"
+long_tail "$T0 E ActivityManager: ANR in pl.rycerz.apofis (pl.rycerz.apofis/.MainActivity)" "$S TOO_LARGE"
 cp "$t/long.txt" "$t/ev/logcat.txt"
 rc=0; o=$( (mode=m4; evaluate "$t/ev") 2>&1) || rc=$?
 check "evaluate: every method passed, an app ANR first in a log longer than 128 KiB: fails" '[ "$rc" = 1 ] && has "$o" "FAILED: the system logged a crash or a not-responding of the app" && lacks "$o" "ANR in"'
@@ -1298,12 +1298,12 @@ for c in "${CANARIES[@]}"; do lacks "$all_out" "$c" || reads_canary_free=''; don
 check "canaries: no caption, title, model id, provider, session id or key in the new harness lines" '[ -n "$reads_canary_free" ] && has "$all_out" image_gen_enabled'
 
 # The fixtures: the e2e copies of the decoder's limits match Decode.kt, and the provider lives only in the e2e APK.
-D=$here/../../app/src/main/kotlin/xyz/rycerz/apofis/images/Decode.kt
-F=$e2e/kotlin/xyz/rycerz/apofis/e2e/FixtureImageProvider.kt
+D=$here/../../app/src/main/kotlin/pl/rycerz/apofis/images/Decode.kt
+F=$e2e/kotlin/pl/rycerz/apofis/e2e/FixtureImageProvider.kt
 check "fixtures: MAX_SOURCE_BYTES and MAX_PIXELS in FixtureImageProvider.kt equal Decode.kt's" \
   '(for c in "const val MAX_SOURCE_BYTES = 25L * 1024 * 1024" "const val MAX_PIXELS = 64_000_000L"; do grep -qF -- "$c" "$D" && grep -qF -- "$c" "$F" || exit 1; done)'
 check "fixtures: the provider is in the e2e manifest only, not exported, granting URI permissions" \
-  'tr -s " \n" "  " <"$e2e/AndroidManifest.xml" | grep -qF "<provider android:name=\".FixtureImageProvider\" android:authorities=\"xyz.rycerz.apofis.e2e.fixtures\" android:exported=\"false\" android:grantUriPermissions=\"true\" />" &&
+  'tr -s " \n" "  " <"$e2e/AndroidManifest.xml" | grep -qF "<provider android:name=\".FixtureImageProvider\" android:authorities=\"pl.rycerz.apofis.e2e.fixtures\" android:exported=\"false\" android:grantUriPermissions=\"true\" />" &&
    ! grep -qE "FixtureImageProvider|apofis\.e2e\.fixtures" "$here"/../../app/src/*/AndroidManifest.xml'
 
 # 16. Milestone 5: --m5-model, its own ledger, the readiness gate, the kept chat and the verdict.
