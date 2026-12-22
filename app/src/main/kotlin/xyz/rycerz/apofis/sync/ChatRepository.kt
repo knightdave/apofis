@@ -550,7 +550,7 @@ class ChatRepository(
      * [SessionEntity.createStarted] written first, under the lock and before its request, so it is never taken for one
      * that was never sent, after a restart as before. [update], [changeChoice] and [replaceEmptyLocal] read the row
      * inside a transaction, so no stale copy of it is written back over the deletion; a refresh writes server rows only.
-     * [afterDelete] runs once the chat's rows are gone.
+     * [afterDelete] runs once the chat's rows are gone, also when the caller is cancelled.
      */
     suspend fun deleteNeverSent(sessionKey: String, replacement: String? = null): Boolean {
         return deleteNeverSent(sessionKey, replacement, skip = null) != null
@@ -563,29 +563,33 @@ class ChatRepository(
     private suspend fun deleteNeverSent(sessionKey: String, replacement: String?, skip: ((String) -> Boolean)?): String? {
         requireAppKey(sessionKey)
         require(replacement != sessionKey) { "the replacement is the deleted chat" }
-        val result = decision.withLock {
-            withContext(NonCancellable) {
-                val committed = db.withTransaction {
-                    ensureOpen()
-                    val row = sessionDao.get(sessionKey) ?: return@withTransaction null
-                    if (row.existsOnServer || row.createStarted || db.messageDao().hasRows(sessionKey) ||
-                        db.pendingSendDao().rows(sessionKey).isNotEmpty() || db.activeRunDao().allForSession(sessionKey).isNotEmpty()
-                    ) return@withTransaction null
-                    sessionDao.delete(sessionKey)
-                    val destination = when {
-                        replacement != null -> replacement.also { sessionDao.insertNew(freshSession(it)) }
-                        skip != null -> localLanding(sessionKey, skip)
-                        else -> sessionKey
+        var committed: String? = null
+        try {
+            decision.withLock {
+                withContext(NonCancellable) {
+                    committed = db.withTransaction {
+                        ensureOpen()
+                        val row = sessionDao.get(sessionKey) ?: return@withTransaction null
+                        if (row.existsOnServer || row.createStarted || db.messageDao().hasRows(sessionKey) ||
+                            db.pendingSendDao().rows(sessionKey).isNotEmpty() || db.activeRunDao().allForSession(sessionKey).isNotEmpty()
+                        ) return@withTransaction null
+                        sessionDao.delete(sessionKey)
+                        val destination = when {
+                            replacement != null -> replacement.also { sessionDao.insertNew(freshSession(it)) }
+                            skip != null -> localLanding(sessionKey, skip)
+                            else -> sessionKey
+                        }
+                        ensureOpen()
+                        destination
                     }
-                    ensureOpen()
-                    destination
+                    if (committed != null && (replacement != null || skip != null)) landingGeneration++
                 }
-                if (committed != null && (replacement != null || skip != null)) landingGeneration++
-                committed
             }
+        } finally {
+            // Room's transaction coroutine can end after this block: withContext then throws to a cancelled caller, after the commit.
+            if (committed != null) afterDelete()
         }
-        if (result != null) afterDelete()
-        return result
+        return committed
     }
 
     /** Inside the victim's writer transaction. Later memory protection must leave a rejected row exactly as it was. */
