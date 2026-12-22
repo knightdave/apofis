@@ -313,15 +313,15 @@ class DrawerViewModel(
             try {
                 ops.withLock {
                     if (selectedFlow.value != null) return@withLock
-                    val restored = lastChat?.takeIf { !isProvisional(it) && usable(it) && !isProvisional(it) }
-                    val chosen = restored ?: newestHistory()
+                    val chosen = if (connection.fresh) null else lastChat?.takeIf { !isProvisional(it) && usable(it) && !isProvisional(it) } ?: newestHistory()
                     if (chosen == null) {
                         openBlank()
-                        return@withLock
+                    } else {
+                        firstShown.await()
+                        check(connection.isOpen) { "closed" }
+                        selectedFlow.value = chosen
                     }
-                    firstShown.await()
-                    check(connection.isOpen) { "closed" }
-                    selectedFlow.value = chosen
+                    connection.fresh = false
                 }
             } catch (e: CancellationException) {
                 throw e

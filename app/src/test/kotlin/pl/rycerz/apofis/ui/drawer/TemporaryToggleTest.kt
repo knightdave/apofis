@@ -582,6 +582,7 @@ class TemporaryToggleTest : TemporaryFixture() {
         }
         container.preferences.lastChat = lastChat
         val conn = container.connected()!!
+        conn.fresh = false // that chat was opened
         val counting = object : Haptics {
             override fun light() = Unit
             override fun selection() {
