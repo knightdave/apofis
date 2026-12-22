@@ -233,6 +233,7 @@ class OtherReadTest {
 
     @Test
     fun theTransportRefusesAnUnboundedBudget() = runBlocking<Unit> {
+        assertEquals("the reader's limit is not 16 MiB", 16L * 1024 * 1024, READ_BUDGET_BYTES)
         g.route(target(0), messages(3))
         val raised = runCatching { reads.page(ref, ref.lease, 0, READ_BUDGET_BYTES + 1) }.exceptionOrNull()
         assertTrue("the transport accepted a bound its caller raised", raised is IllegalArgumentException)
