@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "xyz.rycerz.apofis.e2e"
+    namespace = "pl.rycerz.apofis.e2e"
     compileSdk {
         version = release(libs.versions.compileSdk.get().toInt()) {
             minorApiLevel = libs.versions.compileSdkMinor.get().toInt()

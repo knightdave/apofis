@@ -97,7 +97,7 @@ A run made by the workflow from before the released marker existed deletes the l
    "$ANDROID_HOME/build-tools/<build-tools>/aapt2" dump badging apofis-<version>.apk | head -1
    ```
 
-   The badging shows package `xyz.rycerz.apofis`, `versionName='<version>'` and the versionCode N of step 1. `<build-tools>` is the `build_tools` value that `scripts/sdk-versions.sh` prints.
+   The badging shows package `pl.rycerz.apofis`, `versionName='<version>'` and the versionCode N of step 1. `<build-tools>` is the `build_tools` value that `scripts/sdk-versions.sh` prints.
 
 ## Releases with the picture add-on
 
@@ -158,7 +158,7 @@ controller confirms that the pre-release exists before the handoff.
 ### Checking the downloaded candidate APK
 
 As under "Verify" for a release, `scripts/check-signing-cert.sh` must pass on the downloaded
-candidate APK, and `aapt2 dump badging` must show package `xyz.rycerz.apofis`, the expected
+candidate APK, and `aapt2 dump badging` must show package `pl.rycerz.apofis`, the expected
 versionName and versionCode `<N>`.
 
 ### The version

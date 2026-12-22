@@ -275,20 +275,20 @@ pin_fresh() {
     pin_n=$((pin_n + 1)); p="$tmp/pin$pin_n"
     git init -q "$p"
     mkdir -p "$p/app/src/main/res/values" "$p/server/apofis-media" \
-        "$p/app/src/main/kotlin/xyz/rycerz/apofis/media"
+        "$p/app/src/main/kotlin/pl/rycerz/apofis/media"
     pin_xml="$p/app/src/main/res/values/strings.xml"
     pin_manifest="$p/server/apofis-media/plugin.yaml"
     pin_init="$p/server/apofis-media/__init__.py"
     pin_core="$p/server/apofis-media/media_core.py"
-    pin_kotlin="$p/app/src/main/kotlin/xyz/rycerz/apofis/media/AddonStatus.kt"
+    pin_kotlin="$p/app/src/main/kotlin/pl/rycerz/apofis/media/AddonStatus.kt"
     pin_lines "$pin_xml" '<resources>' \
         '    <string name="settings_source_url" translatable="false">https://github.com/knightdave/apofis</string>' \
         '</resources>'
     pin_lines "$pin_manifest" 'name: apofis-media' 'version: 1.0.0' 'kind: standalone'
     pin_lines "$pin_init" 'def register(ctx):' '    pass'
     pin_lines "$pin_core" 'PROTOCOL = 1'
-    pin_lines "$pin_kotlin" 'package xyz.rycerz.apofis.media' '' \
-        'import xyz.rycerz.apofis.images.ImageFormat' '' \
+    pin_lines "$pin_kotlin" 'package pl.rycerz.apofis.media' '' \
+        'import pl.rycerz.apofis.images.ImageFormat' '' \
         '/** The protocol this app speaks. */' 'const val APP_PROTOCOL = 1' '' \
         '/** The status of the add-on. */' 'enum class AddonStatus { READY, ERROR }' \
         'data class AddonLimits(val format: ImageFormat)'

@@ -141,7 +141,7 @@ body: 409 `idempotency_key_conflict` (`run_idempotency_conflict_409.json`).
 
 Apofis also sends the optional `instructions` field. Its value is one of two fixed texts, named
 `RUN_INSTRUCTIONS` and `RUN_INSTRUCTIONS_READY` in
-`app/src/main/kotlin/xyz/rycerz/apofis/api/RunBody.kt`; the texts themselves are not repeated here.
+`app/src/main/kotlin/pl/rycerz/apofis/api/RunBody.kt`; the texts themselves are not repeated here.
 Apofis chooses the value once when it stores a new send and replays that same value unchanged.
 Hermes reads the field in `gateway/platforms/api_server_runs.py:447-481`. On the normal agent path,
 it passes the field as the run's ephemeral system prompt (`api_server_runs.py:825`), and
@@ -429,7 +429,7 @@ add-on.
 ### Version rule
 
 `protocol` is an integer. The app supports exactly `APP_PROTOCOL = 1`, declared in
-`app/src/main/kotlin/xyz/rycerz/apofis/media/AddonStatus.kt`; the plugin declares `PROTOCOL = 1`
+`app/src/main/kotlin/pl/rycerz/apofis/media/AddonStatus.kt`; the plugin declares `PROTOCOL = 1`
 in `server/apofis-media/media_core.py`. A change the app cannot ignore, such as a route, a field's
 meaning or the fence, raises the protocol. Added fields keep it because the app ignores unknown
 fields.

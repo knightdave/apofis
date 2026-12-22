@@ -83,7 +83,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-check
       # The rest of the suite needs the debug-only Compose test host.
-      - run: ./gradlew --build-cache testReleaseUnitTest --rerun --tests 'xyz.rycerz.apofis.push.ReleasePolicyTest'
+      - run: ./gradlew --build-cache testReleaseUnitTest --rerun --tests 'pl.rycerz.apofis.push.ReleasePolicyTest'
 
   # Keep the required status and release dependency. A skipped or cancelled job is not a pass.
   check:
