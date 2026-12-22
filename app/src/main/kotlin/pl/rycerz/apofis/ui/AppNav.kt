@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.lifecycle.ViewModelStoreOwner
@@ -192,6 +193,9 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
     val share by container.pendingShare.collectAsState()
     var showArchived by rememberSaveable { mutableStateOf(false) }
     val drawerState = rememberPushDrawerState()
+    // Held here, not in the lists: the read-only page takes the place of the drawer or Archived, and Back returns to the same row.
+    val drawerList = key(conn) { rememberLazyListState() }
+    val archivedList = key(conn, showArchived) { rememberLazyListState() } // Archived opened anew starts at its top
     val scope = rememberCoroutineScope()
     /** A tap on an Other row opens the page only on a current decision of the graph's authority: a stale row whose offer was withdrawn, or whose id an own row now claims, opens nothing. */
     val openOther: (OtherRef) -> Unit = { ref -> scope.launch { if (conn.others.admission.confirm(ref, ref.lease)) reader.open(ref) } }
@@ -229,7 +233,7 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
             }
         } else if (showArchived) {
             BackHandler { showArchived = false }
-            ArchivedScreen(archived, open, onBack = { showArchived = false }, onOpenOther = openOther)
+            ArchivedScreen(archived, open, onBack = { showArchived = false }, onOpenOther = openOther, list = archivedList)
         } else {
             PushDrawer(
                 drawerState,
@@ -249,6 +253,7 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
                         onSettings = onSettings,
                         onOpenOther = openOther,
                         transientSearch = drawer.othersEnabled,
+                        list = drawerList,
                     )
                 },
                 onOpening = drawer::onOpen,
