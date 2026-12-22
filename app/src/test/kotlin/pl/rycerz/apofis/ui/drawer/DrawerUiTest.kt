@@ -1225,6 +1225,19 @@ class DrawerUiTest {
         rule.onNodeWithContentDescription("Open chat list").assertIsFocused()
     }
 
+    /** Opening focuses the panel, so no keyboard comes up; a finger on the search focuses it. */
+    @Test
+    fun aTapFocusesTheSearch() {
+        show()
+        runCode { state.open() }
+        settled()
+        val search = rule.onNodeWithContentDescription("Search chats")
+        search.assertIsNotFocused()
+        search.performTouchInput { click() }
+        settled()
+        search.assertIsFocused()
+    }
+
     /** With focus inside the panel (the search field), a part-way drag that snaps back open leaves it there. */
     @Test
     fun snappingBackOpenKeepsFocusInThePanel() {

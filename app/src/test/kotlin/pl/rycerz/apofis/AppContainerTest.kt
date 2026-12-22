@@ -182,6 +182,17 @@ class AppContainerTest {
     }
 
     @Test
+    fun onlyAServerWithoutACacheStartsFresh() = runTest {
+        container.connect(A)
+        assertTrue("the first server", container.connected()!!.fresh)
+        container.connect(A.copy(apiKey = "key-a2"))
+        assertFalse("a new key keeps the cache", container.connected()!!.fresh)
+        assertFalse("a restart keeps the cache", AppContainer(app, store) { db }.connected()!!.fresh)
+        container.connect(B)
+        assertTrue("another server", container.connected()!!.fresh)
+    }
+
+    @Test
     fun switchToAnotherServerLeavesNoAgentFile() = runTest {
         val requests = Collections.synchronizedList(mutableListOf<String>())
         val serverA = recordingServer(requests)

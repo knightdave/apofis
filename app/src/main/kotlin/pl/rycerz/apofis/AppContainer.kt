@@ -115,6 +115,8 @@ class Connected internal constructor(
     val thumbs: ThumbCache = ThumbCache(),
     /** This connection's admission authority for other clients' chats: in memory, closed with the connection. */
     val others: OtherIndex = OtherIndex(db),
+    /** Nothing of this server was cached when it was connected and no chat was opened since: the first one is new, however early the list arrives. */
+    @Volatile internal var fresh: Boolean = false,
 ) {
     private val liveApi = api
 
@@ -557,7 +559,8 @@ class AppContainer(
                 // Only now, under the new epoch, push work: the local job unregisters the old registration (never this
                 // switch itself) and registers anew; the switch does not claim a revocation it has not done.
                 runCatching { PublishWorker.recover(app, pushStore) }.onFailure(::logFailure)
-                if (cachePrefs.getString(CACHE_URL, null) != c.baseUrl) {
+                val fresh = cachePrefs.getString(CACHE_URL, null) != c.baseUrl
+                if (fresh) {
                     commitOrThrow(cachePrefs.edit().remove(CACHE_URL))
                     withRepositoryLock {
                         // Not clearAllTables(): it commits the deletes, then can fail in VACUUM before the composer is cleared.
@@ -576,7 +579,7 @@ class AppContainer(
                     quarantineAttemptedSends(db)
                 }
                 if (!credentials.save(c)) throw IOException("credentials not written")
-                next = build(c)
+                next = build(c, fresh)
                 commitOrThrow(cachePrefs.edit().putString(CACHE_URL, c.baseUrl))
                 commitOrThrow(cachePrefs.edit().remove(SWITCH_MARKER))
                 publish(next)
@@ -664,7 +667,7 @@ class AppContainer(
         if (!editor.commit()) throw IOException("preferences not written")
     }
 
-    private fun build(c: Credentials): Connected {
+    private fun build(c: Credentials, fresh: Boolean = false): Connected {
         val open = AtomicBoolean(true)
         // Every request of a closed instance fails here, so a retained repository or follower cannot reach any server.
         val client = HermesApi.defaultClient().newBuilder()
@@ -697,7 +700,7 @@ class AppContainer(
         return Connected(c, api, db, repo, queue, follower, open, runScope, composer, generation, imageStore, {
             startup.join() // the start-up sweep of decode temps finishes before the first conversion makes one
             convertImage(it)
-        }, others = others).also { connected = it }
+        }, others = others, fresh = fresh).also { connected = it }
     }
 }
 

@@ -435,6 +435,22 @@ class DrawerViewModelTest {
         assertEquals("history first", "apofis-a", vm.selected.value)
     }
 
+    /** The first list refresh can store the history before the drawer reads it: that must not decide the first chat. */
+    @Test
+    fun aFreshConnectionStartsWithANewChat() = runTest {
+        onTestScheduler()
+        addSession("apofis-a", "Trip", active = t)
+        connected.fresh = true
+        val vm = vm("apofis-a") // stored before the switch; the same server can have it under another address
+        advanceUntilIdle()
+        val first = vm.selected.value!!
+        assertEquals("the first chat is new", listOf(first), db.sessionDao().pristineKeys())
+        assertEquals(setOf("apofis-a", first), keys())
+        val later = vm(into = ViewModelStore())
+        advanceUntilIdle()
+        assertEquals("only the first chat of the connection", "apofis-a", later.selected.value)
+    }
+
     @Test
     fun startupWithNoHistoryReusesTheNewestBlank() = runTest {
         onTestScheduler()
