@@ -264,7 +264,7 @@ contacts ntfy.sh or any other push host.
   (checked; it also stops the process) before airplane mode goes off, so nothing it did can reach the server on a
   reconnect. On the build host `--m4` fails when the session journal holds any line at all.
 - **The share fixtures.** The e2e APK serves three generated PNGs from `FixtureImageProvider` (authority
-  `xyz.rycerz.apofis.e2e.fixtures`, not exported, `grantUriPermissions`): 640 x 480 for the caption shares, 8001 x 8000
+  `pl.rycerz.apofis.e2e.fixtures`, not exported, `grantUriPermissions`): 640 x 480 for the caption shares, 8001 x 8000
   (64,008,000 pixels, one row past the decoder's cap) and 8000 x 8000 (exactly the cap). They are solid 1-bit grayscale
   PNGs of a few kilobytes, written by a streaming encoder, never through a Bitmap; `pixelCapJustOverRefused` first checks
   through its own resolver that both large ones are within the byte cap and sized as named. The tests share them with
