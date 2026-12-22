@@ -19,8 +19,10 @@ import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.ComposeUiTestConfig
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
@@ -29,6 +31,7 @@ import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.v2.createComposeRule as createQueuedComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToKey
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
@@ -110,6 +113,7 @@ import pl.rycerz.apofis.sync.envelope
 import pl.rycerz.apofis.sync.isTemporaryKey
 import pl.rycerz.apofis.sync.jsonResponse
 import pl.rycerz.apofis.sync.listRow
+import pl.rycerz.apofis.sync.otherKey
 import pl.rycerz.apofis.sync.page
 import pl.rycerz.apofis.sync.withCleanup
 import pl.rycerz.apofis.ui.ChatRoute
@@ -814,6 +818,64 @@ class OtherRouteTest : ReaderRouteFixture() {
         openAndRead(graph)
         leaveBack()
         waitFor("Back did not return to Archived") { displayed(hasText(string(R.string.archived_title))) }
+    }
+
+    // ---- the place in the list
+
+    private val panel = hasTestTag("drawer.panel")
+    private val firstRow = hasText("Filler 0") and hasClickAction()
+    private val farRow = hasText("Backup notes") and hasClickAction()
+
+    /** The list with tip-f after forty more recent chats of other clients: its row comes last, several screens below the first. */
+    private fun longList(archived: Boolean) = listRoute(
+        *Array(40) { listRow("cli_$it", title = "Filler $it", pinned = archived, archived = archived, lastActive = 100.0 - it) },
+        listRow("tip-f", title = "Backup notes", pinned = archived, archived = archived),
+    )
+
+    private fun openArchived() {
+        waitFor("setup: the drawer shows no Archived row") { panelOpen() }
+        rule.onNode(hasText(string(R.string.drawer_archived)) and hasClickAction()).performClick()
+        waitFor("setup: Archived did not open") { displayed(hasText(string(R.string.archived_title))) }
+    }
+
+    /** Scrolls [list] from its top to tip-f's row, taps the row itself, waits for its page and leaves the page by Back. */
+    private fun readTheFarRowAndGoBack(list: SemanticsMatcher) {
+        waitFor("setup: the list does not start at its first row") { displayed(firstRow) }
+        rule.onNode(list).performScrollToKey(otherKey("tip-f"))
+        rule.waitForIdle()
+        assertTrue("setup: the list is not scrolled to the far row alone", displayed(farRow) && !displayed(firstRow))
+        rule.onNode(farRow).performClick()
+        waitFor("setup: the tapped row's page was not shown") { displayed(hasTestTag("reply:r4/b1/c0"), unmerged = true) }
+        leaveBack()
+    }
+
+    @Test
+    fun backKeepsThePlaceInTheDrawer() {
+        longList(archived = false)
+        connect()
+        compose()
+        waitSelected()
+        openPanel()
+        readTheFarRowAndGoBack(hasScrollToKeyAction() and hasAnyAncestor(panel))
+        waitFor("setup: Back did not return to the open panel") { count(panel and SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)) == 1 }
+        assertTrue("the drawer lost its place", displayed(farRow and hasAnyAncestor(panel)))
+    }
+
+    /** Archived keeps its place while a page covers it, and starts at its top once it was left. */
+    @Test
+    fun backKeepsThePlaceInArchived() {
+        longList(archived = true)
+        connect()
+        compose()
+        waitSelected()
+        openPanel()
+        openArchived()
+        readTheFarRowAndGoBack(hasScrollToKeyAction())
+        waitFor("setup: Back did not return to Archived") { displayed(hasText(string(R.string.archived_title))) }
+        assertTrue("Archived lost its place", displayed(farRow))
+        back().performClick()
+        openArchived()
+        assertTrue("Archived opened anew does not start at its top", displayed(firstRow))
     }
 
     /** A notification tap for [key] at the current epoch, as the notifier builds it. */
