@@ -211,6 +211,26 @@ class StreamingUiTest {
         assertEquals(long, shown("live"))
     }
 
+    /** The ordinary end of a reply: its stored text is exactly the live text, of which only a part was revealed so far. */
+    @Test
+    fun aFinishedRunShowsItsWholeTextAtOnce() {
+        var items by mutableStateOf(liveItems("Start"))
+        var live by mutableStateOf<LiveReply?>(run("A", "Start"))
+        rule.setContent { Themed { Messages(items, live) } }
+        frame()
+        val long = "Start" + letters.repeat(80)
+        items = liveItems(long)
+        live = run("A", long)
+        frame(5)
+        assertTrue("setup: the whole text was revealed before the run ended", shown("live").length < long.length)
+        items = listOf(AssistantReply("live", emptyList(), long, FIXED_NOW))
+        live = null
+        frame()
+        assertEquals("a finished reply is not whole on the next frame", long, shown("live"))
+        frame(30)
+        assertEquals("a finished reply did not stay whole", long, shown("live"))
+    }
+
     @Test
     fun aStoppedRunShowsItsWholeStoredTextAtOnce() {
         var items by mutableStateOf(liveItems("Start"))

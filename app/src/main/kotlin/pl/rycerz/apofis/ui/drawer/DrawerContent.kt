@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -29,6 +31,7 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -88,6 +91,11 @@ internal fun drawerKey(row: DrawerRow): String = when (row) {
     is DrawerRow.Header -> "header:${row.label}"
 }
 
+/** Rows are keyed, so a list keeps its first row in place and a row that arrives above it stays out of view. A list that stands at its top stays there instead. */
+internal fun LazyListState.keepTop() {
+    if (firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0 && !isScrollInProgress) requestScrollToItem(0)
+}
+
 /**
  * The drawer body: search, a new-chat entry, the grouped chats, an "Archived" row when there are archived chats, and
  * the Settings footer. With no chats at all only the new-chat entry and the footer show.
@@ -106,6 +114,7 @@ fun DrawerContent(
     modifier: Modifier = Modifier,
     onOpenOther: (OtherRef) -> Unit = {},
     transientSearch: Boolean = false,
+    list: LazyListState = rememberLazyListState(),
 ) {
     val empty = rows.isEmpty() && query.isEmpty() && !hasArchived
     val minList = with(LocalDensity.current) { (48 * fontScale).dp.roundToPx() } // one row at the current text size
@@ -137,7 +146,7 @@ fun DrawerContent(
                     if (!empty) SearchField(query, onQuery, transient = transientSearch)
                     Box(Modifier.padding(top = 8.dp)) { IconRow(R.drawable.lucide_square_pen, stringResource(R.string.drawer_new_chat), onNewChat) }
                 }
-                ChatList(rows, query, hasArchived, actions, onArchived, onOpenOther, lazy = !short)
+                ChatList(rows, query, hasArchived, actions, onArchived, onOpenOther, list, lazy = !short)
                 val surface = MaterialTheme.colorScheme.surface
                 Box(
                     Modifier
@@ -170,7 +179,7 @@ fun DrawerContent(
 
 /** The rows: a lazy list of their own, or ([lazy] false, a short window) plain rows inside the panel's one scroll. */
 @Composable
-private fun ChatList(rows: List<DrawerRow>, query: String, hasArchived: Boolean, actions: DrawerActions, onArchived: () -> Unit, onOpenOther: (OtherRef) -> Unit, lazy: Boolean) {
+private fun ChatList(rows: List<DrawerRow>, query: String, hasArchived: Boolean, actions: DrawerActions, onArchived: () -> Unit, onOpenOther: (OtherRef) -> Unit, list: LazyListState, lazy: Boolean) {
     var pinned = false
     val labelled = rows.map { row ->
         if (row is DrawerRow.Header) pinned = row.label == GroupLabel.Pinned
@@ -207,7 +216,8 @@ private fun ChatList(rows: List<DrawerRow>, query: String, hasArchived: Boolean,
     }
     val showNoMatch = query.isNotEmpty() && rows.isEmpty()
     if (lazy) {
-        LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        SideEffect { list.keepTop() }
+        LazyColumn(state = list, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             items(labelled, key = { (r, _) -> keyOf(r) }) { (r, isPinned) -> row(r, isPinned) }
             if (showNoMatch) item { noMatch() }
             if (hasArchived) item(key = "archived") { archived() }

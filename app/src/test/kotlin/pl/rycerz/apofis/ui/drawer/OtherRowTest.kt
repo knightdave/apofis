@@ -27,6 +27,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.v2.createComposeRule as createQueuedComposeRule
 import androidx.compose.ui.test.performClick
@@ -320,6 +321,21 @@ class OtherRowTest {
         showDrawer(colliding, hasArchived = true)
         assertEquals("setup: the short layout was not used", 0, rule.onAllNodes(hasScrollToKeyAction()).fetchSemanticsNodes().size)
         assertEveryRowExists()
+    }
+
+    // ---- a row that arrives above the others
+
+    /** Archived at the top of forty rows, about three times what it shows at once, shows the row that arrives there. */
+    @Test
+    fun rowsThatArriveAboveTheTopOfArchivedAreShown() {
+        val older = (1..40).map { chat("apofis-r$it", "Archived chat $it") }
+        var chats by mutableStateOf<List<DrawerRow>>(older)
+        fun shown(title: String) = rule.onNode(hasText(title) and hasClickAction()).isDisplayed()
+        show(null) { ArchivedScreen(chats, RecordingActions(), onBack = {}) }
+        assertTrue("setup: Archived is not at the top of a list longer than itself", shown("Archived chat 1") && !shown("Archived chat 40"))
+        rule.runOnUiThread { chats = listOf(chat("apofis-new", "New archived chat")) + older }
+        rule.waitForIdle()
+        assertTrue("the new row is out of view above the top of Archived", shown("New archived chat"))
     }
 
     // ---- the saved state

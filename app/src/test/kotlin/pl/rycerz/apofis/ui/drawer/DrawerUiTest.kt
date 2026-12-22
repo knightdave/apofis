@@ -49,6 +49,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -62,6 +63,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
@@ -1616,5 +1618,40 @@ class DrawerUiTest {
         rule.setContent { Drawer(PushDrawerValue.Open, false, LayoutDirection.Ltr, 1f, drawerOf(groups), chatContent) }
         frames(2)
         for (label in listOf("Przypięte", "Dzisiaj", "Ostatni tydzień", "Starsze")) rule.onNodeWithText(label).assert(isHeading())
+    }
+
+    // ---- rows that arrive above the others ----
+
+    /** Forty own chats of last week, more than three times what the panel shows at once. */
+    private val older = listOf(DrawerRow.Header(GroupLabel.LastWeek)) + (1..40).map { DrawerRow.Chat("apofis-$it", "Chat number $it", selected = false, running = false, needsInput = false) }
+    private var listed by mutableStateOf<List<DrawerRow>>(older)
+
+    /** Today's first chat arrives, with its header, above every row. */
+    private fun todayArrives() {
+        listed = listOf(DrawerRow.Header(GroupLabel.Today), DrawerRow.Chat("apofis-new", "Chat of today", selected = false, running = false, needsInput = false)) + older
+        frames(3)
+    }
+
+    /** Whether the panel shows [text]; the chat behind it has a "Today" of its own. */
+    private fun inPanel(text: String) = rule.onNode(hasText(text) and hasAnyAncestor(hasTestTag("drawer.panel"))).isDisplayed()
+
+    /** A list that stands at its top shows what arrives there. */
+    @Test
+    fun rowsThatArriveAboveTheTopOfTheDrawerAreShown() {
+        show(PushDrawerValue.Open, drawer = { drawerOf(listed)() })
+        assertTrue("setup: the panel is not at the top of a list longer than itself", inPanel("Last week") && inPanel("Chat number 1") && !inPanel("Chat number 40"))
+        todayArrives()
+        assertTrue("the new rows are out of view above the top", inPanel("Today") && inPanel("Chat of today"))
+    }
+
+    /** Someone who reads further down stays where they are. */
+    @Test
+    fun aScrolledDrawerKeepsItsPlaceWhenRowsArrive() {
+        show(PushDrawerValue.Open, drawer = { drawerOf(listed)() })
+        rule.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("drawer.panel"))).performScrollToIndex(20)
+        frames(2)
+        assertTrue("setup: the list is not scrolled to its twentieth chat", inPanel("Chat number 20") && !inPanel("Chat number 1"))
+        todayArrives()
+        assertTrue("a scrolled list was moved", inPanel("Chat number 20") && !inPanel("Chat of today"))
     }
 }
