@@ -211,7 +211,10 @@ fun ChatScreen(
                             linkFailed = linkFailed,
                             onSent = { toEnd ->
                                 linkFailed = false
-                                if (toEnd) follow.following = true
+                                if (toEnd) {
+                                    follow.following = true
+                                    scope.launch { listState.scrollToItem(0) } // ends a fling that is still running
+                                }
                             },
                             enterToSend = enterToSend,
                             onAttach = attach,

@@ -53,6 +53,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import pl.rycerz.apofis.chat.DraftImage
 import pl.rycerz.apofis.chat.Question
 import pl.rycerz.apofis.api.PendingControl
 import pl.rycerz.apofis.chat.AssistantReply
@@ -328,6 +329,24 @@ class ChromeLayoutTest {
         insets(ime = 720)
         insets()
         assertTrue(bounds(hasTestTag("composer.send")).height >= px(48) - 0.5f)
+    }
+
+    /** As the keyboard takes the window: a photo is there whole (its Remove has 48 dp) or not at all, and Expand never lies over Send. */
+    @Test
+    fun aPhotoIsWholeOrAbsentAndExpandNeverCoversSend() {
+        show(withDraft(chat(failed), 3).copy(images = listOf(DraftImage(1, null, failed = true))))
+        val seen = HashSet<Boolean>()
+        for (ime in 0..1360 step 40) {
+            insets(ime = ime)
+            fun placed(m: SemanticsMatcher) = nodes(m).filter { it.layoutInfo.isPlaced }.map { it.unclipped() }
+            val field = placed(hasTestTag("composer.field")).single()
+            val photo = placed(hasContentDescription("Remove image"))
+            seen += photo.isNotEmpty()
+            assertTrue("$ime photo $photo field $field", photo.all { it.height >= px(48) - 0.5f && it.top >= -0.5f && it.bottom <= field.top + 0.5f })
+            val send = placed(hasTestTag("composer.send")).single()
+            assertTrue("$ime expand", placed(hasContentDescription("Expand the editor")).all { it.bottom <= send.top + 0.5f })
+        }
+        assertEquals("both seen", setOf(true, false), seen)
     }
 
     @Test

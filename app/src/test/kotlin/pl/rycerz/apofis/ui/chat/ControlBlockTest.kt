@@ -155,6 +155,20 @@ class ControlBlockTest {
     }
 
     @Test
+    fun aPressBegunTooEarlyAnswersNothingHoweverLateItIsLifted() {
+        rule.mainClock.autoAdvance = false
+        guarded({ PendingControl("approval", "ctl_a", 1, "rm a", null) })
+        advance(200)
+        rule.onNodeWithText("Allow once").performTouchInput { down(center) }
+        advance(300)
+        rule.onNodeWithText("Allow once").performTouchInput { up() }
+        advance(16)
+        assertTrue("$choices", choices.isEmpty())
+        rule.onNodeWithText("Allow once").performClick() // a fresh press
+        assertEquals(1, choices.size)
+    }
+
+    @Test
     fun aPressThatBeganBeforeTheSuccessorNeverAnswersIt() {
         rule.mainClock.autoAdvance = false
         var n = 0

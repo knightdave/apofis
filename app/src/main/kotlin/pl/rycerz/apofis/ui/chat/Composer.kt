@@ -262,6 +262,10 @@ internal fun Composer(
                 }
             }
             Box((if (open) Modifier.weight(1f) else Modifier).fillMaxWidth().heightIn(min = row)) {
+                // First, so that a hardware keyboard goes from left to right.
+                ApofisIconButton(onClick = onAttach, contentDescription = stringResource(R.string.chat_attach), modifier = Modifier.align(Alignment.BottomStart), enabled = attachEnabled, visualSize = 24.dp) {
+                    Icon(painterResource(R.drawable.lucide_plus), null, Modifier.size(20.dp), tint = colors.muted)
+                }
                 // The text starts right of Plus, and moves to the card's start as the second line comes.
                 val start = if (secondLine) FIELD_INSET else 48.dp
                 DraftField(
@@ -285,10 +289,7 @@ internal fun Composer(
                 }
                 Row(Modifier.align(Alignment.BottomEnd)) {
                     if (stopBeside) RoundButton(R.drawable.lucide_square, R.string.chat_stop, enabled = true, filled = false, tag = STOP_TAG, onClick = onStop)
-                    PrimaryButton(mode, busy || mode == ComposerMode.ANSWER && draft.isBlank(), submit, onStop = { if (settled()) onStop() })
-                }
-                ApofisIconButton(onClick = onAttach, contentDescription = stringResource(R.string.chat_attach), modifier = Modifier.align(Alignment.BottomStart), enabled = attachEnabled, visualSize = 24.dp) {
-                    Icon(painterResource(R.drawable.lucide_plus), null, Modifier.size(20.dp), tint = colors.muted)
+                    PrimaryButton(mode, busy || mode == ComposerMode.ANSWER && draft.isBlank(), settled, submit, onStop = { if (settled()) onStop() })
                 }
                 if (secondLine && model != null) {
                     ModelButton(model, onModel, Modifier.align(Alignment.BottomStart).padding(start = 48.dp, end = actions + FIELD_INSET).graphicsLayer { alpha = progress })
@@ -485,7 +486,7 @@ internal val MARGIN_X = 12.dp // the card's side margin; the slash palette uses 
 
 /** The primary button: Send, Steer, Answer or Stop, one stable control (one focus target, one labelled node) whatever the mode. */
 @Composable
-private fun PrimaryButton(mode: ComposerMode, busy: Boolean, submit: () -> Unit, onStop: () -> Unit) {
+private fun PrimaryButton(mode: ComposerMode, busy: Boolean, settled: () -> Boolean, submit: () -> Unit, onStop: () -> Unit) {
     val stop = mode == ComposerMode.STOP
     val label = when (mode) {
         ComposerMode.STEER -> R.string.chat_steer
@@ -499,6 +500,7 @@ private fun PrimaryButton(mode: ComposerMode, busy: Boolean, submit: () -> Unit,
         label,
         enabled = primaryEnabled(mode, busy),
         tag = if (stop) STOP_TAG else SEND_TAG,
+        modifier = if (stop || mode == ComposerMode.ANSWER) Modifier.onlySettled(settled) else Modifier, // these two can appear under a finger
         onClick = if (stop) onStop else submit,
     )
 }

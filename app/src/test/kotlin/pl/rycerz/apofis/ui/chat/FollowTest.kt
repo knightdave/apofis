@@ -15,6 +15,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.test.swipeDown
 import java.time.ZoneOffset
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -185,6 +186,20 @@ class FollowTest {
         val dots = rule.onNode(hasContentDescription("Hermes is replying"), useUnmergedTree = true).fetchSemanticsNode()
         val composerTop = rule.onNode(hasTestTag("chat.bottom"), useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
         assertTrue(dots.positionInRoot.y + dots.size.height <= composerTop)
+    }
+
+    @Test
+    fun aSendDuringAFlingScrollsDownToo() {
+        val base = history.dropLast(1)
+        val idle = ChatUiState("apofis-1", "Follow", StatusLine.IDLE, base, ComposerMode.SEND, "My question", "hermes.example")
+        val set = show(idle)
+        rule.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown(startY = height * 0.3f, endY = height * 0.7f, durationMillis = 60) }
+        frames(3)
+        assertTrue("still moving", list.isScrollInProgress)
+        tapSend()
+        set(idle.copy(draft = "", items = base + UserMessage("new", "My question", steered = false, timestamp = FIXED_NOW, idempotencyKey = "q1", runId = "run_1")))
+        frames(600)
+        assertTrue("${list.firstVisibleItemIndex}", atBottom())
     }
 
     private fun tapSend() {

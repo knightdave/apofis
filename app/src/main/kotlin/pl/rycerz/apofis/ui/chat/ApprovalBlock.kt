@@ -1,5 +1,9 @@
 package pl.rycerz.apofis.ui.chat
 
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import pl.rycerz.apofis.ui.theme.sidewaysScroll
@@ -96,9 +100,9 @@ internal fun ApprovalBlock(control: PendingControl, changed: Boolean, answering:
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Pill(stringResource(R.string.chat_approval_deny), filled = false, enabled = !answering) { choose(ApprovalChoice.DENY) }
+            Pill(stringResource(R.string.chat_approval_deny), filled = false, enabled = !answering, settled) { choose(ApprovalChoice.DENY) }
             if (command != null) {
-                Pill(stringResource(R.string.chat_approval_once), filled = true, enabled = !answering) { choose(ApprovalChoice.ONCE) }
+                Pill(stringResource(R.string.chat_approval_once), filled = true, enabled = !answering, settled) { choose(ApprovalChoice.ONCE) }
                 var menu by rememberSaveable(control.requestId, control.executionGeneration) { mutableStateOf(false) }
                 Box {
                     ApofisIconButton(onClick = { menu = true }, contentDescription = stringResource(R.string.chat_approval_more), enabled = !answering) {
@@ -139,7 +143,7 @@ internal fun ClarifyBlock(control: PendingControl, changed: Boolean, answering: 
                     if (control.multiSelect) {
                         Text(choice, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = CHOICE_LINES, overflow = TextOverflow.Ellipsis)
                     } else {
-                        Pill(choice, filled = false, enabled = !answering, RoundedCornerShape(18.dp), CHOICE_LINES, vertical = 6.dp) {
+                        Pill(choice, filled = false, enabled = !answering, settled, RoundedCornerShape(18.dp), CHOICE_LINES, vertical = 6.dp) {
                             if (settled()) onAnswer(control.requestId, control.executionGeneration, choice) // the exact label
                         }
                     }
@@ -212,12 +216,13 @@ private fun ControlCard(
  * circle-ended pill); an approval keeps horizontal padding only.
  */
 @Composable
-private fun Pill(label: String, filled: Boolean, enabled: Boolean, shape: Shape = CircleShape, maxLines: Int = Int.MAX_VALUE, vertical: Dp = 0.dp, onClick: () -> Unit) {
+private fun Pill(label: String, filled: Boolean, enabled: Boolean, settled: () -> Boolean, shape: Shape = CircleShape, maxLines: Int = Int.MAX_VALUE, vertical: Dp = 0.dp, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     val scheme = MaterialTheme.colorScheme
     Box(
         Modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .onlySettled(settled)
             .clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -237,7 +242,8 @@ private fun Pill(label: String, filled: Boolean, enabled: Boolean, shape: Shape 
 
 /**
  * True once [subject] has been shown for the double-tap interval: the second tap of a double tap must not act on
- * something that has only just appeared. Timed on [LocalAnswerClock].
+ * something that has only just appeared. Timed on [LocalAnswerClock]. Asked when a key or a screen reader clicks; a
+ * touch is judged by its beginning, see [onlySettled].
  */
 @Composable
 internal fun rememberSettled(vararg subject: Any?): () -> Boolean {
@@ -247,5 +253,13 @@ internal fun rememberSettled(vararg subject: Any?): () -> Boolean {
         val since = clock()
         val settled = { clock() - since >= interval }
         settled
+    }
+}
+
+/** A touch that begins before [settled] is no press at all, however late it is lifted. */
+internal fun Modifier.onlySettled(settled: () -> Boolean) = pointerInput(settled) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        if (!settled()) down.consume()
     }
 }

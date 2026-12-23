@@ -184,7 +184,7 @@ interface ChatActions {
     /** Plus with ten photos attached: the limit note instead of a picker. */
     fun onImagesLimit() {}
 
-    /** The chat's picture coordinator, provided to the attachment rows; not an action, so the gate leaves it null. */
+    /** The chat's picture coordinator, provided to the attachment rows. */
     val attachments: Attachments? get() = null
 }
 

@@ -8,6 +8,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -63,6 +64,10 @@ class AnswerGuardTest {
         tick()
         tick(100)
         rule.onNode(hasTestTag(STOP_TAG)).performClick()
+        tick(100)
+        rule.onNode(hasTestTag(STOP_TAG)).performTouchInput { down(center) } // begun early, lifted late
+        tick(200)
+        rule.onNode(hasTestTag(STOP_TAG)).performTouchInput { up() }
         assertEquals(emptyList<String>(), stops)
         tick(400)
         rule.onNode(hasTestTag(STOP_TAG)).performClick()

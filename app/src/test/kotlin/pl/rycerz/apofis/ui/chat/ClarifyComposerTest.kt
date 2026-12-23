@@ -455,6 +455,19 @@ class ClarifyComposerTest {
         sentOnce("Desktop", "q_a")
     }
 
+    /** The question came while somebody was typing: Enter right after it is not meant for it either. */
+    @Test
+    fun aTypedAnswerIsNotSentAtOnce() {
+        val vm = hosted()
+        field().performTextInput("half a sen")
+        draw { fieldText() == "half a sen" }
+        vm.after { primary().performClick() }
+        assertTrue(posts("/clarify").isEmpty())
+        tick(400)
+        vm.after { primary().performClick() }
+        sentOnce("half a sen", "q_a")
+    }
+
     /** A press on A's choice released while B (same labels) is displayed: B never gets it. */
     @Test
     fun choiceForChangedRequestSendsNothing() {
