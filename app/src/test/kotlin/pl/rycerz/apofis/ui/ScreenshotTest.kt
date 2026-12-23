@@ -65,17 +65,6 @@ import androidx.compose.ui.test.performClick
 import pl.rycerz.apofis.chat.Answer
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
-import pl.rycerz.apofis.api.MessageDto
-import pl.rycerz.apofis.chat.buildTranscript
-import pl.rycerz.apofis.sync.OtherEntry
-import pl.rycerz.apofis.sync.OtherLease
-import pl.rycerz.apofis.sync.OtherRef
-import pl.rycerz.apofis.sync.otherKey
-import pl.rycerz.apofis.ui.chat.OtherReaderScreen
-import pl.rycerz.apofis.ui.chat.ReadLife
-import pl.rycerz.apofis.ui.chat.ReadTag
-import pl.rycerz.apofis.ui.chat.ReaderBody
-import pl.rycerz.apofis.ui.chat.ReaderUiState
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -345,19 +334,13 @@ class ScreenshotTest {
     @Test
     fun drawer_groups_dark() = rule.shot("drawer_groups_dark", ThemeMode.DARK) { DrawerOpen(rows(), refreshFailed = true) }
 
-    private fun other(id: String, label: String, active: Double, pinned: Boolean = false) =
-        OtherEntry(OtherRef(id, OtherLease(Any()), otherKey(id)), label, pinned, false, active, active)
-
-    private val others = listOf(
-        other("f_1", "Backup notes", at(0, 10)),
-        other("f_2", "Check the backup job", at(3, 9)),
-        other("f_3", "", at(0, 8)),
-        other("f_4", "Router settings", at(40, 9), pinned = true),
-    )
-
     @Test
     fun drawer_others_light() = rule.shot("drawer_others_light", ThemeMode.LIGHT) {
-        DrawerOpen(groupSessions(sessions, "", "apofis-1", today, utc, others = others, fallback = "Conversation"))
+        val others = listOf(
+            session("f_1", "Backup notes", at(0, 10)), session("f_2", "Check the backup job", at(3, 9)),
+            session("f_3", null, at(0, 8)), session("f_4", "Router settings", at(40, 9), pinned = true),
+        ).map { it.copy(readOnly = true) }
+        DrawerOpen(groupSessions(sessions + others, "", "apofis-1", today, utc))
     }
 
     @Test
@@ -392,26 +375,5 @@ class ScreenshotTest {
     }
 
     @Test
-    fun reader_light() = rule.shot("reader_light", ThemeMode.LIGHT) {
-        OtherReaderScreen(
-            ReaderUiState(
-                "Backup notes",
-                ReaderBody.Shown(
-                    buildTranscript(
-                        listOf(
-                            MessageDto(1, "user", null, "Show the chart\n\n[Image attached at: /x/api_0123456789abcdef0123456789abcdef.jpg]\n[screenshot]", null, null, null, null, FIXED_NOW, null),
-                            MessageDto(2, "assistant", null, "Saved it.\nMEDIA:/tmp/chart.png", null, null, null, null, FIXED_NOW, null),
-                            MessageDto(3, "user", null, "Thanks", null, null, null, null, FIXED_NOW, null),
-                            MessageDto(4, "assistant", null, "- first\n- second\n\nSee https://example.com/notes for more.", null, null, null, null, FIXED_NOW, null),
-                        ),
-                    ),
-                    ReadTag(1, OtherLease(Any()), ReadLife()),
-                ),
-            ),
-            {},
-            {},
-            zone = utc,
-            today = FIXED_TODAY,
-        )
-    }
+    fun chat_read_only() = chatShot("chat_read_only", chat(listOf(question, answer)).copy(title = "Backup notes", readOnly = true), routeButtons = true)
 }
