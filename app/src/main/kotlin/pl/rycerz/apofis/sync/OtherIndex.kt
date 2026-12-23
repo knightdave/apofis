@@ -22,13 +22,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonPrimitive
 import pl.rycerz.apofis.api.SessionDto
 import pl.rycerz.apofis.db.AppDatabase
 import pl.rycerz.apofis.db.SessionEntity
 
-/** One list row as the reader keeps it: compact, never a SessionEntity. [label]: the meaningful title, else the preview's first line (titleFrom), else "". */
+/** One list row as the reader keeps it: compact, never a SessionEntity. */
 internal data class Sighting(
     val id: String, val root: String?, val lineage: List<String>, val source: String,
     val hidden: Boolean, val archived: Boolean, val pinned: Boolean, val child: Boolean, val app: Boolean,
@@ -47,10 +45,9 @@ internal class Seen(var shown: Sighting, var disputed: Boolean, val ids: Mutable
 internal fun SessionDto.sighting() = Sighting(
     id = id, root = lineageRootId, lineage = lineageIds, source = source,
     hidden = hidden, archived = archived, pinned = pinned,
-    child = internalChild.let { it != null && it != JsonNull && it != JsonPrimitive(false) },
+    child = isChild,
     app = isAppSession(copy(hidden = false, lineageIds = emptyList())) && lineageIds.none(::isReservedId),
-    // The image-only hint title is no title (ChatRepository toEntity's rule), and the stub rule counts it as none.
-    label = title?.takeUnless { it.startsWith("[Image attached") }?.takeIf { it.isNotBlank() } ?: titleFrom(preview.orEmpty()),
+    label = label(),
     messageCount = messageCount, startedAt = startedAt, lastActive = lastActive,
 )
 

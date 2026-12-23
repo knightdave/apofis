@@ -230,8 +230,7 @@ class ChatRepositorySyncTest {
             ),
         )
         repo.refreshSessions()
-        assertEquals(listOf("apofis-a"), repo.sessions().first().map { it.key })
-        assertTrue(isAppSession(HermesApi.json.decodeFromString(sessionJson("apofis-a"))))
+        assertEquals(setOf("api_1_x", "apofis-a"), repo.sessions().first().map { it.key }.toSet())
     }
 
     @Test

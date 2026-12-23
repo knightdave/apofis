@@ -2,8 +2,9 @@
 
 ## What it does
 
-When a reply the phone started finishes, or Hermes asks for an approval, Hermes runs this script
-from its `hooks:` block. The script POSTs a contentless wake to the phone's ntfy endpoint:
+When a reply in a chat of the API server finishes, whichever client started it, or Hermes asks for an
+approval, Hermes runs this script from its `hooks:` block. The script POSTs a contentless wake to the
+phone's ntfy endpoint:
 
 ```
 POST https://ntfy.sh/up<12 characters>?up=1
@@ -13,14 +14,15 @@ X-UnifiedPush: 1
 {"session_id":"apofis-<uuid>","kind":"finished"}
 ```
 
-`kind` is `finished` or `needs_input`; an API approval Hermes could not tie to a session sends
-`{"kind":"needs_input"}`. The app never reads this body: any message only makes it run its own
-check of the replies it started.
+`kind` is `finished` or `needs_input`. A chat another client created sends only its kind, because
+that client chose the id, and so does an API approval Hermes could not tie to a session. The app
+never reads this body: any message only makes it run its own check of the replies it started.
 
 - **No Firebase.** `X-UnifiedPush: 1` makes ntfy treat the message as UnifiedPush, which skips its
   Firebase relay. ntfy hands it only to the ntfy app on the phone, over the app's own connection.
-- **Privacy.** No title, text, command, tool name or run id is sent. ntfy.sh sees the session id,
-  the time and the phone's topic. The log never holds endpoints, paths, record text or stdin.
+- **Privacy.** No title, text, command, tool name or run id is sent. ntfy.sh sees the time, the
+  phone's topic and the session id of a chat the app created. The log never holds endpoints, paths,
+  record text or stdin.
 - **Trust boundary.** A registration is a hidden Hermes session the app creates with the profile's
   API key. Anyone holding that key can create one with a topic of their choice, so the hook would
   also wake that topic, and many such records can crowd out real phones. ntfy does not tie a topic
@@ -152,7 +154,7 @@ The gateway picks up hook changes within about 30 seconds.
 Log outcomes: `matched` (with one `<origin>=<HTTP status or error>` per phone, or
 `refused:<reason>=skipped` for a record that fails the endpoint rule), `skipped db` (database not
 readable), `skipped db-busy` (locked past the busy timeout), `skipped slot` (the child could not verify or publish its slot), `skipped db-budget` (the read took over 1.5 s), `skipped session`
-(not a chat the app started), `deadline regs=<n>` (requests still running at 20 s).
+(not a visible chat of the API server), `deadline regs=<n>` (requests still running at 20 s).
 
 ## Rollback
 

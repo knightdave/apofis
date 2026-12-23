@@ -811,8 +811,7 @@ private fun SessionDto.toEntity(cached: SessionEntity?): SessionEntity {
     )
     val changed = cached != null && (cached.currentId != id || cached.messageCount != messageCount || cached.lastActiveAt != lastActive)
     return base.copy(
-        // The server titles an image-only chat with its hint line (Hermes gateway/run_turn_prepare.py): no title.
-        title = title?.takeUnless { it.startsWith("[Image attached") },
+        title = label().ifEmpty { null }, // the server titles a chat only after its first reply
         pinned = pinned, archived = archived, startedAt = startedAt, lastActiveAt = lastActive,
         messageCount = messageCount, preview = preview, stale = base.stale || changed, existsOnServer = true, hidden = false,
     )

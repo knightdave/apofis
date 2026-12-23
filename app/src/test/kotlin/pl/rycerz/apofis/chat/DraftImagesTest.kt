@@ -198,9 +198,9 @@ class DraftImagesTest {
 
     @Test
     fun hintTitleStoredAsUntitled() {
-        fun session(id: String, title: String) =
+        fun session(id: String, title: String) = // the preview is the head of the first message, so it starts like the title
             """{"id":"$id","source":"api_server","title":"$title","pinned":false,"archived":false,"hidden":false,""" +
-                """"started_at":1.0,"last_active":2.0,"message_count":1,"preview":"p","_lineage_ids":[]}"""
+                """"started_at":1.0,"last_active":2.0,"message_count":1,"preview":"$title","_lineage_ids":[]}"""
         routes["/api/sessions"] = """{"object":"list","data":[""" +
             session("apofis-img", "[Image attached at: /home/h/.hermes/cache/native-inputs/api_${D1.take(32)}.jpg]") + "," +
             session("apofis-txt", "Hello [Image attached") + """],"has_more":false}"""

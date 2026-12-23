@@ -161,6 +161,21 @@ class SendQueueTest {
         assertEquals(listOf("apofis-a" to RUN_ID), started)
     }
 
+    @Test
+    fun aChatAnotherClientStartedIsContinued() = runTest {
+        val id = "1b4e28ba-2fa1-41d2-883f-0016d3cca427"
+        val repo = ChatRepository(api, db, { clock }, queue)
+        respond("""{"object":"list","data":[${listRow(id, source = "api_server", title = null, preview = "Where is the key?")}],"has_more":false}""")
+        repo.refreshSessions()
+        assertEquals("not named by its first question", "Where is the key?", repo.sessions().first().single().title)
+        respond(fixture("run_start.json"))
+        repo.send(id, "In the drawer")
+        assertEquals("GET", take().method)
+        val run = take()
+        assertEquals("/v1/runs", run.target) // nothing is created
+        assertEquals(buildRunBody(id, "In the drawer"), run.body!!.utf8())
+    }
+
     private fun created(title: String) =
         """{"object":"hermes.session","session":{"id":"apofis-a","source":"api_server","title":"$title","pinned":false,""" +
             """"archived":false,"hidden":false,"started_at":1.0,"message_count":0}}"""

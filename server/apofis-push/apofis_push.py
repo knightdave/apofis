@@ -328,7 +328,7 @@ def _markers(model_config) -> tuple | None:
 
 def resolve_app_session(conn, session_id: str, cap: int = 1000) -> str | None:
     """Lineage root along true compression-continuation edges (H11), every row on the path a visible,
-    non-reserved api_server row, the root an app id; None otherwise (cycle, cap, foreign row)."""
+    non-reserved api_server row, whichever client started it; None otherwise (cycle, cap, foreign row)."""
     seen: set = set()
     row = conn.execute(ROW_SQL, (session_id,)).fetchone()
     while row is not None:
@@ -339,12 +339,12 @@ def resolve_app_session(conn, session_id: str, cap: int = 1000) -> str | None:
         seen.add(rid)
         parent = conn.execute(ROW_SQL, (parent_id,)).fetchone() if parent_id else None
         if parent is None or parent[4] != "compression":
-            return rid if ROOT_RE.fullmatch(rid) else None
+            return rid
         markers = _markers(row[5])
         if markers is None:
             return None
         if parent[0] in markers:
-            return rid if ROOT_RE.fullmatch(rid) else None
+            return rid
         row = parent
     return None
 
@@ -404,7 +404,8 @@ def validate_endpoint(url: str, origins: list[str], http_origins: list[str]) -> 
 
 
 def push_body(session_id: str | None, kind: str) -> bytes:
-    body = {"session_id": session_id, "kind": kind} if session_id else {"kind": kind}
+    """Names a chat only by an id the app made: another client's id may say something about its user."""
+    body = {"session_id": session_id, "kind": kind} if ROOT_RE.fullmatch(session_id or "") else {"kind": kind}
     return json.dumps(body, separators=(",", ":")).encode()
 
 

@@ -1075,7 +1075,7 @@ class LineageTest(unittest.TestCase):
         fx.app(APP, parent="apofis-" + uuid_n(1))
         self.assertEqual(self.resolve(fx, APP), APP)
         fx.session("cont", parent="apofis-" + uuid_n(1))
-        self.assertIsNone(self.resolve(fx, "cont"), "a non-UUID row that is its own root never resolves")
+        self.assertEqual(self.resolve(fx, "cont"), "cont")
 
     def test_path_rows_must_be_visible_api_rows(self):
         cases = {
@@ -1110,12 +1110,11 @@ class LineageTest(unittest.TestCase):
         fx = Fixture(self)
         self.assertIsNone(self.resolve(fx, self.chain(fx, 5), cap=4))
 
-    def test_non_uuid_root(self):
-        for i, root in enumerate(("apofis-notauuid", "apofis-" + uuid_n(1).upper(), "other-" + uuid_n(1),
-                                  "apofis-" + uuid_n(1) + "x")):
+    def test_root_of_another_client(self):
+        for i, root in enumerate((uuid_n(1), "api-0123456789abcdef", "apofis-notauuid", "apofis-" + uuid_n(1) + "x")):
             with self.subTest(case=i):
                 fx = Fixture(self)
-                self.assertIsNone(self.resolve(fx, self.chain(fx, 2, root=root)))
+                self.assertEqual(self.resolve(fx, self.chain(fx, 2, root=root)), root)
 
 
 class RegistrationTest(unittest.TestCase):
@@ -1437,6 +1436,8 @@ class SendTest(unittest.TestCase):
     def test_exact_bodies_and_headers(self):
         self.assertEqual(ap.push_body(APP, "finished"), b'{"session_id":"%s","kind":"finished"}' % APP.encode())
         self.assertEqual(ap.push_body(None, "needs_input"), b'{"kind":"needs_input"}')
+        for other in (uuid_n(1), "jane-doe-taxes", APP + "x"):  # another client's id can be private: never sent
+            self.assertEqual(ap.push_body(other, "finished"), b'{"kind":"finished"}')
         fx = Fixture(self)
         fx.app()
         fx.record()

@@ -33,8 +33,7 @@ data class SessionDto(
     @SerialName("_lineage_ids") val lineageIds: List<String> = emptyList(),
     @SerialName("parent_session_id") val parentSessionId: String? = null,
     @SerialName("end_reason") val endReason: String? = null,
-    // The server's delegate-child bit (api_server.py _session_response), read by the reader's partition only. Raw
-    // JSON: no value of it can fail the decoding the own pipeline does today.
+    // The server's delegate-child bit (api_server.py _session_response). Raw JSON: no value of it can fail the decoding.
     @SerialName("is_internal_child") val internalChild: JsonElement? = null,
 )
 
