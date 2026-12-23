@@ -17,6 +17,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Random
 import javax.crypto.KeyGenerator
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.first
@@ -202,17 +203,23 @@ class ShareIntakeTest {
         val db = lazy { Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java).build() }
         val c = AppContainer(app, CredentialStore(app) { key }) { db.value }
         try {
-            c.readSharedItems = { Share(0, (it as ShareIntent.Text).text, emptyList(), emptySet()) }
+            val read = CompletableDeferred<Unit>() // the second read ends only once the empty slot was seen
+            c.readSharedItems = {
+                val text = (it as ShareIntent.Text).text
+                if (text == "second") read.await()
+                Share(text, emptyList(), emptySet())
+            }
             suspend fun shown() = withTimeout(10_000) { c.pendingShare.first { it != null } }!!
             c.offerShare(ShareIntent.Text("first"))
             val first = shown()
             c.offerShare(ShareIntent.Text("second"))
             assertNull(c.pendingShare.value) // the older sheet closes at once
+            read.complete(Unit)
             val second = shown()
             assertEquals("second", second.text)
-            c.cancelShare(first.version) // a Cancel of the older sheet drops nothing it did not show
+            c.cancelShare(first) // a Cancel of the older sheet drops nothing it did not show
             assertEquals(second, c.pendingShare.value)
-            c.cancelShare(second.version)
+            c.cancelShare(second)
             assertNull(c.pendingShare.value)
         } finally {
             c.scope.coroutineContext.job.cancelAndJoin()

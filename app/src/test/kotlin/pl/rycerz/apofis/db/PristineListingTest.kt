@@ -3,6 +3,7 @@ package pl.rycerz.apofis.db
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -28,49 +29,35 @@ class PristineListingTest {
 
     /** [key] as the list shows it and whether the candidate read names it. */
     private suspend fun uses(key: String): Pair<Boolean?, Boolean> =
-        db.sessionDao().listing().firstOrNull { it.session.key == key }?.pristine to (key in db.sessionDao().pristineKeys())
+        db.sessionDao().listing().first().firstOrNull { it.session.key == key }?.pristine to (key in db.sessionDao().pristineKeys())
 
     @Test
     fun aChatWithAnythingOfItsOwnIsNotEmpty() = runTest {
-        val cases: Map<String, SessionEntity.() -> SessionEntity> = mapOf(
-            "on the server" to { copy(existsOnServer = true) },
-            "create started" to { copy(createStarted = true) },
-            "messages" to { copy(messageCount = 1) },
-            "a title" to { copy(title = "Notes") },
-            "a preview" to { copy(preview = "p") },
-            "activity" to { copy(lastActiveAt = 1.0) },
-            "a model" to { copy(model = "m") },
-            "pinned" to { copy(pinned = true) },
-            "compressed" to { copy(currentId = "tip") },
+        val plain = newSessionId()
+        db.sessionDao().upsert(row(plain))
+        assertEquals(true to true, uses(plain))
+        val cases: Map<String, suspend (SessionEntity) -> SessionEntity> = mapOf(
+            "on the server" to { it.copy(existsOnServer = true) },
+            "create started" to { it.copy(createStarted = true) },
+            "a title" to { it.copy(title = "Notes") },
+            "a model" to { it.copy(model = "m") },
+            "a provider" to { it.copy(provider = "p") },
+            "a reasoning level" to { it.copy(reasoning = "high") },
+            "fast" to { it.copy(fast = false) },
+            "pinned" to { it.copy(pinned = true) },
+            "temporary" to { it.copy(key = newSessionId(temporary = true)) },
+            "a message" to { it.also { r -> db.messageDao().insertAll(listOf(MessageEntity(r.key, 0, 1, "user", null, "hi", null, null, null, null, 1.0, null))) } },
+            "a waiting message" to { it.also { r -> db.pendingSendDao().upsert(PendingSendEntity("p", r.key, "t", "{}", 1, "failed", null, null)) } },
         )
         for ((name, change) in cases) {
-            val key = newSessionId()
-            db.sessionDao().upsert(row(key).change())
-            assertEquals(name, false to false, uses(key))
+            val chat = change(row(newSessionId()))
+            db.sessionDao().upsert(chat)
+            assertEquals(name, false to false, uses(chat.key))
         }
-        val temporary = newSessionId(temporary = true)
-        db.sessionDao().upsert(row(temporary))
-        assertEquals("temporary", false to false, uses(temporary))
-    }
-
-    @Test
-    fun aRowInAnyOtherTableMakesAChatNotEmpty() = runTest {
-        val cases: Map<String, suspend (String) -> Unit> = mapOf(
-            "message" to { k -> db.messageDao().insertAll(listOf(MessageEntity(k, 0, 1, "user", null, "hi", null, null, null, null, 1.0, null))) },
-            "unsent message" to { k -> db.pendingSendDao().upsert(PendingSendEntity("p", k, "t", "{}", 1, "failed", null, null)) },
-            "run" to { k -> db.activeRunDao().upsert(ActiveRunEntity("r", k, null, "running", 1L)) },
-            "outcome" to { k -> db.replyOutcomeDao().upsert(ReplyOutcomeEntity(k, 1, "completed", null)) },
-            "photo" to { k -> db.imageBindingDao().upsert(ImageBindingEntity(k, 1, "d")) },
-            "agent picture" to { k -> db.agentFileDao().insert(AgentFileEntity(k, 1, "a.png", "d")) },
-            "notice to post" to { k -> db.noticeOutboxDao().upsert(NoticeOutboxEntity("run:r", k, "r", 1, "FINISHED", 0, 1)) },
-            "notice posted" to { k -> db.noticeStateDao().upsert(NoticeStateEntity(k, 0, 1, "r", "FINISHED", "run:r")) },
-        )
-        for ((name, write) in cases) {
-            val key = newSessionId()
-            db.sessionDao().upsert(row(key))
-            assertEquals(name, true to true, uses(key))
-            write(key)
-            assertEquals(name, false to false, uses(key))
+        // Left out of the list altogether, and never reused either.
+        for ((name, chat) in listOf("archived" to row(newSessionId()).copy(archived = true), "hidden" to row(newSessionId()).copy(hidden = true))) {
+            db.sessionDao().upsert(chat)
+            assertEquals(name, null to false, uses(chat.key))
         }
     }
 }

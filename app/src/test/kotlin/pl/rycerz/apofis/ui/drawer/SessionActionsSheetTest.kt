@@ -29,28 +29,28 @@ class SessionActionsSheetTest {
     @get:Rule
     val rule = createComposeRule()
 
-    private var prompt by mutableStateOf<Prompt?>(Prompt(PromptKind.ACTIONS, "apofis-1", "Garden", pinned = false, archived = false, running = false, token = 1))
+    private var prompt by mutableStateOf<Prompt?>(Prompt(PromptKind.ACTIONS, "apofis-1", "Garden", pinned = false, archived = false, running = false))
     private val called = ArrayList<String>()
 
     /** The prompt rules of [DrawerViewModel]: dismiss is ignored while an action runs, a failure shows in the prompt. */
     private val actions = object : PromptActions {
-        override fun pin(token: Long, pinned: Boolean) {
+        override fun pin(pinned: Boolean) {
             called += "pin $pinned"
             prompt = prompt?.copy(busy = true, error = null)
         }
-        override fun dismiss(token: Long) {
-            if (prompt?.token == token && prompt?.busy == false) prompt = null
+        override fun dismiss() {
+            if (prompt?.busy == false) prompt = null
         }
-        override fun openRename(token: Long) {
+        override fun openRename() {
             called += "rename"
         }
-        override fun openDelete(token: Long) {
+        override fun openDelete() {
             called += "delete"
         }
-        override fun archive(token: Long, archived: Boolean) {
+        override fun archive(archived: Boolean) {
             called += "archive $archived"
         }
-        override fun confirmDelete(token: Long) {
+        override fun confirmDelete() {
             called += "confirmed delete"
         }
     }
@@ -99,7 +99,7 @@ class SessionActionsSheetTest {
         tap("Archive")
         prompt = prompt!!.copy(archived = true)
         tap("Unarchive")
-        prompt = Prompt(PromptKind.DELETE, "apofis-1", "Garden", pinned = false, archived = false, running = false, token = 2)
+        prompt = Prompt(PromptKind.DELETE, "apofis-1", "Garden", pinned = false, archived = false, running = false)
         rule.waitForIdle()
         rule.onNodeWithText("Delete").performClick()
         assertEquals(listOf("rename", "pin true", "delete", "archive true", "archive false", "confirmed delete"), called)

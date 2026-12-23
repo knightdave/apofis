@@ -1,5 +1,6 @@
 package pl.rycerz.apofis.ui.connect
 
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
@@ -59,7 +60,7 @@ class ConnectViewModelTest {
 
     private fun ConnectViewModel.submit(url: String, key: String) = runTest {
         onUrlChange(url)
-        onKeyChange(key)
+        apiKey.setTextAndPlaceCursorAtEnd(key)
         connect()?.join()
     }
 
@@ -122,7 +123,8 @@ class ConnectViewModelTest {
         val vm = vm()
         vm.submit(url, "wrong")
         assertEquals(ConnectState.Failed(Field.KEY, Reason.KEY_REJECTED), vm.state)
-        vm.onKeyChange("k")
+        vm.apiKey.setTextAndPlaceCursorAtEnd("k")
+        vm.onKeyEdited() // what the field calls on an edit
         assertEquals("editing clears the error", ConnectState.Idle, vm.state)
         vm.submit(url, "k")
         assertEquals(ConnectState.Failed(Field.URL, Reason.NOT_HERMES), vm.state)
@@ -199,7 +201,7 @@ class ConnectViewModelTest {
         val store = ViewModelStore()
         val vm = ViewModelProvider.create(store, viewModelFactory { initializer { vm() } })[ConnectViewModel::class]
         vm.onUrlChange(server.url("/").toString())
-        vm.onKeyChange("sk-secret")
+        vm.apiKey.setTextAndPlaceCursorAtEnd("sk-secret")
         val probe = vm.connect()!!
         assertNotNull(withContext(Dispatchers.IO) { server.takeRequest(5, TimeUnit.SECONDS) }) // the probe is in flight
         store.clear()
@@ -220,7 +222,7 @@ class ConnectViewModelTest {
             saved += it
         })
         vm.onUrlChange(server.url("/").toString())
-        vm.onKeyChange("sk-1")
+        vm.apiKey.setTextAndPlaceCursorAtEnd("sk-1")
         val job = vm.connect()!!
         withContext(Dispatchers.IO) { while (vm.state != ConnectState.Saving) Thread.sleep(10) }
 

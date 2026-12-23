@@ -1,5 +1,7 @@
 package pl.rycerz.apofis.sync
 
+import androidx.room.withTransaction
+import kotlinx.coroutines.async
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -228,6 +230,26 @@ class ChatDeleteTest {
         repo.delete(KEY) // the other Delete asks the server nothing either
         assertEquals(0, rowsOf(KEY))
         assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun aMessageBeingStoredIsNotLostToTheLocalDelete() = runTest {
+        neverSent()
+        val stored = CompletableDeferred<Unit>()
+        val held = CompletableDeferred<Unit>()
+        val send = launch(Dispatchers.IO) {
+            db.withTransaction {
+                db.pendingSendDao().upsert(PendingSendEntity("p1", KEY, "unsent", "{}", 5L, "queued", null, null))
+                stored.complete(Unit)
+                held.await()
+            }
+        }
+        stored.await() // written, not yet committed
+        val delete = async(Dispatchers.IO) { repo.deleteNeverSent(KEY) }
+        held.complete(Unit)
+        send.join()
+        assertFalse(delete.await())
+        assertEquals(1, db.pendingSendDao().rows(KEY).size)
     }
 
     private companion object {

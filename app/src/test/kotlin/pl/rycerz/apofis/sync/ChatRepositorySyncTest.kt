@@ -269,7 +269,7 @@ class ChatRepositorySyncTest {
 
     @Test
     fun localOnlySessionRenameMakesNoRequest() = runTest {
-        val key = repo.createLocalSession()
+        val key = repo.reuseOrCreate { true }
         assertTrue(key.startsWith("apofis-"))
         repo.rename(key, "hello")
         repo.setPinned(key, true)
@@ -363,11 +363,11 @@ class ChatRepositorySyncTest {
     fun closedRepositoryTouchesNothing() = runTest {
         var open = true
         val old = newRepo(active = { open })
-        val local = old.createLocalSession()
+        val local = old.reuseOrCreate { true }
         val before = db.sessionDao().all()
         open = false
 
-        for (call in listOf<suspend () -> Unit>({ old.createLocalSession() }, { old.delete(local) }, { old.rename(local, "phantom") })) {
+        for (call in listOf<suspend () -> Unit>({ old.reuseOrCreate { true } }, { old.delete(local) }, { old.rename(local, "phantom") })) {
             assertEquals("closed", runCatching { call() }.exceptionOrNull()?.message)
         }
         old.refreshSessions()

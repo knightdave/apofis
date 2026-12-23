@@ -4,11 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import java.time.Instant
 import java.time.ZoneId
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -18,19 +14,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -42,11 +33,6 @@ import pl.rycerz.apofis.chat.NoteKind
 import pl.rycerz.apofis.db.SessionEntity
 import pl.rycerz.apofis.sync.cleanTitle
 import pl.rycerz.apofis.sync.isTemporaryKey
-import pl.rycerz.apofis.sync.ListRead
-import pl.rycerz.apofis.sync.isProvisional
-import pl.rycerz.apofis.sync.provisionalHolds
-import pl.rycerz.apofis.sync.settleProvisional
-import pl.rycerz.apofis.sync.tryHoldProvisional
 import pl.rycerz.apofis.sync.newSessionId
 
 private const val REFRESH_INTERVAL_MS = 30_000L
@@ -57,16 +43,12 @@ enum class PromptKind { ACTIONS, RENAME, DELETE }
 /** The bar's new-chat button: on a never-created empty chat it makes it temporary ([TEMPORARY_OFF]) or ordinary again. */
 enum class NewChatState { NEW, TEMPORARY_OFF, TEMPORARY_ON }
 
-/** The bar's button [state], computed for the chat [key]: a tap acts only on what it showed. */
-data class NewChat(val key: String?, val state: NewChatState)
-
 /** Why an action failed, shown (wrapping, never cut) in the sheet or dialog that started it. */
 enum class ActionError { NETWORK, KEY_REJECTED, NOT_FOUND, CLOSED, FAILED }
 
 /**
- * The one open long-press sheet or dialog, for the chat [key]. [token] is new each time a prompt opens: every command
- * and every late completion names it, so nothing acts on a prompt the user no longer sees. [running]: the dialog says a
- * reply is in progress and will be stopped.
+ * The one open long-press sheet or dialog, for the chat [key]. It is a modal window and a busy one cannot be dismissed, so
+ * an action's outcome is always for the prompt on screen. [running]: a reply is in progress and Delete stops it.
  */
 data class Prompt(
     val kind: PromptKind,
@@ -75,25 +57,15 @@ data class Prompt(
     val pinned: Boolean,
     val archived: Boolean,
     val running: Boolean,
-    val token: Long,
     val error: ActionError? = null,
     val busy: Boolean = false,
-    val gone: Boolean = false, // the chat is gone from this phone; kept only to show a running action's outcome
     val readOnly: Boolean = false,
 )
-
-/** A run started after the delete dialog opened: the dialog now says so and needs confirming again. */
-private class RunAppeared : Exception()
-
-/** One value of Composer.protectedKeys, for the drawer's publisher. */
-private class Held(val keys: Set<String>)
 
 /**
  * The chat list and the open chat ([selected]). The open chat lives here so the drawer can reuse it for a new chat and
  * replace it when it is deleted, archived or gone after a refresh. New chat, selection and the actions that replace the
- * open chat run one at a time ([ops]). [lastChat] is the chat to restore; [onSelected] stores each new selection;
- * [reads]: the drawer's list reads, `ChatRepository.listReads` in production; a test passes a decorator that
- * delegates to it.
+ * open chat run one at a time ([ops]). [lastChat] is the chat to restore; [onSelected] stores each new selection.
  */
 class DrawerViewModel(
     private val connection: Connected,
@@ -101,7 +73,6 @@ class DrawerViewModel(
     private val onSelected: (String) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
-    private val reads: (Flow<Unit>, () -> Long) -> Flow<ListRead> = connection.repo::listReads,
 ) : ViewModel(), DrawerActions, PromptActions {
     private val repo = connection.repo
     private val follower = connection.follower
@@ -109,10 +80,11 @@ class DrawerViewModel(
     private val composer = connection.composer
     private val db = connection.db
     private val ops = Mutex()
-    private val tokens = AtomicLong()
-    private val inFlight = AtomicInteger()
 
-    private val sessions = repo.sessions().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    /** What the drawer lists of the cache: a blank chat is left out until the composer holds something of it. Null until read. */
+    private val listed: StateFlow<List<SessionEntity>?> = combine(repo.listing(), composer.protectedKeys) { rows, held ->
+        rows.filter { !it.pristine || it.session.key in held }.map { it.session }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     private val archivedSessions = repo.sessions(archived = true).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** Session key to the statuses of its active runs. */
@@ -143,33 +115,18 @@ class DrawerViewModel(
     val reopened: StateFlow<Reopen?> = reopenedFlow.asStateFlow()
 
     private val promptFlow = MutableStateFlow<Prompt?>(null)
-    val prompt: StateFlow<Prompt?> = promptFlow.asStateFlow()
+    val prompt: StateFlow<Prompt?> = combine(promptFlow, runs) { p, r -> p?.copy(running = r[p.key] != null) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val tick = MutableStateFlow(0) // bumped on open, so "Today" follows the date even without a data change
 
     /** Temporary chats whose leave is in flight: not listed and not selectable until it ends ([leaveIf]). */
     private val leavingFlow = MutableStateFlow<Set<String>>(emptySet())
 
-    /**
-     * What the drawer lists of the cache, one value: [rows] the listed chats of the newest list read, [placeholders]
-     * the keys that read left out as blank (pristine in Room, nothing in the composer). Rows and prompts both follow it.
-     */
-    private data class Shown(val rows: List<SessionEntity> = emptyList(), val placeholders: Set<String> = emptySet())
-    private val shownFlow = MutableStateFlow(Shown())
-
-    /** Bumped to ask for one more list read: a chat just lost its last composer protection. */
-    private val relist = MutableStateFlow(0L)
-
-    /** Orders list reads against composer changes: taken before each read and at each loss. */
-    private val stamps = AtomicLong()
-
-    /** Completed by the publisher's first publication of a list read: [load] shows no restored or listed chat before it. */
-    private val firstShown = CompletableDeferred<Unit>()
-
-    val rows: StateFlow<List<DrawerRow>> = combine(shownFlow, runs, queryFlow, combine(selectedFlow, leavingFlow, ::Pair), tick) { shown, r, q, (sel, leaving), _ ->
+    val rows: StateFlow<List<DrawerRow>> = combine(listed, runs, queryFlow, combine(selectedFlow, leavingFlow, ::Pair), tick) { all, r, q, (sel, leaving), _ ->
         val zone = zone()
         val today = Instant.ofEpochMilli(now()).atZone(zone).toLocalDate()
-        groupSessions(shown.rows.filter { it.key !in leaving }, q, sel, today, zone).map { if (it is DrawerRow.Chat) it.withRuns(r[it.key]) else it }
+        groupSessions(all.orEmpty().filter { it.key !in leaving }, q, sel, today, zone).map { if (it is DrawerRow.Chat) it.withRuns(r[it.key]) else it }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** Archived chats, most recently active first. */
@@ -183,93 +140,34 @@ class DrawerViewModel(
         if (key == null || !isTemporaryKey(key)) flowOf(false) else repo.session(key).map { it == null || it.madeHere() }.onStart { emit(true) }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    private val newChatFlow = MutableStateFlow(NewChat(null, NewChatState.NEW))
-    val newChatButton: StateFlow<NewChat> = newChatFlow.asStateFlow()
+    /** The bar's new-chat button for the open chat; New chat until that chat's state is known. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val newChatButton: StateFlow<NewChatState> = selectedFlow.flatMapLatest { key ->
+        // The toggle applies only to a never-created empty chat (messages need no observer: such a chat is never synced).
+        if (key == null) flowOf(NewChatState.NEW) else combine(repo.session(key), db.pendingSendDao().observe(key), composer.state(key)) { s, pending, c ->
+            when {
+                s == null || s.existsOnServer || s.createStarted || pending.isNotEmpty() || c.sending -> NewChatState.NEW
+                isTemporaryKey(key) -> NewChatState.TEMPORARY_ON
+                else -> NewChatState.TEMPORARY_OFF
+            }
+        }.onStart { emit(NewChatState.NEW) }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, NewChatState.NEW)
 
     private var lastRefresh: Long? = null
     private var refreshing = false
 
     init {
         load()
-        // The one publisher of what the drawer lists and of the prompts that follow from it. A chat is left out only while
-        // the newest list read says it is pristine and the composer holds nothing of it. One that just lost its last composer
-        // protection stays listed until a list read that began after the loss decides: Stored.stored() can empty the field right
-        // after its pending row commits, before an older read could show that row. Such a read is asked for at once.
-        viewModelScope.launch {
-            var read = ListRead(Long.MIN_VALUE, emptyList())
-            var held = emptySet<String>()
-            val lostAt = HashMap<String, Long>() // a chat's last protection lost at this stamp, while no read begun after it arrived
-            merge(reads(relist.map { }) { stamps.incrementAndGet() }, composer.protectedKeys.map(::Held)).collect { e ->
-                if (e is ListRead) {
-                    read = e
-                    lostAt.values.removeAll { it < e.stamp } // this read began after those losses: it decides them now
-                } else {
-                    val now = (e as Held).keys
-                    val lost = held - now
-                    if (lost.isNotEmpty()) {
-                        val at = stamps.incrementAndGet()
-                        val listedNow = shownFlow.value.rows.mapTo(HashSet()) { it.key }
-                        lost.forEach { if (it in listedNow) lostAt[it] = at } // only a chat the last projection listed stays listed
-                        relist.update { it + 1 } // a fresh read on every loss
-                    }
-                    held = now
-                }
-                val (listed, left) = read.rows.partition { !it.pristine || it.session.key in held || it.session.key in lostAt }
-                val shown = Shown(listed.map { it.session }, left.mapTo(HashSet()) { it.session.key })
-                shownFlow.value = shown
-                if (e is ListRead) firstShown.complete(Unit) // the first ordinary authority snapshot exists
-                // A prompt whose chat just became a placeholder: an idle one closes, a busy one keeps its outcome and offers
-                // nothing more, as for a removed chat (the watcher below).
-                promptFlow.update { p ->
-                    when {
-                        p == null || p.key !in shown.placeholders -> p
-                        p.busy || p.error != null -> p.copy(gone = true)
-                        else -> null
-                    }
-                }
-            }
-        }
         viewModelScope.launch { selectedFlow.filterNotNull().collect { if (connection.isOpen) onSelected(it) } }
-        // The toggle applies only to a never-created empty chat (messages need no observer: such a chat is never synced).
-        viewModelScope.launch {
-            selectedFlow.collectLatest { key ->
-                if (key == null) {
-                    newChatFlow.value = NewChat(null, NewChatState.NEW)
-                    return@collectLatest
-                }
-                combine(repo.session(key), db.pendingSendDao().observe(key), composer.state(key)) { s, pending, c ->
-                    NewChat(
-                        key,
-                        when {
-                            s == null || s.existsOnServer || s.createStarted || pending.isNotEmpty() || c.sending -> NewChatState.NEW
-                            isTemporaryKey(key) -> NewChatState.TEMPORARY_ON
-                            else -> NewChatState.TEMPORARY_OFF
-                        },
-                    )
-                }.collect { newChatFlow.value = it }
-            }
-        }
         // A chat removed from this phone (a refresh, another screen) must not stay open. Every list Room delivers counts:
-        // the sessions StateFlow swallows an empty list equal to its placeholder, which can be the removal itself.
+        // a StateFlow would swallow an empty list equal to its first value, which can be the removal itself.
         viewModelScope.launch { repo.sessions().collect { reconcile() } }
-        // Nor may a prompt for it, whoever refreshed: it watches its own chat's row (gone: missing or hidden; an
-        // archived chat is still here). An idle prompt closes; a busy one, or one showing a failure, stays to show its
-        // outcome but offers nothing more. Scoped by token, so a newer prompt is never closed for an older one's chat.
+        // Nor may a sheet or dialog for it, whoever removed the chat or emptied it; one that is busy or shows a failure
+        // stays, to show its outcome.
         viewModelScope.launch {
-            promptFlow.map { it?.let { p -> p.token to p.key } }.distinctUntilChanged().collectLatest { subject ->
-                val (token, key) = subject ?: return@collectLatest
-                repo.session(key).map { it == null || it.hidden }.collect {
-                    if (it) {
-                        promptFlow.update { p ->
-                            when {
-                                p?.token != token -> p
-                                p.busy || p.error != null -> p.copy(gone = true)
-                                else -> null
-                            }
-                        }
-                    }
-                }
-            }
+            combine(listed.filterNotNull(), archivedSessions, promptFlow) { here, archived, p ->
+                p?.takeIf { !it.busy && it.error == null && (here + archived).none { s -> s.key == it.key } }
+            }.collect { gone -> if (gone != null) promptFlow.compareAndSet(gone, null) }
         }
     }
 
@@ -281,11 +179,11 @@ class DrawerViewModel(
             try {
                 ops.withLock {
                     if (selectedFlow.value != null) return@withLock
-                    val chosen = if (connection.fresh) null else lastChat?.takeIf { !isProvisional(it) && usable(it) && !isProvisional(it) } ?: newestHistory()
+                    val chosen = if (connection.fresh) null else lastChat?.takeIf { usable(it) } ?: newestHistory()
                     if (chosen == null) {
                         openBlank()
                     } else {
-                        firstShown.await()
+                        listed.first { it != null } // [readOnly] must know the chat before its screen is made
                         check(connection.isOpen) { "closed" }
                         selectedFlow.value = chosen
                     }
@@ -308,12 +206,12 @@ class DrawerViewModel(
         tick.update { it + 1 }
         val t = now()
         val last = lastRefresh
-        if (refreshing || (sessions.value.isNotEmpty() && last != null && t - last < REFRESH_INTERVAL_MS)) return
+        if (refreshing || (!listed.value.isNullOrEmpty() && last != null && t - last < REFRESH_INTERVAL_MS)) return
         lastRefresh = t
         refreshing = true
         refreshJob = viewModelScope.launch {
             val failed = try {
-                repo.refreshSessions(onCached = composer::retain) // idle drafts of chats gone from the phone are forgotten
+                repo.refreshSessions()
                 false
             } catch (e: CancellationException) {
                 refreshing = false
@@ -337,9 +235,8 @@ class DrawerViewModel(
                 ops.withLock {
                     val usable = usable(key)
                     when {
-                        isProvisional(key) -> Unit
                         !usable -> if (selectedFlow.value == key) openBlank()
-                        selectedFlow.value == key -> reopenedFlow.value = Reopen(key, tokens.incrementAndGet())
+                        selectedFlow.value == key -> reopen(key)
                         else -> {
                             val previous = selectedFlow.value
                             selectedFlow.value = key
@@ -361,9 +258,9 @@ class DrawerViewModel(
      */
     suspend fun selectTapped(key: String, current: () -> Boolean): Boolean = try {
         ops.withLock {
-            if (!usable(key) || isProvisional(key) || !connection.isOpen || !current()) return@withLock false
+            if (!usable(key) || !connection.isOpen || !current()) return@withLock false
             val previous = selectedFlow.value
-            if (previous == key) reopenedFlow.value = Reopen(key, tokens.incrementAndGet()) else selectedFlow.value = key
+            if (previous == key) reopen(key) else selectedFlow.value = key
             leaveIf(previous, key)
             onSelected(key) // stored now, not later by the collector of a graph that may be closing
             true
@@ -374,25 +271,25 @@ class DrawerViewModel(
         false // closed by a server switch
     }
 
+    private fun reopen(key: String) {
+        reopenedFlow.value = Reopen(key, (reopenedFlow.value?.n ?: 0) + 1)
+    }
+
     /** Known at once for a listed chat, so that its screen never shows a message field for a moment. */
     fun readOnly(key: String): Boolean = subject(key)?.readOnly == true
 
     /** A chat that can be shown: its row exists here, is not hidden and is not being left. */
     private suspend fun usable(key: String) = key !in leavingFlow.value && db.sessionDao().get(key)?.hidden == false
 
-    /** The newest chat to go on with, so none that is read only. A composer loss can hide a send that committed after the Room read began. */
+    /**
+     * The newest chat to go on with, so none that is read only. The composer is read first: a chat whose send is being
+     * stored is then in it or in the list.
+     */
     private suspend fun newestHistory(): String? {
-        while (true) {
-            val holds = provisionalHolds()
-            val before = composer.protectionSnapshot()
-            val rows = reads(emptyFlow()) { 0L }.first().rows
-            val after = composer.protectionSnapshot()
-            if (provisionalHolds().generation != holds.generation) continue
-            if (before.lastLoss !== after.lastLoss && rows.any { it.pristine && it.session.key !in after.keys }) continue
-            return rows.filter {
-                !it.session.readOnly && (!it.pristine || it.session.key in after.keys) && !isProvisional(it.session.key) && it.session.key !in leavingFlow.value
-            }.maxByOrNull { it.session.lastActiveAt ?: it.session.startedAt }?.session?.key
-        }
+        val held = composer.protectedKeys.first()
+        return repo.listing().first().filter {
+            !it.session.readOnly && (!it.pristine || it.session.key in held) && it.session.key !in leavingFlow.value
+        }.maxByOrNull { it.session.lastActiveAt ?: it.session.startedAt }?.session?.key
     }
 
     /** Opens the newest eligible blank or creates one. */
@@ -407,9 +304,9 @@ class DrawerViewModel(
      * open chat. The row is replaced first, with the draft still under the old key, so text typed while that waits stays;
      * once replaced, the outcome is completed even if the caller is cancelled. The new key, or null when nothing changed.
      */
-    suspend fun toggleTemporary(shown: NewChat): String? = ops.withLock {
+    suspend fun toggleTemporary(shown: NewChatState): String? = ops.withLock {
         val old = selectedFlow.value
-        if (old == null || shown.state == NewChatState.NEW || shown.key != old || newChatFlow.value != shown || composer.current(old).sending) {
+        if (old == null || shown == NewChatState.NEW || newChatButton.value != shown || composer.current(old).sending) {
             return@withLock null
         }
         withContext(NonCancellable) {
@@ -424,46 +321,23 @@ class DrawerViewModel(
     }
 
     /**
-     * Opens a fresh ordinary chat while [selected] is still the open chat, and only if [claim] holds, checked with no
-     * suspension before the selection changes; a lost claim leaves no row behind. Runs [fill] on the new chat, then
-     * leaves [selected] ([leaveIf]), also when cancelled. The new key, or null when nothing changed.
+     * A chat for a share: a blank one, filled by [fill] and opened in place of [selected], only while [selected] is still
+     * open and [claim] holds. Nothing suspends from the claim on, so no draft is left half filled. The new key, or null.
      */
-    suspend fun openFreshChatIf(selected: String, claim: () -> Boolean, fill: suspend (newKey: String) -> Unit): String? = ops.withLock {
+    suspend fun openFreshChatIf(selected: String, claim: () -> Boolean, fill: (newKey: String) -> Unit): String? = ops.withLock {
         if (selectedFlow.value != selected) return@withLock null
-        val k = newSessionId()
-        // Before the insert: no drawer of this cache opens k until this step is decided. Refused: another step owns k;
-        // nothing is inserted, claimed, filled, compensated or released.
-        if (!tryHoldProvisional(k)) return@withLock null
-        try {
-            // Not cancellable from the insert to the claim's outcome: a fresh row is either claimed and selected or removed.
-            val claimed = withContext(NonCancellable) {
-                try {
-                    repo.createLocalSession(k)
-                } catch (_: Exception) {
-                    return@withContext false // closed by a server switch
-                }
-                if (!claim()) {
-                    try {
-                        db.sessionDao().delete(k) // the DAO: it works while the repository is closed
-                    } catch (_: Exception) {
-                        // Kept: pristine and unlisted, reusable once settled; never deleted later (no retry against a reused key).
-                    }
-                    return@withContext false
-                }
-                selectedFlow.value = k
-                true
-            }
-            if (!claimed) return@withLock null
-            val leave = leaveIf(selected, k, startNow = false) // set aside now, with the selection; deleted after fill
-            try {
-                fill(k)
-            } finally {
-                leave?.start()
-            }
-            k
-        } finally {
-            settleProvisional(k) // this step's own hold, on every outcome: filled, failed, cancelled, lost, compensated or not
+        val key = try {
+            repo.reuseOrCreate(::taken)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return@withLock null // closed by a server switch
         }
+        if (!connection.isOpen || !claim()) return@withLock null
+        selectedFlow.value = key
+        fill(key)
+        leaveIf(selected, key)
+        key
     }
 
     /**
@@ -471,10 +345,10 @@ class DrawerViewModel(
      * when that changed the key; a stale toggle does nothing. Without it (the drawer's row, /new), always a new chat. A
      * failure leaves the open chat as it is.
      */
-    fun newChat(shown: NewChat? = null, onToggled: () -> Unit = {}) {
+    fun newChat(shown: NewChatState? = null, onToggled: () -> Unit = {}) {
         viewModelScope.launch {
             try {
-                if (shown == null || shown.state == NewChatState.NEW) onNewChat() else if (toggleTemporary(shown) != null) onToggled()
+                if (shown == null || shown == NewChatState.NEW) onNewChat() else if (toggleTemporary(shown) != null) onToggled()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -499,30 +373,35 @@ class DrawerViewModel(
 
     /** An accessibility action: opens the chat's action sheet and pins from it, so an error shows there. */
     override fun onPin(key: String, pinned: Boolean) {
-        open(PromptKind.ACTIONS, key)?.let { pin(it, pinned) }
+        if (open(PromptKind.ACTIONS, key)) pin(pinned)
     }
 
     /** Like [onPin], for Archive and Unarchive. */
     override fun onArchive(key: String, archived: Boolean) {
-        open(PromptKind.ACTIONS, key)?.let { archive(it, archived) }
+        if (open(PromptKind.ACTIONS, key)) archive(archived)
     }
 
-    override fun openRename(token: Long) = reopen(token, PromptKind.RENAME)
-
-    override fun openDelete(token: Long) = reopen(token, PromptKind.DELETE)
-
-    override fun dismiss(token: Long) {
-        promptFlow.update { if (it?.token == token && !it.busy) null else it }
+    // From the sheet to a dialog for the same chat.
+    override fun openRename() {
+        promptFlow.value?.let { open(PromptKind.RENAME, it.key) }
     }
 
-    override fun confirmRename(token: Long, title: String) {
+    override fun openDelete() {
+        promptFlow.value?.let { open(PromptKind.DELETE, it.key) }
+    }
+
+    override fun dismiss() {
+        if (promptFlow.value?.busy == false) promptFlow.value = null
+    }
+
+    override fun confirmRename(title: String) {
         val clean = cleanTitle(title) ?: return
-        act(token, PromptKind.RENAME) { repo.rename(it.key, clean) }
+        act(PromptKind.RENAME) { repo.rename(it.key, clean) }
     }
 
-    override fun pin(token: Long, pinned: Boolean) = act(token, PromptKind.ACTIONS) { repo.setPinned(it.key, pinned) }
+    override fun pin(pinned: Boolean) = act(PromptKind.ACTIONS) { repo.setPinned(it.key, pinned) }
 
-    override fun archive(token: Long, archived: Boolean) = act(token, PromptKind.ACTIONS) { p ->
+    override fun archive(archived: Boolean) = act(PromptKind.ACTIONS) { p ->
         ops.withLock {
             repo.setArchived(p.key, archived)
             if (archived && selectedFlow.value == p.key) openBlank() // its draft stays for when it is unarchived
@@ -530,53 +409,30 @@ class DrawerViewModel(
     }
 
     /**
-     * Deletes the chat of the open delete dialog [token]. A chat that was never sent to the server needs no request and
-     * waits for none ([deleteNeverSent]): it is gone at once, replaced when it is the open chat. Every other chat goes
-     * the server-first way ([deleteChat]): first the chat stops starting runs (queued sends wait), then its active runs
-     * are read again: one the dialog did not mention turns the dialog into a new prompt that says so and needs its own
-     * confirmation; otherwise every run is stopped, then DELETE is sent. If any step fails, the chat can send again and
-     * what waited goes out.
+     * Deletes the chat of the open delete dialog. A chat that was never sent to the server needs no request and waits for
+     * none (`ChatRepository.deleteNeverSent`). Every other chat goes the server-first way ([deleteChat]): the chat stops
+     * starting runs (queued sends wait), every active run is stopped, then DELETE is sent. If a step fails, the chat can
+     * send again and what waited goes out.
      */
-    override fun confirmDelete(token: Long) = act(token, PromptKind.DELETE) { p ->
+    override fun confirmDelete() = act(PromptKind.DELETE) { p ->
         ops.withLock {
             if (p.key in leavingFlow.value) throw IllegalArgumentException("being left") // its leave owns the Delete
-            if (deleteNeverSent(p.key)) return@withLock
-            deleteChat(p.key, p.running)
+            if (repo.deleteNeverSent(p.key)) composer.remove(p.key) else deleteChat(p.key)
             if (selectedFlow.value == p.key) openBlank()
         }
     }
 
     /**
-     * [ChatRepository.deleteNeverSent] for the chat [key], with a fresh ordinary chat in its place when [key] is the
-     * open chat. From the transaction that deletes to the published selection and the removed composer entry nothing
-     * suspends, and it runs once started even if the action is cancelled: the open chat is never left one that is gone
-     * (a cancelled caller finds the replacement selected and its composer ready). True when the chat was never sent and
-     * is deleted; false, nothing changed, when it is not such a chat.
+     * The drawer's Delete of [key], for [confirmDelete] and a leave; true once it is deleted. When [leaving], it waits
+     * after the stop until the stored runs of the chat are gone (the follower removes each when it ends), so the DELETE
+     * does not meet the running turn, and gives up [LEAVE_TIMEOUT_MS] after the delete mark was taken: the wait for the
+     * mark, behind another chat's request, does not count.
      */
-    private suspend fun deleteNeverSent(key: String): Boolean = withContext(NonCancellable) {
-        if (selectedFlow.value == key) {
-            val destination = repo.deleteNeverSentAndLand(key) { composer.isProtected(it) || it in leavingFlow.value }
-                ?: return@withContext false
-            if (connection.isOpen) selectedFlow.value = destination
-        } else if (!repo.deleteNeverSent(key)) return@withContext false
-        composer.remove(key)
-        true
-    }
-
-    /**
-     * The drawer's Delete of [key], for [confirmDelete] and a leave: a run [runsMentioned] did not cover throws
-     * [RunAppeared]. When [leaving], it waits after the stop until the stored runs of the chat are gone (the follower
-     * removes each when it ends), so the DELETE does not meet the running turn, and gives up [LEAVE_TIMEOUT_MS] after the
-     * delete mark was taken: the wait for the mark, behind another chat's request, does not count.
-     */
-    private suspend fun deleteChat(key: String, runsMentioned: Boolean, leaving: Boolean = false) {
+    private suspend fun deleteChat(key: String, leaving: Boolean = false): Boolean {
         repo.beginDelete(key)
         var deleted = false
         suspend fun delete() {
-            if (db.activeRunDao().allForSession(key).isNotEmpty()) {
-                if (!runsMentioned) throw RunAppeared()
-                follower.stopAll(key)
-            }
+            if (db.activeRunDao().allForSession(key).isNotEmpty()) follower.stopAll(key)
             if (leaving) db.activeRunDao().observeAll().first { rows -> rows.none { it.sessionKey == key } }
             repo.delete(key)
             deleted = true
@@ -589,6 +445,7 @@ class DrawerViewModel(
             withContext(NonCancellable) { repo.endDelete(key) }
             if (!deleted) connection.launch { sendQueue.drain() }
         }
+        return deleted
     }
 
     /**
@@ -598,41 +455,26 @@ class DrawerViewModel(
      * stays, listed as it is no longer open, and [newKey] gets a note. One this phone did not make (another phone's, or a
      * client that chose such an id) is a chat like any other: leaving it deletes nothing.
      */
-    private fun leaveIf(previous: String?, newKey: String, startNow: Boolean = true): Job? {
-        if (previous == null || previous == newKey || !isTemporaryKey(previous)) return null
+    private fun leaveIf(previous: String?, newKey: String) {
+        if (previous == null || previous == newKey || !isTemporaryKey(previous)) return
         leavingFlow.update { it + previous } // before anything suspends: from now on it cannot be listed or reopened
-        return viewModelScope.launch(start = if (startNow) CoroutineStart.DEFAULT else CoroutineStart.LAZY) {
-            var madeHere = true
-            try {
+        viewModelScope.launch {
+            val kept = try {
                 val row = db.sessionDao().get(previous)
-                madeHere = row == null || row.madeHere()
-                if (row != null && madeHere && !deleteNeverSent(previous)) deleteChat(previous, runsMentioned = true, leaving = true)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // kept: the note below says so
-            }
-            // The row decides, not the timeout: a Delete that committed while its cleanup overran sets no note. Nothing is
-            // written into a chat that is gone, or for a closed connection (its composer is the next one's): the open flag
-            // is read last, with nothing suspending before the write. A read that fails sets nothing (a database closed by
-            // a switch): eligibility could not be established.
-            try {
-                if (madeHere && db.sessionDao().get(previous) != null && db.sessionDao().get(newKey) != null && connection.isOpen) {
-                    composer.setNote(newKey, ComposerNote(NoteKind.TEMPORARY_NOT_DELETED))
+                when {
+                    row == null || !row.madeHere() -> false
+                    repo.deleteNeverSent(previous) -> false.also { composer.remove(previous) }
+                    else -> !deleteChat(previous, leaving = true)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // no note
+                true
             }
-        }.also { job -> job.invokeOnCompletion { leavingFlow.update { it - previous } } }
+            // Nothing is written for a closed connection: its composer is the next one's.
+            if (kept && connection.isOpen) composer.setNote(newKey, ComposerNote(NoteKind.TEMPORARY_NOT_DELETED))
+        }.invokeOnCompletion { leavingFlow.update { it - previous } }
     }
-
-    /** For tests: actions started and not yet applied. */
-    internal fun busyActions(): Int = inFlight.get()
-
-    /** For tests: the selection lock is held now (a reconcile across its Room read, or a call that has taken it). */
-    internal val selectionLockHeld: Boolean get() = ops.isLocked
 
     /** For tests: returns once no leave is in flight, so after each one's note decision (the set empties on completion). */
     internal suspend fun leavesEnded() {
@@ -645,10 +487,13 @@ class DrawerViewModel(
 
     /** Under [ops]: a new local chat, opened. */
     private suspend fun openBlank(): String =
-        repo.reuseOrCreate { composer.isProtected(it) || it in leavingFlow.value }.also {
+        repo.reuseOrCreate(::taken).also {
             check(connection.isOpen) { "closed" }
             selectedFlow.value = it
         }
+
+    /** No blank chat to reuse: the composer holds something of it, or it is being left. */
+    private fun taken(key: String) = composer.isProtected(key) || key in leavingFlow.value
 
     /** The open chat is gone from this phone (not merely archived): a new local chat replaces it. */
     private suspend fun reconcile() {
@@ -664,87 +509,32 @@ class DrawerViewModel(
         }
     }
 
-    private fun open(kind: PromptKind, key: String): Long? {
-        val prompt = promptFor(kind, key) ?: return null
-        promptFlow.value = prompt
-        return prompt.token
+    /** Opens a prompt for a chat the drawer or the archive lists, unless one is busy. True when it did. */
+    private fun open(kind: PromptKind, key: String): Boolean {
+        if (promptFlow.value?.busy == true) return false
+        val s = subject(key) ?: return false
+        promptFlow.value = Prompt(kind, key, s.title.orEmpty(), s.pinned, s.archived, running = runs.value[key] != null, readOnly = s.readOnly)
+        return true
     }
 
-    /** From the sheet to a dialog for the same chat, as a new prompt. */
-    private fun reopen(token: Long, kind: PromptKind) {
-        promptFlow.update { p -> if (p?.token == token && !p.busy && !p.gone) promptFor(kind, p.key) ?: p.takeIf { it.key !in shownFlow.value.placeholders } else p }
-    }
+    /** The listed or archived row of [key]; null for one being left. */
+    private fun subject(key: String): SessionEntity? =
+        if (key in leavingFlow.value) null else listed.value?.firstOrNull { it.key == key } ?: archivedSessions.value.firstOrNull { it.key == key }
 
-    /**
-     * The row a prompt or an action may name: a listed own row of the newest unsearched publication ([Shown.rows]) or
-     * an archived, non-hidden row ([archivedSessions] holds only those); null for a chat being left, a placeholder, or a
-     * row the publisher has not listed yet. Unknown refuses: never a raw ordinary row.
-     */
-    private fun subject(key: String): SessionEntity? {
-        val shown = shownFlow.value
-        if (key in leavingFlow.value || key in shown.placeholders) return null
-        return shown.rows.firstOrNull { it.key == key } ?: archivedSessions.value.firstOrNull { it.key == key }
-    }
-
-    private fun promptFor(kind: PromptKind, key: String): Prompt? {
-        if (isProvisional(key)) return null
-        val s = subject(key) ?: return null
-        return Prompt(kind, key, s.title.orEmpty(), s.pinned, s.archived, running = runs.value[key] != null, token = tokens.incrementAndGet(), readOnly = s.readOnly)
-    }
-
-    /**
-     * Runs [block] for the open prompt [token] of [kind]; nothing happens when another prompt (or none) is open or it
-     * is already busy. The outcome is applied only while that prompt is still the open one: success closes it, a
-     * failure shows in it. A Delete whose chat is being left is refused in the same step: [ActionError.FAILED] shows in
-     * the dialog and nothing is started, because its leave owns the Delete. Every other action needs
-     * the prompt's chat to be its current subject ([subject]). The action is retired when its job ends, in every way it
-     * can end: one cancelled before its body starts, while it waits or while it runs releases the busy state of its own
-     * prompt and of nothing else, once (a prompt whose chat is gone meanwhile closes: nothing is left to show); that
-     * prompt then stays open and idle (it can be dismissed, or confirmed again), or its watcher closes it when the chat
-     * goes.
-     */
-    private fun act(token: Long, kind: PromptKind, block: suspend (Prompt) -> Unit) {
-        var started: Prompt? = null
-        promptFlow.update { p ->
-            started = null // a retried evaluation never carries a started action over from a failed compare-and-set
-            if (p == null || p.token != token || p.kind != kind || p.busy || p.gone) p
-            else when {
-                kind == PromptKind.DELETE && p.key in leavingFlow.value -> p.copy(error = ActionError.FAILED) // its leave owns the Delete
-                subject(p.key) != null -> p.copy(busy = true, error = null).also { started = it }
-                else -> p
-            }
-        }
-        val prompt = started ?: return
-        inFlight.incrementAndGet()
-        // Lazy, so that the retirement stands before the job can end in any way.
-        val action = viewModelScope.launch(start = CoroutineStart.LAZY) {
-            var error: ActionError? = null
-            var runAppeared = false
-            try {
+    /** Runs [block] for the open, idle prompt of [kind]: success closes it, a failure shows in it. */
+    private fun act(kind: PromptKind, block: suspend (Prompt) -> Unit) {
+        val prompt = promptFlow.value?.takeIf { it.kind == kind && !it.busy } ?: return
+        promptFlow.value = prompt.copy(busy = true, error = null)
+        viewModelScope.launch {
+            promptFlow.value = try {
                 block(prompt)
+                null
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: RunAppeared) {
-                runAppeared = true
             } catch (e: Exception) {
-                error = e.toActionError()
+                prompt.copy(error = e.toActionError())
             }
-            val outcome = { p: Prompt ->
-                when {
-                    runAppeared -> p.copy(busy = false, running = true, token = tokens.incrementAndGet())
-                    error != null -> p.copy(busy = false, error = error)
-                    else -> null
-                }
-            }
-            promptFlow.update { if (it?.token == token) outcome(it) else it }
         }
-        action.invokeOnCompletion { cause ->
-            // An action that ended without an outcome (cancelled before it started, while it waited or while it ran)
-            // leaves its prompt idle, or closes it when the chat went meanwhile: nothing is left to show.
-            if (cause != null) promptFlow.update { p -> if (p?.token != token) p else if (p.gone) null else p.copy(busy = false) }
-            inFlight.decrementAndGet()
-        }
-        action.start()
     }
 }
 

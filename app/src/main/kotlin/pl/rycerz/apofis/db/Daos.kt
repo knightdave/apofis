@@ -10,43 +10,16 @@ import androidx.room.Update
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
-/** One lower-case hex digit, for the GLOB of [MINTED_SUFFIX]. */
-private const val H = "[0-9a-f]"
-
 /**
- * The 36 characters newSessionId() puts after "apofis-": UUID.randomUUID().toString(), lower-case, version 4 (a literal
- * 4) and variant 10 (8, 9, a or b), as a GLOB pattern with literal hyphens and no `*` or `?`.
- */
-private const val MINTED_SUFFIX = H + H + H + H + H + H + H + H + "-" + H + H + H + H + "-4" + H + H + H + "-[89ab]" + H + H + H +
-    "-" + H + H + H + H + H + H + H + H + H + H + H + H
-
-/**
- * True for a SessionEntity row this app minted locally that holds nothing. Over the
- * unaliased table, so the list projection, the candidate read and a later conditional DELETE use these exact words.
- * Row terms come first: a server-backed row fails at the first one, so the correlated reads run only for local rows.
- * Prefixes compare literally and case-sensitively (substr and =, never LIKE); the rest of the key is exactly the
- * lower-case UUID-v4 that newSessionId() mints (GLOB, case-sensitive, no wildcard) and the key is 43 bytes. Every other
- * table that can hold something of a chat must hold no row of its key: a message row (also at messageCount 0), a pending
- * send in any state, a run, an outcome, either binding alone, either notice alone.
+ * True for a SessionEntity row of this app that holds nothing: never sent, nothing chosen, no message and none waiting.
+ * A chat never started on the server can have no run, outcome, binding, agent file or notice. A temporary one never counts.
  */
 internal const val PRISTINE = "(SessionEntity.existsOnServer = 0 AND SessionEntity.createStarted = 0" +
-    " AND SessionEntity.messageCount = 0 AND SessionEntity.title IS NULL AND SessionEntity.preview IS NULL" +
-    " AND SessionEntity.lastActiveAt IS NULL AND SessionEntity.model IS NULL AND SessionEntity.provider IS NULL" +
-    " AND SessionEntity.reasoning IS NULL AND SessionEntity.fast IS NULL" +
-    " AND SessionEntity.hidden = 0 AND SessionEntity.archived = 0 AND SessionEntity.pinned = 0 AND SessionEntity.stale = 0" +
-    " AND SessionEntity.currentId = SessionEntity.`key` AND SessionEntity.lineageIds = ''" +
-    " AND length(CAST(SessionEntity.`key` AS BLOB)) = 43 AND substr(SessionEntity.`key`, 1, 7) = 'apofis-'" +
-    " AND substr(SessionEntity.`key`, 8) GLOB '" + MINTED_SUFFIX + "'" +
-    " AND substr(SessionEntity.`key`, 1, 11) <> 'apofis-tmp-' AND substr(SessionEntity.`key`, 1, 12) <> 'apofis-push-'" +
-    " AND substr(SessionEntity.`key`, 1, 13) <> 'apofis-probe-'" +
+    " AND SessionEntity.hidden = 0 AND SessionEntity.archived = 0 AND SessionEntity.pinned = 0" +
+    " AND SessionEntity.title IS NULL AND SessionEntity.model IS NULL AND SessionEntity.provider IS NULL" +
+    " AND SessionEntity.reasoning IS NULL AND SessionEntity.fast IS NULL AND SessionEntity.`key` NOT GLOB 'apofis-tmp-*'" +
     " AND NOT EXISTS (SELECT 1 FROM MessageEntity WHERE MessageEntity.sessionKey = SessionEntity.`key`)" +
-    " AND NOT EXISTS (SELECT 1 FROM PendingSendEntity WHERE PendingSendEntity.sessionKey = SessionEntity.`key`)" +
-    " AND NOT EXISTS (SELECT 1 FROM ActiveRunEntity WHERE ActiveRunEntity.sessionKey = SessionEntity.`key`)" +
-    " AND NOT EXISTS (SELECT 1 FROM ReplyOutcomeEntity WHERE ReplyOutcomeEntity.sessionKey = SessionEntity.`key`)" +
-    " AND NOT EXISTS (SELECT 1 FROM ImageBindingEntity WHERE ImageBindingEntity.sessionKey = SessionEntity.`key`)" +
-    " AND NOT EXISTS (SELECT 1 FROM AgentFileEntity WHERE AgentFileEntity.sessionKey = SessionEntity.`key`)" +
-    " AND NOT EXISTS (SELECT 1 FROM NoticeOutboxEntity WHERE NoticeOutboxEntity.sessionKey = SessionEntity.`key`)" +
-    " AND NOT EXISTS (SELECT 1 FROM NoticeStateEntity WHERE NoticeStateEntity.sessionKey = SessionEntity.`key`))"
+    " AND NOT EXISTS (SELECT 1 FROM PendingSendEntity WHERE PendingSendEntity.sessionKey = SessionEntity.`key`))"
 
 /** The drawer's list read: the visible, non-archived rows in the order of [SessionDao.observe], each with PRISTINE. */
 internal const val LISTING = "SELECT SessionEntity.*, CASE WHEN " + PRISTINE + " THEN 1 ELSE 0 END AS pristine FROM SessionEntity" +
@@ -54,12 +27,6 @@ internal const val LISTING = "SELECT SessionEntity.*, CASE WHEN " + PRISTINE + "
 
 /** Blank candidates: PRISTINE rows, newest start first, the key breaking ties, so every caller sees one order. */
 internal const val BLANKS = "SELECT `key` FROM SessionEntity WHERE " + PRISTINE + " ORDER BY startedAt DESC, `key` DESC"
-
-/** Every table LISTING reads: a change of any of them reads the list again. */
-internal val LISTING_TABLES = arrayOf(
-    "SessionEntity", "MessageEntity", "PendingSendEntity", "ActiveRunEntity", "ReplyOutcomeEntity",
-    "ImageBindingEntity", "AgentFileEntity", "NoticeOutboxEntity", "NoticeStateEntity",
-)
 
 /** Chats this phone has a run in, or a message on its way to one: that run's end tells about them. */
 private const val BUSY = "SELECT sessionKey FROM ActiveRunEntity UNION SELECT sessionKey FROM PendingSendEntity WHERE state != 'failed'"
@@ -80,7 +47,7 @@ interface SessionDao {
     suspend fun all(): List<SessionEntity>
 
     @Query(LISTING)
-    suspend fun listing(): List<SessionListing>
+    fun listing(): Flow<List<SessionListing>>
 
     @Query(BLANKS)
     suspend fun pristineKeys(): List<String>
@@ -168,10 +135,7 @@ interface SessionDao {
     @Upsert
     suspend fun upsertAll(rows: List<SessionEntity>)
 
-    /**
-     * A new chat's row, the replacement `ChatRepository.deleteNeverSent` inserts: a key that is taken aborts the
-     * statement, so the surrounding transaction rolls back; it never replaces that chat.
-     */
+    /** A new chat's row: a key that is taken aborts, it never replaces that chat. */
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertNew(row: SessionEntity)
 
