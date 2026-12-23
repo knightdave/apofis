@@ -14,7 +14,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -31,7 +30,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -55,7 +53,6 @@ import pl.rycerz.apofis.db.BLANKS
 import pl.rycerz.apofis.db.PRISTINE
 import pl.rycerz.apofis.db.PendingSendEntity
 import pl.rycerz.apofis.db.ReplyOutcomeEntity
-import pl.rycerz.apofis.db.SessionDao
 import pl.rycerz.apofis.db.SessionEntity
 
 @RunWith(RobolectricTestRunner::class)
@@ -128,26 +125,7 @@ class BlankChatsTest {
             it is SQLiteConstraintException && (message == null || it.message.orEmpty().contains(message))
         }
 
-    private suspend fun <T> holdingRepo(block: suspend (release: () -> Unit) -> T): T = coroutineScope {
-        val locked = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        val holder = launch(Dispatchers.IO) {
-            withRepositoryLock { locked.complete(Unit); withTimeout(10_000) { release.await() } }
-        }
-        try {
-            withContext(Dispatchers.Default) { withTimeout(5_000) { locked.await() } }
-            block { release.complete(Unit) }
-        } finally {
-            release.complete(Unit)
-            holder.joinBounded()
-        }
-    }
-
     private suspend fun Job.joinBounded() = withContext(Dispatchers.Default) { withTimeout(10_000) { join() } }
-
-    private suspend fun reached(label: String, gate: CompletableDeferred<Unit>) {
-        assertNotNull(label, withContext(Dispatchers.Default) { withTimeoutOrNull(4_000) { gate.await() } })
-    }
 
     @Test
     fun aSuppliedKeyNeverOverwritesARow() = runTest {
@@ -242,29 +220,12 @@ class BlankChatsTest {
 
     @Test
     fun aClosedGraphReusesNothing() = runTest {
-        val newer = seed()
+        seed()
+        val before = rows()
         try {
-            order(newer)
-            val before = rows()
-            holdingRepo { release ->
-                val scan = CompletableDeferred<Unit>()
-                val lookup = async(Dispatchers.IO) {
-                    runCatching { repo.reuseOrCreate { key ->
-                        composer.isProtected(key).also { if (key == newer) scan.complete(Unit) }
-                    } }
-                }
-                try {
-                    reached("setup: the reuse read its candidates", scan)
-                    open.set(false)
-                    release()
-                    val result = lookup.await()
-                    assertTrue("a closed graph's reuse ends the operation", result.exceptionOrNull() is IllegalStateException)
-                    assertEquals(before, rows())
-                } finally {
-                    release()
-                    lookup.joinBounded()
-                }
-            }
+            val result = runCatching { repo.reuseOrCreate { false.also { open.set(false) } } } // closed after the scan
+            assertEquals("a closed graph's reuse ends the operation", "closed", (result.exceptionOrNull() as? IllegalStateException)?.message)
+            assertEquals(before, rows())
         } finally { open.set(true) }
         assertTrue(requests.isEmpty())
     }
@@ -275,32 +236,18 @@ class BlankChatsTest {
         val newer = seed()
         order(newer, older)
         val before = rows()
-        holdingRepo { release ->
-            val scan = CompletableDeferred<Unit>()
-            val lookup = async(Dispatchers.IO) {
-                runCatching { repo.reuseOrCreate { key ->
-                    composer.isProtected(key).also { if (key == newer) scan.complete(Unit) }
-                } }
-            }
-            try {
-                reached("setup: the reuse read its candidates", scan)
-                composer.edit(newer, " ", composer.current(newer).revision)
-                assertTrue(composer.isProtected(newer))
-                release()
-                val result = lookup.await()
-                assertEquals("a protection that won the gap excludes the key: the older eligible blank is chosen", older, result.getOrThrow())
-                assertEquals(before + (older to before.getValue(older).copy(startedAt = now)), rows())
-                assertEquals(" ", composer.current(newer).draft)
-            } finally {
-                release()
-                lookup.joinBounded()
-            }
+        val chosen = repo.reuseOrCreate { key ->
+            // The scan lets the newer one through; a keystroke protects it before the decision.
+            composer.isProtected(key).also { if (key == newer && !it) composer.edit(newer, " ", composer.current(newer).revision) }
         }
+        assertEquals("a protection that won the gap excludes the key: the older eligible blank is chosen", older, chosen)
+        assertEquals(before + (older to before.getValue(older).copy(startedAt = now)), rows())
+        assertEquals(" ", composer.current(newer).draft)
         assertTrue(requests.isEmpty())
     }
 
     @Test
-    fun aLookupParkedAcrossACompensationDecidesWithoutTheHeldKey() = runTest {
+    fun aLookupAcrossACompensationDecidesWithoutTheHeldKey() = runTest {
         val older = seed(t - 60)
         val newer = newSessionId()
         assertTrue(tryHoldProvisional(newer))
@@ -308,28 +255,16 @@ class BlankChatsTest {
             repo.createLocalSession(newer)
             order(newer, older)
             val seen = CopyOnWriteArrayList<String>()
-            holdingRepo { release ->
-                val scan = CompletableDeferred<Unit>()
-                val lookup = async(Dispatchers.IO) {
-                    runCatching { repo.reuseOrCreate { key ->
-                        seen += key
-                        composer.isProtected(key).also { if (key == older) scan.complete(Unit) }
-                    } }
-                }
-                try {
-                    reached("setup: the lookup read its candidates", scan)
-                    db.sessionDao().delete(newer)
+            val chosen = repo.reuseOrCreate { key ->
+                if (seen.addIfAbsent(key)) { // the share step that holds the newer one gives it up after the scan read it
+                    runBlocking { db.sessionDao().delete(newer) }
                     settleProvisional(newer)
-                    release()
-                    val result = lookup.await()
-                    assertEquals("the held key never reached the decision", listOf(older), seen.distinct())
-                    assertEquals(older, result.getOrThrow())
-                    assertEquals(setOf(older), rows().keys)
-                } finally {
-                    release()
-                    lookup.joinBounded()
                 }
+                false
             }
+            assertEquals("the held key never reached the decision", listOf(older), seen)
+            assertEquals(older, chosen)
+            assertEquals(setOf(older), rows().keys)
         } finally { settleProvisional(newer) }
         assertTrue(requests.isEmpty())
     }
@@ -501,61 +436,6 @@ class BlankChatsTest {
         markTransition(initiallyMarked = false)
         markTransition(initiallyMarked = true)
         assertEquals(3, callbacks.get())
-        assertTrue(requests.isEmpty())
-    }
-
-    @Test
-    fun aWaitingReuseRescansAfterLocalRestamp() = runTest {
-        val v = victim()
-        val s1 = seed(t - 60)
-        val s2 = seed()
-        order(s2, s1)
-        val before = rows()
-        val arrived = CountDownLatch(1)
-        val release = CountDownLatch(1)
-        answer = {
-            arrived.countDown()
-            check(release.await(10, TimeUnit.SECONDS))
-            MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
-                .body("""{"object":"list","data":[],"has_more":false}""").build()
-        }
-        val b = repository()
-        var lookupJob: Job? = null
-        var landingJob: Job? = null
-        val refresh = launch(Dispatchers.IO) { repo.refreshSessions() }
-        try {
-            assertTrue(arrived.await(5, TimeUnit.SECONDS))
-            val scan = CompletableDeferred<Unit>()
-            val waiting = async(Dispatchers.IO) {
-                b.reuseOrCreate { key -> false.also { if (key == s2) scan.complete(Unit) } }
-            }
-            lookupJob = waiting
-            reached("setup: the waiting lookup passed the newer seed", scan)
-            val landing = async(Dispatchers.IO) { repo.deleteNeverSentAndLand(v) { it == s2 } }
-            landingJob = landing
-            val first = withContext(Dispatchers.Default) { withTimeoutOrNull(3_000) { landing.await() } }
-            assertNotNull("local restamp completed before list release", first)
-            assertEquals(s1, first)
-            assertFalse(waiting.isCompleted)
-            assertEquals(before - v + (s1 to before.getValue(s1).copy(startedAt = now)), rows())
-            clock.addAndGet(1000)
-            release.countDown()
-            assertEquals("the waiting lookup uses the new candidate order", s1, waiting.await())
-            assertEquals(before - v + (s1 to before.getValue(s1).copy(startedAt = now)), rows())
-            assertEquals(1, callbacks.get())
-        } finally {
-            release.countDown()
-            refresh.joinBounded()
-            lookupJob?.joinBounded()
-            landingJob?.joinBounded()
-        }
-        assertEquals(listOf("GET /api/sessions"), requests.toList())
-    }
-
-    @Test
-    fun aWaitingNewRescansAfterFixedReplacement() = runTest {
-        fixedWhileWaiting(cancel = false)
-        fixedWhileWaiting(cancel = true)
         assertTrue(requests.isEmpty())
     }
 
@@ -737,72 +617,5 @@ class BlankChatsTest {
         }
         db.sessionDao().delete(older)
         db.sessionDao().delete(newer)
-    }
-
-    private suspend fun fixedWhileWaiting(cancel: Boolean) = coroutineScope {
-        val v = victim()
-        order()
-        val fixed = newSessionId()
-        val priorCalls = callbacks.get()
-        val scans = AtomicInteger()
-        val returns = AtomicInteger()
-        val queued = CompletableDeferred<Unit>()
-        val entered = CountDownLatch(1)
-        val proceed = CountDownLatch(1)
-        val b = repository()
-        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { thread ->
-            val real = db.sessionDao()
-            val observed = object : SessionDao by real {
-                override suspend fun pristineKeys(): List<String> {
-                    val keys = real.pristineKeys()
-                    if (returns.incrementAndGet() == 1) {
-                        assertTrue("setup: ordinary New read an empty list (cancel=$cancel)", keys.isEmpty())
-                        // This turn returns the list to New, filters it and suspends on the held lock.
-                        // A marker on the same serial executor can run only after that turn yields.
-                        thread.executor.execute { queued.complete(Unit) }
-                    }
-                    return keys
-                }
-            }
-            ChatRepository::class.java.getDeclaredField("sessionDao").apply { isAccessible = true }.set(b, observed)
-            holdingRepo { release ->
-                query = { sql, args ->
-                    if (sql == BLANKS) scans.incrementAndGet()
-                    if (cancel && sql == "DELETE FROM MessageEntity WHERE sessionKey = ?" && args == listOf(v)) {
-                        entered.countDown()
-                        check(proceed.await(10, TimeUnit.SECONDS))
-                    }
-                }
-                val waiting = async(thread) { b.reuseOrCreate { false } }
-                try {
-                    val ready = withContext(Dispatchers.Default) { withTimeoutOrNull(4_000) { queued.await() } }
-                    assertNotNull("setup: ordinary New queued on the held lock (cancel=$cancel, " +
-                        "SQL starts=${scans.get()}, DAO returns=${returns.get()}, active=${waiting.isActive})", ready)
-                    assertEquals(1, scans.get())
-                    assertFalse(waiting.isCompleted)
-                    assertEquals(setOf(v), rows().keys)
-                    val exact = async(Dispatchers.IO) { repo.deleteNeverSent(v, fixed) }
-                    try {
-                        if (cancel) {
-                            assertTrue(entered.await(4, TimeUnit.SECONDS))
-                            exact.cancel()
-                        }
-                    } finally { proceed.countDown() }
-                    withContext(Dispatchers.Default) { withTimeout(4_000) { exact.join() } }
-                    if (!cancel) assertTrue(exact.await())
-                    assertEquals(setOf(fixed), rows().keys)
-                    assertEquals(priorCalls + 1, callbacks.get())
-                    release()
-                    assertEquals("the waiting lookup adopts the fixed replacement (cancel=$cancel)", fixed, waiting.await())
-                    assertEquals(setOf(fixed), rows().keys)
-                } finally {
-                    proceed.countDown()
-                    release()
-                    waiting.joinBounded()
-                    query = { _, _ -> }
-                }
-            }
-        }
-        db.sessionDao().delete(fixed)
     }
 }

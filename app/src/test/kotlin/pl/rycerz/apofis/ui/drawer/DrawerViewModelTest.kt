@@ -98,6 +98,7 @@ import pl.rycerz.apofis.sync.SendQueue
 import pl.rycerz.apofis.sync.newSessionId
 import pl.rycerz.apofis.sync.isProvisional
 import pl.rycerz.apofis.sync.isBeingDeleted
+import pl.rycerz.apofis.sync.isTemporaryKey
 import pl.rycerz.apofis.sync.withRepositoryLock
 
 /** The bound of every hold a test of this class acquires: 10 s of real time. */
@@ -403,26 +404,11 @@ class DrawerViewModelTest {
         val otherSaved = CopyOnWriteArrayList<String>()
         val other = vm(a, { otherSaved += it }, graph(), ViewModelStore())
         advanceUntilIdle()
-        val locked = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        val holder = launch(Dispatchers.IO) { withRepositoryLock { locked.complete(Unit); awaitRelease(release) } }
-        try {
-            withContext(Dispatchers.Default) { withTimeout(HOLD_MS) { locked.await() } }
-            val first = async { vm.onNewChat() }
-            advanceUntilIdle()
-            val second = async { other.onNewChat() }
-            advanceUntilIdle()
-            assertEquals("setup: nothing minted while the lock is held", setOf(a), keys())
-            release.complete(Unit)
-            holder.join()
-            assertEquals("both drawers open the one blank", first.await(), second.await())
-            advanceUntilIdle()
-            assertEquals(setOf(a, first.await()), keys())
-            assertEquals(saved.last(), otherSaved.last())
-        } finally {
-            release.complete(Unit)
-            holder.join()
-        }
+        val (first, second) = listOf(async { vm.onNewChat() }, async { other.onNewChat() }).awaitAll()
+        assertEquals("both drawers open the one blank", first, second)
+        advanceUntilIdle()
+        assertEquals(setOf(a, first), keys())
+        assertEquals(saved.last(), otherSaved.last())
     }
 
     @Test
@@ -1183,68 +1169,6 @@ class DrawerViewModelTest {
     }
 
     @Test
-    fun aWaitingNewRescansAfterLocalMint() = runTest {
-        val scans = AtomicInteger()
-        val armed = AtomicBoolean()
-        onTestScheduler(RoomDatabase.QueryCallback { sql, _ ->
-            if (armed.get() && sql.trim() == pl.rycerz.apofis.db.BLANKS) scans.incrementAndGet()
-        })
-        val victim = "apofis-victim"
-        val anchor = "apofis-anchor"
-        addSession(victim, "Victim", onServer = false)
-        addSession(anchor, "Anchor")
-        val vm = vm(victim)
-        val otherSaved = CopyOnWriteArrayList<String>()
-        val other = vm(anchor, { otherSaved += it }, graph(), ViewModelStore())
-        advanceUntilIdle()
-        connected.composer.edit(victim, "Draft")
-        advanceUntilIdle()
-        assertTrue(db.sessionDao().pristineKeys().isEmpty())
-        val arrived = CountDownLatch(1)
-        val release = CountDownLatch(1)
-        routes["GET /api/sessions"] = {
-            arrived.countDown()
-            release.hold()
-            listing(anchor)(it)
-        }
-        var waiting: kotlinx.coroutines.Deferred<String>? = null
-        try {
-            vm.onOpen()
-            advanceUntilIdle()
-            assertTrue(arrived.await(5, TimeUnit.SECONDS))
-            armed.set(true)
-            val lookup = async { other.onNewChat() }
-            waiting = lookup
-            advanceUntilIdle()
-            armed.set(false)
-            assertEquals("setup: the waiting drawer finished its empty scan", 1, scans.get())
-            assertFalse(lookup.isCompleted)
-            assertEquals(setOf(victim, anchor), keys())
-            confirm(vm, victim)
-            advanceUntilIdle()
-            assertNull("local Delete finished before list release", vm.prompt.value)
-            val minted = requireNotNull(vm.selected.value)
-            val mintedRow = db.sessionDao().get(minted)!!
-            assertNotEquals(victim, minted)
-            assertEquals(minted, saved.last())
-            assertEquals(setOf(anchor, minted), keys())
-            clock.addAndGet(1000)
-            release.countDown()
-            assertEquals("the waiting drawer adopts the locally minted key", minted, lookup.await())
-            advanceUntilIdle()
-            assertEquals(minted, otherSaved.last())
-            assertEquals(mintedRow.copy(startedAt = now), db.sessionDao().get(minted))
-            assertEquals(setOf(anchor, minted), keys())
-        } finally {
-            armed.set(false)
-            release.countDown()
-            waiting?.join()
-            vm.refreshJob?.join()
-        }
-        assertEquals(listOf("GET /api/sessions"), calls())
-    }
-
-    @Test
     fun aCancelledCommitPublishesTheReusedKey() = runTest {
         db.close()
         val victim = AtomicReference<String>()
@@ -1405,6 +1329,40 @@ class DrawerViewModelTest {
         assertNotEquals(first, second)
         assertEquals(second, vm.selected.value)
         assertTrue(requests.isEmpty()) // a local chat makes no request
+    }
+
+    /** A slow server, or one that does not answer, holds the list and with it the repository lock for as long as it likes. */
+    @Test
+    fun newChatWaitsForNoRequest() = runTest {
+        addSession("apofis-a", "Trip to Lisbon")
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        routes["GET /api/sessions"] = { request -> entered.countDown(); release.hold(); listing("apofis-a")(request) }
+        val vm = vm("apofis-a")
+        vm.selected.await { it == "apofis-a" }
+        try {
+            vm.onOpen() // the drawer opens and refreshes its list
+            assertTrue("setup: the list request arrived", withContext(Dispatchers.Default) { entered.await(10, TimeUnit.SECONDS) })
+            suspend fun opened(what: String, tap: () -> Unit): String {
+                val before = vm.selected.value
+                tap()
+                return withContext(Dispatchers.Default) { withTimeoutOrNull(3_000) { vm.selected.first { it != before } } }
+                    ?: throw AssertionError("$what waited for the list")
+            }
+            val made = opened("a new chat") { vm.newChat() }
+            vm.newChatButton.await { it.key == made && it.state == NewChatState.TEMPORARY_OFF }
+            assertNotNull("the title of a chat on this phone alone waited for the list", withContext(Dispatchers.Default) { withTimeoutOrNull(3_000) { connected.repo.rename(made, "Plans") } })
+            val temporary = opened("the switch to a temporary chat") { vm.newChat(vm.newChatButton.value) }
+            assertTrue(isTemporaryKey(temporary))
+            assertEquals("Plans", db.sessionDao().get(temporary)!!.title)
+            vm.onSelect("apofis-a")
+            vm.selected.await { it == "apofis-a" }
+            assertNotNull("a shared text's chat waited for the list", withContext(Dispatchers.Default) { withTimeoutOrNull(3_000) { vm.openFreshChatIf("apofis-a", { true }) {} } })
+            assertEquals("setup: the list is still held", 1L, release.count)
+        } finally {
+            release.countDown()
+            refreshDone(vm)
+        }
     }
 
     @Test

@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.testing.WorkManagerTestInitHelper
 import java.util.concurrent.ConcurrentHashMap
@@ -41,6 +42,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import mockwebserver3.Dispatcher
@@ -180,10 +182,7 @@ class ChoiceBodyTest {
     private val listingThisChat = """{"object":"list","data":[{"id":"$KEY","source":"api_server","title":"Plans","pinned":false,""" +
         """"archived":false,"hidden":false,"started_at":1.0,"last_active":1.0,"message_count":0,"preview":""}],"has_more":false}"""
 
-    /**
-     * A session refresh holding the repository lock at its HTTP response, as production holds it; returns the gate that
-     * lets it finish. A choice write waits for this lock; storing a send does not.
-     */
+    /** A session refresh holding the repository lock at its HTTP response, as production holds it; returns the gate that lets it finish. */
     private suspend fun heldRefresh(): CountDownLatch {
         val release = gate()
         routes[SESSIONS] = held(release, listingThisChat)
@@ -259,7 +258,7 @@ class ChoiceBodyTest {
         addSession(ChatModel("model-a", "p"))
         val vm = newVm()
         val release = heldRefresh()
-        vm.pickModel("p", "model-b") // its write waits for the refresh's lock
+        vm.pickModel("p", "model-b")
         vm.onDraftChange("hi", connected.composer.current(KEY).revision)
         assertTrue(vm.onSendClick())
         release.countDown()
@@ -284,17 +283,63 @@ class ChoiceBodyTest {
         settled()
     }
 
+    private fun sessionOf(archived: Boolean) = """{"object":"hermes.session","session":{"id":"$KEY","source":"api_server","title":"Plans",""" +
+        """"pinned":false,"archived":$archived,"hidden":false,"started_at":1.0,"last_active":1.0,"message_count":0,"preview":""}}"""
+
+    private suspend fun assertPickedAtOnce(vm: ChatViewModel) {
+        vm.pickModel("p", "model-b")
+        val stored = withContext(Dispatchers.Default) { withTimeoutOrNull(3_000) { repo.session(KEY).first { it?.model == "model-b" } } }
+        assertTrue("the pick waited for a request", stored != null)
+    }
+
+    /** The refresh has read this phone's chats and waits for the server's answer about this one. */
+    @Test
+    fun aPickDuringARefreshIsStoredAtOnceAndStays() = runTest {
+        addSession(ChatModel("model-a", "p"))
+        db.sessionDao().upsert(db.sessionDao().get(KEY)!!.copy(archived = true)) // left out of the list, so it is read by its id
+        val vm = newVm()
+        val release = gate()
+        routes[SESSIONS] = json("""{"object":"list","data":[],"has_more":false}""")
+        routes["$SESSIONS/$KEY"] = held(release, sessionOf(archived = true))
+        val refresh = scope.launch { repo.refreshSessions() }
+        awaitTrue { requests.any { it.target == "$SESSIONS/$KEY" } }
+        assertPickedAtOnce(vm)
+        release.countDown()
+        listOf(refresh).joined()
+        assertEquals(ChatModel("model-b", "p"), choice())
+    }
+
+    /** The first message creates the chat on the server; the model of the next one is picked meanwhile. */
+    @Test
+    fun aPickDuringTheFirstSendIsStoredAtOnceAndStays() = runTest {
+        addSession(ChatModel("model-a", "p"), onServer = false)
+        val vm = newVm()
+        val release = gate()
+        routes[SESSIONS] = held(release, sessionOf(archived = false))
+        val send = scope.launch { repo.send(KEY, "hi") }
+        awaitTrue { requests.any { it.method == "POST" && it.target == SESSIONS } }
+        assertPickedAtOnce(vm)
+        release.countDown()
+        listOf(send).joined()
+        assertEquals("the message keeps the model it was sent with", listOf(buildRunBody(KEY, "hi", choice = ChatModel("model-a", "p"))), runBodies())
+        assertEquals(ChatModel("model-b", "p"), choice())
+        assertTrue(db.sessionDao().get(KEY)!!.let { it.existsOnServer && it.createStarted })
+        settled()
+    }
+
     /**
-     * The barrier itself, with no scheduler and no real-time wait: a choice change parked at the repository lock (a
-     * test holds it) keeps a later send waiting at the choice lock. A repository without a send queue makes the send
-     * fail at once ("no send queue") the moment it passes the barrier.
+     * The barrier itself, with no scheduler and no real-time wait: a choice change parked at the database (a test holds
+     * it) keeps a later send waiting at the choice lock. A repository without a send queue makes the send fail at once
+     * ("no send queue") the moment it passes the barrier.
      */
     @Test
     fun aSendWaitsForAChoiceChangeStartedBeforeIt() = runTest {
         addSession(ChatModel("model-a", "p"))
         val bare = ChatRepository(connected.api, db, System::currentTimeMillis)
         val gate = CompletableDeferred<Unit>()
-        val holder = launch(start = CoroutineStart.UNDISPATCHED) { withRepositoryLock { gate.await() } }
+        val locked = CompletableDeferred<Unit>()
+        val holder = launch(start = CoroutineStart.UNDISPATCHED) { db.withTransaction { locked.complete(Unit); gate.await() } }
+        locked.await()
         val change = launch(start = CoroutineStart.UNDISPATCHED) { bare.changeChoice(KEY) { ChatModel("model-b", "p") } }
         val sending = async(start = CoroutineStart.UNDISPATCHED) { runCatching { bare.send(KEY, "hi") } }
         assertFalse("the send waits behind the change", sending.isCompleted)
@@ -307,16 +352,13 @@ class ChoiceBodyTest {
     }
 
     @Test
-    fun picksWaitingForTheLockKeepEachOther() = runTest {
+    fun twoPicksKeepEachOther() = runTest {
         addSession()
         val vm = newVm()
-        val release = heldRefresh()
-        val writes = vm.launchedBy {
+        vm.launchedBy {
             vm.pickModel("p", "model-b")
             vm.pickReasoning("high")
-        }
-        release.countDown()
-        writes.joined()
+        }.joined()
         assertEquals(ChatModel("model-b", "p", "high"), choice())
     }
 

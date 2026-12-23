@@ -38,7 +38,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -73,8 +72,8 @@ import pl.rycerz.apofis.settings.CredentialStore
 import pl.rycerz.apofis.settings.Credentials
 import pl.rycerz.apofis.settings.ThemeMode
 import pl.rycerz.apofis.sync.isBeingDeleted
+import pl.rycerz.apofis.sync.ChatRepository
 import pl.rycerz.apofis.sync.isTemporaryKey
-import pl.rycerz.apofis.sync.withRepositoryLock
 import pl.rycerz.apofis.ui.ChatRoute
 import pl.rycerz.apofis.ui.NewChatButton
 import pl.rycerz.apofis.ui.chat.ChatActions
@@ -228,26 +227,28 @@ class TemporaryToggleTest : TemporaryFixture() {
         send.join()
     }
 
-    /** The repository lock held as a refresh holds it; [release] lets it go. */
-    private class HeldLock(scope: CoroutineScope) {
-        val locked = CompletableDeferred<Unit>()
-        private val released = CompletableDeferred<Unit>()
-        val job = scope.launch(Dispatchers.IO) { withRepositoryLock { locked.complete(Unit); released.await() } }
+    /** Another drawer in the middle of choosing a blank chat, which a toggle waits for; [release] ends it without a choice. */
+    private inner class HeldChoice {
+        val entered = CompletableDeferred<Unit>()
+        private val released = CountDownLatch(1)
+        private val job = side.launch(Dispatchers.IO) {
+            runCatching { ChatRepository(connected.api, db).reuseOrCreate { entered.complete(Unit); released.await(); error("no choice") } }
+        }
         suspend fun release() {
-            released.complete(Unit)
+            released.countDown()
             job.join()
         }
     }
 
-    private suspend fun heldLock() = HeldLock(side).also { it.locked.await() }
+    private suspend fun heldChoice() = HeldChoice().also { it.entered.await() }
 
     @Test
     fun textTypedWhileTheReplacementWaitsStays() = runBlocking<Unit> {
         val (vm, old) = fresh()
         composer.edit(old, "first", composer.current(old).revision)
         val shown = vm.shown(NewChatState.TEMPORARY_OFF)
-        val lock = heldLock()
-        // Started alone, it takes the selection lock at once and runs until it waits for the repository lock.
+        val lock = heldChoice()
+        // Started alone, it takes the selection lock at once and runs until it waits for the other drawer's choice.
         val toggle = vm.startAlone { vm.toggleTemporary(shown) }
         composer.edit(old, "first second", composer.current(old).revision) // the field still shows the old key's draft
         lock.release()
@@ -262,7 +263,7 @@ class TemporaryToggleTest : TemporaryFixture() {
         val (vm, old) = fresh()
         composer.edit(old, "first", composer.current(old).revision)
         val shown = vm.shown(NewChatState.TEMPORARY_OFF)
-        val lock = heldLock()
+        val lock = heldChoice()
         val toggle = vm.startAlone { vm.toggleTemporary(shown) }
         composer.edit(old, "first second", composer.current(old).revision)
         pending(old) // a message stored while the replacement waits
@@ -280,13 +281,10 @@ class TemporaryToggleTest : TemporaryFixture() {
         val shown = vm.shown(NewChatState.TEMPORARY_OFF)
         val storing = gate()
         try {
-            val toggle = withTimeout(10_000) {
-                withRepositoryLock {
-                    val pending = vm.startAlone { vm.toggleTemporary(shown) }
-                    composer.sendWithImages(old) { text, _ -> storing.hold(); connected.repo.send(old, text) }!!
-                    pending
-                }
-            }
+            val held = heldChoice()
+            val toggle = vm.startAlone { vm.toggleTemporary(shown) }
+            composer.sendWithImages(old) { text, _ -> storing.hold(); connected.repo.send(old, text) }!!
+            held.release()
             until { db.sessionDao().all().any { isTemporaryKey(it.key) } } // the replacement committed
             // Committed, not finished: its move waits for this chat's send, which waits for `storing`.
             assertTrue("the send still holds the old chat", composer.current(old).sending)
@@ -311,7 +309,7 @@ class TemporaryToggleTest : TemporaryFixture() {
         val (vm, old) = fresh()
         composer.edit(old, "hello", composer.current(old).revision)
         val shown = vm.shown(NewChatState.TEMPORARY_OFF)
-        val lock = heldLock()
+        val lock = heldChoice()
         val toggle = vm.startAlone { vm.toggleTemporary(shown) }
         val storing = CompletableDeferred<Unit>()
         composer.sendWithImages(old) { text, _ -> storing.await(); connected.repo.send(old, text) }!! // claimed now
@@ -339,7 +337,7 @@ class TemporaryToggleTest : TemporaryFixture() {
             until { !composer.current(B).sending }
             composer.edit(old, "hello", composer.current(old).revision)
             val shown = vm.shown(NewChatState.TEMPORARY_OFF)
-            val lock = heldLock()
+            val lock = heldChoice()
             val toggle = vm.startAlone { vm.toggleTemporary(shown) }
             val storing = CompletableDeferred<Unit>()
             composer.sendWithImages(old) { text, _ -> storing.await(); connected.repo.send(old, text) }!! // claimed now
@@ -416,7 +414,7 @@ class TemporaryToggleTest : TemporaryFixture() {
         val (vm, old) = fresh()
         composer.edit(old, "half", composer.current(old).revision)
         val shown = vm.shown(NewChatState.TEMPORARY_OFF)
-        var lock = heldLock()
+        val lock = heldChoice()
         val toggle = vm.startAlone { runCatching { vm.toggleTemporary(shown) } }
         connected.close() // a server switch while the toggle waits
         lock.release()
@@ -425,11 +423,8 @@ class TemporaryToggleTest : TemporaryFixture() {
         assertEquals(old, vm.selected.value)
         assertEquals("half", composer.current(old).draft)
 
-        lock = heldLock()
         var filled = false
-        val share = vm.startAlone { vm.openFreshChatIf(old, { true }) { filled = true } }
-        lock.release()
-        assertNull(withTimeout(60_000) { share.await() })
+        assertNull(vm.openFreshChatIf(old, { true }) { filled = true })
         assertFalse(filled)
         assertEquals(listOf(old), db.sessionDao().all().map { it.key })
         assertEquals(old, vm.selected.value)
