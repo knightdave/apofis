@@ -444,9 +444,8 @@ class DrawerViewModel(
     /**
      * The bar's toggle, for what the button showed ([shown]): the open never-created empty chat under a new key,
      * temporary or ordinary again, its draft moved with it. Dropped when [shown] is no longer the button's state for the
-     * open chat. The row is replaced first, with the draft still under the old key, so text typed while the repository
-     * lock is busy stays; once replaced, the outcome is completed even if the caller is cancelled. The new key, or null
-     * when nothing changed.
+     * open chat. The row is replaced first, with the draft still under the old key, so text typed while that waits stays;
+     * once replaced, the outcome is completed even if the caller is cancelled. The new key, or null when nothing changed.
      */
     suspend fun toggleTemporary(shown: NewChat): String? = ops.withLock {
         val old = selectedFlow.value
@@ -616,21 +615,25 @@ class DrawerViewModel(
 
     /**
      * The drawer's Delete of [key], for [confirmDelete] and a leave: a run [runsMentioned] did not cover throws
-     * [RunAppeared]; [awaitRuns] waits after the stop until the stored runs of the chat are gone (the follower removes
-     * each when it ends), so the DELETE does not meet the running turn.
+     * [RunAppeared]. When [leaving], it waits after the stop until the stored runs of the chat are gone (the follower
+     * removes each when it ends), so the DELETE does not meet the running turn, and gives up [LEAVE_TIMEOUT_MS] after the
+     * delete mark was taken: the wait for the mark, behind another chat's request, does not count.
      */
-    private suspend fun deleteChat(key: String, runsMentioned: Boolean, awaitRuns: Boolean = false) {
+    private suspend fun deleteChat(key: String, runsMentioned: Boolean, leaving: Boolean = false) {
         repo.beginDelete(key)
         var deleted = false
-        try {
+        suspend fun delete() {
             if (db.activeRunDao().allForSession(key).isNotEmpty()) {
                 if (!runsMentioned) throw RunAppeared()
                 follower.stopAll(key)
             }
-            if (awaitRuns) db.activeRunDao().observeAll().first { rows -> rows.none { it.sessionKey == key } }
+            if (leaving) db.activeRunDao().observeAll().first { rows -> rows.none { it.sessionKey == key } }
             repo.delete(key)
             deleted = true
             composer.remove(key)
+        }
+        try {
+            if (leaving) withTimeoutOrNull(LEAVE_TIMEOUT_MS) { delete() } else delete()
         } finally {
             // Even when cancelled while waiting for the lock: a mark left behind would block the chat until restart.
             withContext(NonCancellable) { repo.endDelete(key) }
@@ -640,9 +643,10 @@ class DrawerViewModel(
 
     /**
      * Leaving the temporary chat [previous] for [newKey] deletes it: once, without a dialog, in a job of its own that
-     * holds no selection lock (the next selection never waits for it, a cancelled caller does not stop it), bounded at
-     * ten seconds. If that fails the chat stays, listed as it is no longer open, and [newKey] gets a note. One this phone
-     * did not make (another phone's, or a client that chose such an id) is a chat like any other: leaving it deletes nothing.
+     * holds no selection lock (the next selection never waits for it, a cancelled caller does not stop it). One that was
+     * never sent goes at once, on this phone alone; any other with [deleteChat]'s time limit. If that fails the chat
+     * stays, listed as it is no longer open, and [newKey] gets a note. One this phone did not make (another phone's, or a
+     * client that chose such an id) is a chat like any other: leaving it deletes nothing.
      */
     private fun leaveIf(previous: String?, newKey: String, startNow: Boolean = true): Job? {
         if (previous == null || previous == newKey || !isTemporaryKey(previous)) return null
@@ -650,11 +654,9 @@ class DrawerViewModel(
         return viewModelScope.launch(start = if (startNow) CoroutineStart.DEFAULT else CoroutineStart.LAZY) {
             var madeHere = true
             try {
-                withTimeoutOrNull(LEAVE_TIMEOUT_MS) {
-                    val row = db.sessionDao().get(previous)
-                    madeHere = row == null || row.madeHere()
-                    if (row != null && madeHere) deleteChat(previous, runsMentioned = true, awaitRuns = true)
-                }
+                val row = db.sessionDao().get(previous)
+                madeHere = row == null || row.madeHere()
+                if (row != null && madeHere && !deleteNeverSent(previous)) deleteChat(previous, runsMentioned = true, leaving = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

@@ -471,12 +471,14 @@ class ChatViewModel(
                 clearIfClaimed(claim)
             }) { it.copy(fast = it.fast != true) }
             Command.TITLE -> launchRequest {
-                try {
-                    repo.rename(sessionKey, checkNotNull(title))
-                    clearIfClaimed(claim)
-                } catch (e: ApiError.Http) {
-                    if (e.code != "invalid_title") throw e
-                    composer.setNote(sessionKey, ComposerNote(NoteKind.CMD_TITLE_REFUSED))
+                withContext(NonCancellable) { // it may wait behind another request: leaving the chat meanwhile does not undo it
+                    try {
+                        repo.rename(sessionKey, checkNotNull(title))
+                        clearIfClaimed(claim)
+                    } catch (e: ApiError.Http) {
+                        if (e.code != "invalid_title") throw e
+                        composer.setNote(sessionKey, ComposerNote(NoteKind.CMD_TITLE_REFUSED))
+                    }
                 }
             }
             Command.STEER, Command.QUEUE -> error("stored through send")

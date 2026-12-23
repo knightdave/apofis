@@ -459,12 +459,11 @@ class SendQueue(
         val run = try {
             if (!session.existsOnServer) {
                 // Written before the request: a Delete must know the create may reach the server even if its answer is lost.
-                val starting = session.copy(createStarted = true)
                 ensureOpen()
-                sessionDao.upsert(starting)
+                sessionDao.setCreateStarted(session.key)
                 val title = create(session, send.text)
                 ensureOpen()
-                sessionDao.upsert(starting.copy(existsOnServer = true, title = title))
+                sessionDao.setCreated(session.key, title)
             }
             val body = wireBody(send) ?: run {
                 fail(send, SendError.IMAGE_MISSING) // attempted as before: nothing was sent now, an earlier request may have been

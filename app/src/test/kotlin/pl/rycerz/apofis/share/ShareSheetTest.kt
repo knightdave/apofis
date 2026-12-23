@@ -57,6 +57,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso
 import androidx.work.testing.WorkManagerTestInitHelper
@@ -96,7 +97,6 @@ import pl.rycerz.apofis.settings.CredentialStore
 import pl.rycerz.apofis.settings.Credentials
 import pl.rycerz.apofis.settings.ThemeMode
 import pl.rycerz.apofis.sync.isTemporaryKey
-import pl.rycerz.apofis.sync.withRepositoryLock
 import pl.rycerz.apofis.ui.AppNav
 import pl.rycerz.apofis.ui.ChatRoute
 import pl.rycerz.apofis.ui.drawer.DrawerViewModel
@@ -282,11 +282,11 @@ abstract class ShareFixture : TemporaryFixture() {
 
     protected fun composerOf(key: String): ComposerState = container.composer.current(key)
 
-    /** Holds the repository lock (a fresh row waits for it) until [release]. */
-    protected inner class HeldLock {
+    /** Another write holds the database (a fresh row waits for it) until [release]. */
+    protected inner class HeldDatabase {
         private val locked = CompletableDeferred<Unit>()
         private val released = CompletableDeferred<Unit>()
-        private val job = side.launch(Dispatchers.IO) { withRepositoryLock { locked.complete(Unit); released.await() } }
+        private val job = side.launch(Dispatchers.IO) { db.withTransaction { locked.complete(Unit); released.await() } }
         init { bounded { locked.await() } }
         fun release() = bounded {
             released.complete(Unit)
@@ -581,7 +581,7 @@ class ShareSheetTest : ShareFixture() {
         offer("only once", listOf(shot))
         waitVisible(title)
         val keys = sessionKeys()
-        val held = HeldLock() // the first Accept waits for its fresh row while the second is pressed
+        val held = HeldDatabase() // the first Accept waits for its fresh row while the second is pressed
         try {
             rule.onNodeWithText(accept).performClick()
             rule.onNodeWithText(accept).performClick()
