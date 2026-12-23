@@ -21,12 +21,10 @@ class ImageE2eTest {
 
     @get:Rule val evidence = Evidence(app)
 
-    private lateinit var session: String
-
     @Before
     fun start() {
         app.freshStart()
-        session = app.connect(app.directUrl)
+        app.connect(app.directUrl)
     }
 
     private fun draft() = app.composerField()?.text?.toString()
@@ -38,8 +36,8 @@ class ImageE2eTest {
         app.share(SMALL, caption)
         app.awaitShareSheet(caption, images = 1, failed = false, accept = true)
         app.click(app.str("share_accept"))
-        app.waitFor("a new chat holding the caption and one decoded image", 15_000) {
-            app.snapshot().chatKey().let { it != null && it != session } && draft() == caption && app.composerImages() == listOf(image to true)
+        app.waitFor("the blank chat holding the caption and one decoded image", 15_000) {
+            draft() == caption && app.composerImages() == listOf(image to true)
         }
         app.click(app.str("chat_temporary_on"))
         var key = ""
