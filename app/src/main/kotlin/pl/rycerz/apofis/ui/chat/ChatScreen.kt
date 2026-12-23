@@ -429,9 +429,10 @@ private fun ChatBottom(
     val settled = rememberSettled(mode == ComposerMode.STOP, runId, asked)
     var focused by remember { mutableStateOf(false) }
     val status = WindowInsets.statusBars
-    // In a short band the palette gives way first, then what the composer can spare, then the transcript's 64 dp.
+    // In a short band the palette gives way first, then what the composer can spare, then the transcript's 64 dp. In a
+    // low one there would be nothing left for the palette, so while it is wanted it has the transcript's room.
     val notice = if (state.unsent != null) 54.dp else 0.dp // the unsent entry's row
-    fun limit(band: Dp) = (band - bar - 64.dp).coerceAtLeast(minOf(band, 48.dp + notice))
+    fun limit(band: Dp) = (band - bar - if (band < LOW_BAND && matches.isNotEmpty()) 0.dp else 64.dp).coerceAtLeast(minOf(band, 48.dp + notice))
     val height = limit(band)
     // The composer's second line is judged by the height once a moving keyboard stands still, under the notes.
     var notes by remember { mutableIntStateOf(0) }
@@ -490,6 +491,11 @@ private fun ChatBottom(
                 },
                 modifier = Modifier
                     .weight(1f, fill = false)
+                    .layout { measurable, constraints -> // less than a row is no list
+                        val list = measurable.measure(constraints)
+                        val shown = list.height >= 48.dp.roundToPx()
+                        layout(list.width, if (shown) list.height else 0) { if (shown) list.place(0, 0) }
+                    }
                     .padding(horizontal = MARGIN_X)
                     .heightIn(max = minOf(maxOf(48.dp, line + 24.dp) * 4.5f + 2.dp, band / 2))
                     .fillMaxWidth()

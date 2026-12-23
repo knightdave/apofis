@@ -198,26 +198,41 @@ class SlashPaletteTest {
         assertEquals("axyb", holder.current("k").draft)
     }
 
+    /** The keyboard [px] high, in a window drawn edge to edge. */
+    private fun keyboard(px: Int) {
+        rule.runOnUiThread {
+            WindowCompat.setDecorFitsSystemWindows(rule.activity.window, false)
+            val i = WindowInsetsCompat.Builder().setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, px)).setVisible(WindowInsetsCompat.Type.ime(), px > 0).build()
+            ViewCompat.dispatchApplyWindowInsets(rule.activity.window.decorView, i)
+        }
+        frames()
+    }
+
     /** A short window with a keyboard: the palette gives way, the field and Send stay above the keyboard. */
     @Test
     @Config(qualifiers = "w360dp-h480dp-xhdpi")
     fun paletteFitsShortWindowWithIme() {
-        rule.runOnUiThread { WindowCompat.setDecorFitsSystemWindows(rule.activity.window, false) }
         host("/")
-        fun keyboard(px: Int) {
-            rule.runOnUiThread {
-                val i = WindowInsetsCompat.Builder()
-                    .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, px)).setVisible(WindowInsetsCompat.Type.ime(), px > 0)
-                    .build()
-                ViewCompat.dispatchApplyWindowInsets(rule.activity.window.decorView, i)
-            }
-            frames()
-        }
+        keyboard(0)
         val natural = bounds(palette).height
         keyboard(400)
         assertTrue("the palette shrank", bounds(palette).height < natural)
         assertTrue("above the field", bounds(palette).bottom <= bounds(hasTestTag(FIELD_TAG)).top)
         assertTrue("above the keyboard", bounds(hasTestTag(SEND_TAG)).let { it.bottom <= 960f - 400f + 0.5f && it.height >= 96f - 0.5f })
+    }
+
+    /** On its side with the keyboard there is little room: the list has a whole row at least, or it is not there. */
+    @Test
+    @Config(qualifiers = "w760dp-h360dp-land-xhdpi")
+    fun inALowWindowThePaletteIsUsableOrAbsent() {
+        host("/")
+        keyboard(420) // 150 dp are left
+        assertTrue("${bounds(palette)}", bounds(palette).height >= 96f - 0.5f)
+        tap(row("new"))
+        assertEquals(listOf(Command.NEW), commands)
+        keyboard(520) // 100 dp
+        assertTrue("no strip of a list", rule.onAllNodes(palette).fetchSemanticsNodes().none { it.layoutInfo.isPlaced })
+        assertTrue(bounds(hasTestTag(SEND_TAG)).height >= 96f - 0.5f)
     }
 }
 
