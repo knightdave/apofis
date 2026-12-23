@@ -59,6 +59,16 @@ top-level `model`/`provider` are the server default. Each provider has `slug`, `
 account usage windows (must never be stored or shown). Only providers with `authenticated: true`
 are usable. Query parameters `refresh=true` and `include_unconfigured=false` exist.
 
+The app reads `model`, `provider` and, per provider, `slug`, `name`, `models`, `authenticated` and the
+two thinking flags of `capabilities`. A model has no readable name, so the app makes one from the id.
+`/v1/runs` takes the efforts none, minimal, low, medium, high, xhigh, max, ultra and persistent, and
+fits an effort to the model; the app offers all but minimal, ultra and persistent.
+
+`authenticated` can be true without a sign-in: a guest account that Hermes keeps for connectors
+(`auth_method: anonymous`) lists Nous Portal with its whole catalog, although such a guest runs no
+model, and no key of the row says so (read in `44dba15b` and in the main branch of 2026-12-23). The
+server hides a provider with `model_catalog.excluded_providers`, effective without a restart.
+
 ### POST /api/sessions
 Request `{"id": "...", "title": "..."}`. 201 `session_create.json`
 (`{object: "hermes.session", session: {...}}`). Same id again: 409 `session_exists`

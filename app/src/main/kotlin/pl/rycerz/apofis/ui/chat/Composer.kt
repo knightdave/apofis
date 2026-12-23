@@ -11,11 +11,17 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.height
@@ -33,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -40,11 +47,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
@@ -60,10 +69,12 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.input.indirect.IndirectPointerEvent
 import androidx.compose.ui.input.indirect.IndirectPointerEventType
 import androidx.compose.ui.input.indirect.IndirectPointerInputModifierNode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -77,6 +88,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -96,11 +108,17 @@ import pl.rycerz.apofis.ui.theme.EaseOutCubic
 import pl.rycerz.apofis.ui.theme.Motion
 import pl.rycerz.apofis.ui.theme.disabledFill
 import pl.rycerz.apofis.ui.theme.frostedGlass
+import pl.rycerz.apofis.ui.theme.wash
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 // Test tags (end-to-end tests find the buttons by these ids).
 internal const val SEND_TAG = "composer.send"
 internal const val STOP_TAG = "composer.stop"
 internal const val FIELD_TAG = "composer.field"
+internal const val MODEL_TAG = "composer.model"
 
 /** The card's outer margin above and below; the chat's bottom fade ends at the card's bottom edge (ChatScreen). */
 internal val COMPOSER_MARGIN = 8.dp
@@ -141,21 +159,35 @@ internal class ComposerLook(
     val room: ExpandRoom,
     val strip: Int, // the draft strip's natural height, px: 0 without photos
     val stripRoom: ExpandRoom, // whether the allocation leaves the strip its share (it is composed only then)
+    val typing: Boolean, // the second line is wanted
+    val second: Animatable<Float, *>, // how much of it is there, 0 to 1
+    val secondRoom: ExpandRoom, // whether it has room (the model button is composed only then)
 )
 
 /** Whether the allocation leaves Expand its second 48 dp target: [now] for keys in this frame, [state] for composing it. */
 internal class ExpandRoom {
     var now = true
     val state = mutableStateOf(true)
+
+    fun set(fits: Boolean) {
+        now = fits
+        if (state.value != fits) state.value = fits
+    }
 }
 
 /**
  * The composer's parts, in this order: the card's glass, the field, the expand button (an empty box when not shown),
  * the action row (Stop before the primary button while steering, answering or sending after the reply), Plus (the photo picker,
  * [onAttach]; disabled unless [attachEnabled]) and the strip of draft [images] (an empty box when hidden; each photo
- * has a remove control, [onRemoveImage], disabled while [busy]). They are laid out by [placeComposer]
- * with the numbers of [bottomShares]: by [Composer] on its own, or by the chat screen's bottom area together with the
- * notes, so one allocation decides every height.
+ * has a remove control, [onRemoveImage], disabled while [busy]) and the [model] button. They are laid out by
+ * [ComposerPlacement] with the numbers of [bottomShares]: by [Composer] on its own, or by the chat screen's bottom area
+ * together with the notes, so one allocation decides every height.
+ *
+ * With a [model] the card has two lines while the user is typing: the text above, and under it Plus, the model button
+ * ([onModel]) and the actions, which keep their places in the card's lower corners. Typing is having the focus anywhere
+ * in the composer ([focused]; so a hardware keyboard reaches the button) until the keyboard is closed; an edit after that
+ * (a floating or a hardware keyboard) is typing again. Not for an answer: that goes to the run that asked. [onTyping] is
+ * called whenever typing starts.
  *
  * The text is the holder's [draft]; only user edits call [onDraftChange]. [onSend] asks the holder and returns whether
  * it took the draft; only then the composer collapses. The button, the IME action (only with [enterToSend]) and
@@ -188,6 +220,10 @@ internal fun ComposerParts(
     onRemoveImage: (Long) -> Unit = {},
     focusRequester: FocusRequester = remember { FocusRequester() },
     answerGate: AnswerGate? = null,
+    focused: Boolean = false,
+    model: ModelLabel? = null,
+    onModel: () -> Unit = {},
+    onTyping: () -> Unit = {},
 ): ComposerLook {
     if (BuildConfig.DEBUG) SideEffect { ChromeProbe.composerBackdropId = System.identityHashCode(backdrop) }
     val shape = RoundedCornerShape(20.dp)
@@ -208,7 +244,30 @@ internal fun ComposerParts(
     val backplate = if (fillOnly) Modifier.background(scheme.surface, shape) else Modifier
     Box(Modifier.then(backplate).frostedGlass(backdrop, shape, colors.glassFill, colors.glassBorder)) // the card
     val hint = if (mode == ComposerMode.ANSWER) R.string.chat_clarify_hint else R.string.chat_message_hint
-    DraftField(draft, onDraftChange, submit, busy, enterToSend, expanded, style, pad, focusRequester, hint) { lines = it }
+    var closed by remember { mutableStateOf(false) } // the keyboard was closed and nothing typed since
+    val edited: (String) -> Unit = {
+        closed = false
+        onDraftChange(it)
+    }
+    DraftField(draft, edited, submit, busy, enterToSend, expanded, style, pad, focusRequester, hint) { lines = it }
+    val keyboard = keyboardOpens()
+    LaunchedEffect(focused) {
+        closed = false
+        if (focused) snapshotFlow { keyboard.value }.dropWhile { !it }.collect { closed = !it }
+    }
+    val typing = focused && !closed && model != null && mode != ComposerMode.ANSWER
+    val typingNow by rememberUpdatedState(onTyping)
+    var two by remember { mutableStateOf(false) } // the second line is wanted
+    val second = remember { Animatable(0f) }
+    LaunchedEffect(typing) {
+        if (typing) {
+            typingNow()
+            withTimeoutOrNull(KEYBOARD_WAIT) { snapshotFlow { keyboard.value }.first { it } } // then its height is known, and whether the line has room above it
+        }
+        two = typing
+        if (typing && lines > 1) second.snapTo(1f) // a full line has no room to move to its place
+        else second.animateTo(if (typing) 1f else 0f, tween(Motion.COMPOSER_TYPING, easing = EaseOutCubic))
+    }
     val wantsExpand = expanded || manyLines
     val room = remember { ExpandRoom() }
     Box {
@@ -250,8 +309,68 @@ internal fun ComposerParts(
             }
         }
     }
+    val secondRoom = remember { ExpandRoom() }
+    Box {
+        // Composed only while its line has room, like Expand.
+        if (two && model != null && secondRoom.state.value) {
+            ModelButton(model, onModel, Modifier.onPreviewKeyEvent { !secondRoom.now }.graphicsLayer { alpha = second.value })
+        }
+    }
     val strip = if (images.isEmpty()) 0 else with(density) { (REMOVE_RISE + DRAFT_THUMB + STRIP_GAP).roundToPx() }
-    return ComposerLook(dims, expanded, wantsExpand, progress, { lines }, expandedHeight, room, strip, stripRoom)
+    return ComposerLook(dims, expanded, wantsExpand, progress, { lines }, expandedHeight, room, strip, stripRoom, two, second, secondRoom)
+}
+
+private const val KEYBOARD_WAIT = 200L // ms until typing goes on without a keyboard on the screen
+
+/** Whether the keyboard is open or opening: known when it starts to move. False for one that covers nothing (floating, hardware). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun keyboardOpens(): State<Boolean> {
+    val density = LocalDensity.current
+    val end = WindowInsets.imeAnimationTarget
+    return remember(end, density) { derivedStateOf { end.getBottom(density) > 0 } }
+}
+
+/** The chat's model and thinking level, right of Plus: a pill in a 48 dp target. A long name is cut, but never to less than [NAME_MIN]. */
+@Composable
+private fun ModelButton(model: ModelLabel, onClick: () -> Unit, modifier: Modifier) {
+    val source = remember { MutableInteractionSource() }
+    Box(
+        modifier
+            .testTag(MODEL_TAG)
+            .heightIn(min = 48.dp)
+            .clickable(source, null, onClickLabel = stringResource(R.string.model_change), role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier
+                .clip(CircleShape)
+                .heightIn(min = 36.dp)
+                .background(ApofisTheme.colors.chipFill)
+                .wash(source, CircleShape)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val style = MaterialTheme.typography.bodyMedium
+            Text(
+                model.name ?: stringResource(R.string.model_default),
+                Modifier.weight(1f, fill = false),
+                style = style,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (model.level != null) Text(stringResource(reasoningLabel(model.level)), Modifier.leaving(NAME_MIN).padding(start = 6.dp), style = style, color = ApofisTheme.colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+private val NAME_MIN = 72.dp
+
+/** Takes at most what leaves [room] in its row. */
+private fun Modifier.leaving(room: Dp) = layout { measurable, constraints ->
+    val p = measurable.measure(constraints.copy(maxWidth = (constraints.maxWidth - room.roundToPx()).coerceAtLeast(0)))
+    layout(p.width, p.height) { p.place(0, 0) }
 }
 
 /**
@@ -317,6 +436,7 @@ private fun DraftField(
     )
 }
 
+private val FIELD_INSET = 4.dp // the text above the second line starts this far inside the card's padding
 private val DRAFT_THUMB = 88.dp
 private val STRIP_GAP = 8.dp // between the strip and the field's row
 // The remove target rises this far above its photo, so the 48 dp target ends above the photo's centre (a tap there opens it).
@@ -359,7 +479,10 @@ private fun DraftThumb(image: DraftImage, index: Int, count: Int, busy: Boolean,
     }
 }
 
-/** The composer's six measurables (see [ComposerParts]), measured with [shares] and placed from [y]. */
+/**
+ * The composer's seven measurables (see [ComposerParts]), measured with [s] and placed from y. [fieldX]: where the field
+ * starts, right of Plus in the one line, at the card's start above it while typing.
+ */
 internal class ComposerPlacement(
     private val glass: Placeable,
     private val field: Placeable,
@@ -367,26 +490,30 @@ internal class ComposerPlacement(
     private val buttons: Placeable,
     private val plus: Placeable,
     private val strip: Placeable?,
+    private val model: Placeable?,
     private val s: BottomShares,
     private val side: Int,
     private val marginX: Int,
+    private val fieldX: Int,
 ) {
     fun Placeable.PlacementScope.place(width: Int, y: Int) {
         glass.placeRelative(marginX, y + s.marginTop)
         val inner = y + s.marginTop + s.paddingTop
         strip?.placeRelative(side, inner)
         val top = inner + s.strip // the row's top
-        plus.placeRelative(side, top + s.row - plus.height)
-        field.placeRelative(side + plus.width, top + s.row - field.height)
+        val end = top + s.row + s.tools
+        plus.placeRelative(side, end - plus.height)
+        field.placeRelative(fieldX, top + s.row - field.height)
         expand?.placeRelative(width - side - expand.width, top)
-        buttons.placeRelative(width - side - buttons.width, top + s.row - buttons.height)
+        buttons.placeRelative(width - side - buttons.width, end - buttons.height)
+        model?.placeRelative(side + plus.width, end - model.height)
     }
 }
 
 /**
  * Lays out the composer's parts in one [bottomShares] allocation: the bar, notes and transcript inputs come from the
  * caller ([bar] own height, [notes] natural height, [unsent], the slash [palette] natural height); [available] is the
- * safe band. Returns the shares and the placement; every part is measured with exactly its share (the field once,
+ * safe band, [settled] the band once a moving keyboard has stopped, which decides whether the second line has room. Returns the shares and the placement; every part is measured with exactly its share (the field once,
  * through the allocation).
  */
 internal fun MeasureScope.measureComposer(
@@ -394,6 +521,7 @@ internal fun MeasureScope.measureComposer(
     look: ComposerLook,
     width: Int,
     available: Int,
+    settled: Int = available,
     bar: Int = 0,
     notes: Int = 0,
     unsent: Boolean = false,
@@ -406,23 +534,27 @@ internal fun MeasureScope.measureComposer(
     val buttons = parts[3].measure(Constraints(0, inner, 0, d.target))
     val expandBox = parts[2].measure(Constraints(0, inner, 0, d.target))
     val plus = parts[4].measure(Constraints(0, inner, 0, d.target))
-    val fieldWidth = (inner - plus.width - maxOf(expandBox.width, buttons.width)).coerceAtLeast(0)
+    // The second line, at the height its animation has reached. The text is measured for the form it goes to.
+    val second = look.second.value.takeIf { (look.typing || it > 0f) && secondLineFits(minOf(available, settled), bar, notes, look.strip, palette, look.lines(), d) }
+    look.secondRoom.set(second != null)
+    val tools = (d.target * (second ?: 0f)).roundToInt()
+    val inset = FIELD_INSET.roundToPx()
+    val fieldWidth = (if (second != null && look.typing) inner - inset - expandBox.width else inner - plus.width - maxOf(expandBox.width, buttons.width)).coerceAtLeast(0)
+    val model = parts[6].measure(Constraints(0, (inner - plus.width - buttons.width - inset).coerceAtLeast(0), 0, d.target)).takeIf { second != null }
     var field: Placeable? = null
     val expansion = if (look.expanded) Expansion(look.progress.value, look.lines(), if (look.expandedHeight.isSpecified) look.expandedHeight.roundToPx() else Int.MAX_VALUE) else null
-    val s = bottomShares(available, bar, notes, unsent, look.wantsExpand, expansion, d, look.strip, palette) { room ->
+    val s = bottomShares(available, bar, notes, unsent, look.wantsExpand, expansion, d, look.strip, palette, tools) { room ->
         parts[1].measure(Constraints(fieldWidth, fieldWidth, 0, room)).also { field = it }.height // 1 to 5 lines (maxLines), scrolling inside
     }
     val f = field ?: parts[1].measure(Constraints.fixed(fieldWidth, s.field))
     val glass = parts[0].measure(Constraints.fixed((width - 2 * marginX).coerceAtLeast(0), s.card))
     val fits = s.actions >= 2 * d.target
-    look.room.now = fits
-    if (look.room.state.value != fits) look.room.state.value = fits
+    look.room.set(fits)
     val expand = expandBox.takeIf { fits && it.height > 0 } // dropped before Send when both do not fit
     val stripShown = s.strip > 0
-    look.stripRoom.now = stripShown
-    if (look.stripRoom.state.value != stripShown) look.stripRoom.state.value = stripShown
+    look.stripRoom.set(stripShown)
     val strip = parts[5].measure(Constraints(0, inner, 0, (s.strip - STRIP_GAP.roundToPx()).coerceAtLeast(0))).takeIf { stripShown }
-    return s to ComposerPlacement(glass, f, expand, buttons, plus, strip, s, side, marginX)
+    return s to ComposerPlacement(glass, f, expand, buttons, plus, strip, model, s, side, marginX, side + lerp(plus.width, inset, second ?: 0f))
 }
 
 /**

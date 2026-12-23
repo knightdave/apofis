@@ -95,6 +95,10 @@ class ThemeTokensTest {
             floor("composer expand icon on its fill-only card", c.expandIcon, card, 3.0)
             floor("composer send fill and stop outline on its fill-only card", scheme.primary, card, 3.0)
             floor("send glyph on its fill", scheme.onPrimary, scheme.primary, 3.0)
+            floor("model button name", scheme.onSurface, c.chipFill, 4.5)
+            floor("model button level", c.muted, c.chipFill, 4.5)
+            floor("a choice's note on its card", c.muted, c.cardFill, 4.5)
+            floor("the chosen one on its card", scheme.primary, c.cardFill, 4.5)
             floor("warning on timelineFill", c.warning, c.timelineFill, 3.0) // the approval card
             floor("handle over the sheet", c.handle.compositeOver(page), page, 3.0)
             floor("error on timelineFill", scheme.error, c.timelineFill, 4.5) // a failed step's title

@@ -1310,9 +1310,9 @@ class ClarifyComposerTest {
         primary().performTouchInput { down(center) }
         tick()
         vm.openReasoningSheet() // a window opens over the chat while the press is held
-        draw { exists(hasText("Reasoning for this chat")) }
+        draw { exists(hasTestTag("thinking.list")) }
         vm.closeSheet()
-        draw { !exists(hasText("Reasoning for this chat")) }
+        draw { !exists(hasTestTag("thinking.list")) }
         tick(400)
         vm.after { primary().performTouchInput { up() } }
         tick()

@@ -427,7 +427,7 @@ class SlashPaletteTest {
         assertEquals("no model chosen", 1, count(hasText("/model") and hasText("Server default")))
         ui = ui.copy(choice = ChatModel("hermes-large"))
         frames(5)
-        assertEquals("the chat's model", 1, count(hasText("/model") and hasText("hermes-large")))
+        assertEquals("the chat's model", 1, count(hasText("/model") and hasText("Hermes Large")))
 
         ui = ui.copy(draft = "/ hello")
         frames(5)
@@ -524,7 +524,7 @@ class SlashPaletteTest {
     fun selectionChangeRecomposesOnlyTheField() {
         host(state("hello world"))
         field.performClick()
-        frames(5)
+        frames(30) // the composer has grown to its two lines
         val bottom = ChromeProbe.bottomCompositions
         val body = ChromeProbe.bodyCompositions
         for (i in 0..5) {

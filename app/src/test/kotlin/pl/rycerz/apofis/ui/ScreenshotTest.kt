@@ -5,7 +5,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import java.time.ZoneOffset
 import org.robolectric.Shadows.shadowOf
+import pl.rycerz.apofis.api.ChatModel
 import pl.rycerz.apofis.db.SessionEntity
+import pl.rycerz.apofis.ui.chat.FIELD_TAG
 import pl.rycerz.apofis.ui.drawer.ActionError
 import pl.rycerz.apofis.ui.drawer.ArchivedScreen
 import pl.rycerz.apofis.ui.drawer.DrawerActions
@@ -60,6 +62,8 @@ import pl.rycerz.apofis.ui.settings.NotificationsUi
 import pl.rycerz.apofis.ui.theme.SeedSchemes
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextLayoutResult
 import pl.rycerz.apofis.chat.Answer
 import pl.rycerz.apofis.ui.theme.ApofisTheme
@@ -192,8 +196,8 @@ class ScreenshotTest {
         LiveReply("run_1", status, text, steps, pending, Connection.LIVE)
 
     /** [routeButtons]: the route's Drawer and New chat buttons in the bar, as the app shows them. */
-    private fun chatShot(name: String, state: ChatUiState, mode: ThemeMode = ThemeMode.LIGHT, seed: SeedSchemes? = null, routeButtons: Boolean = false) =
-        rule.shot(name, mode, seed) {
+    private fun chatShot(name: String, state: ChatUiState, mode: ThemeMode = ThemeMode.LIGHT, seed: SeedSchemes? = null, routeButtons: Boolean = false, act: () -> Unit = {}) =
+        rule.shot(name, mode, seed, act = act) {
             ChatScreen(
                 state, object : ChatActions {}, onOpenConnection = {}, zone = utc, today = FIXED_TODAY,
                 navigationIcon = { if (routeButtons) DrawerButton {} }, appBarActions = { if (routeButtons) NewChatButton {} },
@@ -227,6 +231,16 @@ class ScreenshotTest {
 
     @Test
     fun chat_seed_green_dark() = chatShot("chat_seed_green_dark", chat(listOf(question, answer)), ThemeMode.DARK, GreenSeed)
+
+    /** The field has the focus: the text moves up and the model button shows. */
+    @Test
+    fun chat_typing_dark() = chatShot(
+        "chat_typing_dark", chat(listOf(question, answer)).copy(choice = ChatModel("gpt-6.1-terra-900k", "home", "high")), ThemeMode.DARK, GreenSeed,
+        act = {
+            rule.onNodeWithTag(FIELD_TAG).performClick()
+            rule.mainClock.advanceTimeBy(600) // no keyboard comes here
+        },
+    )
 
     @Test
     fun chat_tool_running() = chatShot(

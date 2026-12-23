@@ -52,6 +52,7 @@ data class ApofisColors(
     val glassBorder: Color,
     val glassButtonFill: Color,
     val glassButtonBorder: Color,
+    val chipFill: Color, // a pill on the glass (the model button): opaque, so its text keeps its contrast over any content
     val scrim: Color,
     val pressWash: Color,
     val handle: Color,
@@ -197,6 +198,7 @@ internal fun apofisColors(scheme: ColorScheme, dark: Boolean): ApofisColors {
         glassBorder = if (dark) on.copy(alpha = 0.10f) else scheme.outline.copy(alpha = 0.20f),
         glassButtonFill = page.copy(alpha = if (dark) 0.40f else 0.85f),
         glassButtonBorder = if (dark) on.copy(alpha = 0.12f) else scheme.outline.copy(alpha = 0.20f),
+        chipFill = on.at(if (dark) 0.16f else 0.10f, page),
         scrim = on.copy(alpha = 0.12f),
         pressWash = on.copy(alpha = if (dark) 0.14f else 0.12f),
         // The sheet handle is a non-text cue: the UI map's 0.2, raised in 0.05 steps until it reaches 3:1 over the page.

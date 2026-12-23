@@ -36,11 +36,13 @@ private fun GoldenTheme(mode: ThemeMode, seed: SeedSchemes?, pureBlack: Boolean,
     ApofisTheme(mode, dynamicColor = seed != null, pureBlack = pureBlack, reduceMotion = true, blur = false, seed = seed, content = content)
 
 /**
- * Captures [content] alone. The rule owns the activity, the composition and the clock: frames run until idle and a frame
+ * Captures [content] alone, after [act] (a tap, for a state only the screen itself can be in). The rule owns the activity, the composition and the clock: frames run until idle and a frame
  * is drawn before the capture, so a golden never shows content that has not been composed or drawn yet.
  */
-fun ComposeContentTestRule.shot(name: String, mode: ThemeMode = ThemeMode.LIGHT, seed: SeedSchemes? = null, pureBlack: Boolean = false, content: @Composable () -> Unit) {
+fun ComposeContentTestRule.shot(name: String, mode: ThemeMode = ThemeMode.LIGHT, seed: SeedSchemes? = null, pureBlack: Boolean = false, act: () -> Unit = {}, content: @Composable () -> Unit) {
     setContent { GoldenTheme(mode, seed, pureBlack) { Box(Modifier.testTag(GOLDEN)) { content() } } }
+    waitForIdle()
+    act()
     waitForIdle()
     // Roborazzi's own view capture sometimes read nothing Compose had drawn (a page-colored golden, in long runs);
     // Compose's capture waits for a drawn frame, so the golden is that bitmap.
@@ -50,12 +52,14 @@ fun ComposeContentTestRule.shot(name: String, mode: ThemeMode = ThemeMode.LIGHT,
 private const val GOLDEN = "golden"
 
 /**
- * Captures every window, so dialogs and bottom sheets are in the image. The rule owns the activity, the composition and
+ * Captures every window after [act], so dialogs and bottom sheets are in the image. The rule owns the activity, the composition and
  * the clock: frames run until idle (enter animations end), then [shown], a node only the modal has, must be displayed
  * before the capture, so a modal that is missing or still hidden fails the test instead of becoming a baseline.
  */
-fun ComposeContentTestRule.windowShot(name: String, shown: SemanticsMatcher, mode: ThemeMode = ThemeMode.LIGHT, content: @Composable () -> Unit) {
+fun ComposeContentTestRule.windowShot(name: String, shown: SemanticsMatcher, mode: ThemeMode = ThemeMode.LIGHT, act: () -> Unit = {}, content: @Composable () -> Unit) {
     setContent { GoldenTheme(mode, seed = null, pureBlack = false, content = content) }
+    waitForIdle()
+    act()
     waitForIdle()
     onNode(shown).assertIsDisplayed()
     val roots = onAllNodes(isRoot())
