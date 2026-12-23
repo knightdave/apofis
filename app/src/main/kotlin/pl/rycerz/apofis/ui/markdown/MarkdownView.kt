@@ -67,7 +67,6 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -103,7 +102,6 @@ import pl.rycerz.apofis.ui.image.ReplyLimits
 import pl.rycerz.apofis.ui.image.ViewerImage
 import pl.rycerz.apofis.ui.image.rememberDecoded
 import pl.rycerz.apofis.ui.image.fitSize
-import pl.rycerz.apofis.ui.chat.LocalSelectableBody
 import pl.rycerz.apofis.ui.chat.rememberExcerptLayout
 import pl.rycerz.apofis.ui.chat.accessibleExcerpt
 import androidx.compose.ui.unit.DpSize
@@ -192,14 +190,9 @@ private fun MdTextView(text: MdText, style: TextStyle, color: Color, strike: Boo
     val primary = MaterialTheme.colorScheme.primary
     val pressed = ApofisTheme.colors.pressWash
     val focused = ApofisTheme.colors.selectedRow
-    val selectable = LocalSelectableBody.current != null
-    val linkSpans = remember(text, selectable) {
-        if (selectable) text.spans.filter { it.kind == SpanKind.LINK && it.url != null } else emptyList()
-    }
+    val linkSpans = remember(text) { text.spans.filter { it.kind == SpanKind.LINK && it.url != null } }
     val tones = LinkTones(primary, pressed, focused)
-    val annotated = remember(text, tones, strike, linkSpans) {
-        annotate(text, tones, strike, if (linkSpans.isEmpty()) onLink else null)
-    }
+    val annotated = remember(text, tones, strike) { annotate(text, tones, strike) }
     val codes = remember(text) { text.spans.filter { it.kind == SpanKind.CODE } }
     val excerpt = rememberExcerptLayout(text.text)
     val layout = excerpt.result
@@ -256,7 +249,8 @@ private fun MdTextView(text: MdText, style: TextStyle, color: Color, strike: Boo
 /** Link text, and the backgrounds that show a held press and keyboard focus (the link handler draws no indication). */
 internal data class LinkTones(val text: Color, val pressed: Color, val focused: Color)
 
-internal fun annotate(text: MdText, tones: LinkTones, strike: Boolean, onLink: ((String) -> Unit)?): AnnotatedString = buildAnnotatedString {
+/** [text] with its styles; with [onLink], for screen readers only, links are actions too. */
+internal fun annotate(text: MdText, tones: LinkTones, strike: Boolean, onLink: ((String) -> Unit)? = null): AnnotatedString = buildAnnotatedString {
     append(text.text)
     for (span in text.spans) {
         when (span.kind) {
@@ -266,17 +260,8 @@ internal fun annotate(text: MdText, tones: LinkTones, strike: Boolean, onLink: (
             SpanKind.CODE -> addStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 0.86.em), span.start, span.end)
             SpanKind.LINK -> {
                 val url = span.url ?: continue
-                val link = SpanStyle(color = tones.text, textDecoration = TextDecoration.Underline)
-                if (onLink == null) {
-                    addStyle(link, span.start, span.end)
-                    continue
-                }
-                val styles = TextLinkStyles(
-                    style = link,
-                    focusedStyle = link.copy(background = tones.focused),
-                    pressedStyle = link.copy(background = tones.pressed),
-                )
-                addLink(LinkAnnotation.Clickable(url, styles) { onLink(url) }, span.start, span.end)
+                addStyle(SpanStyle(color = tones.text, textDecoration = TextDecoration.Underline), span.start, span.end)
+                if (onLink != null) addLink(LinkAnnotation.Clickable(url) { onLink(url) }, span.start, span.end)
             }
         }
     }
