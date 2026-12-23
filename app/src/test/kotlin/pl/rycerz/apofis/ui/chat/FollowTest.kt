@@ -767,6 +767,29 @@ class FollowTest {
         assertTrue("a seeded reader was moved by the run start: $held -> $now, ${where()}", now != null && near(now, held!!))
     }
 
+    /** No run of this phone: another program asks and gets its reply in the open chat. The end stays in view, a reader stays put. */
+    @Test
+    fun anotherProgramsMessagesKeepTheEndButMoveNoReader() {
+        val set = show(idle())
+        settle()
+        assertTrue("stimulus: at the end", atBottom())
+        val theirs = UserMessage("u14", "Asked at the desk", steered = false, timestamp = FIXED_NOW)
+        set(idle().copy(items = base + theirs))
+        frames(10)
+        assertTrue("their question: ${where()}", atBottom())
+        val reply = AssistantReply("r14", emptyList(), (1..12).joinToString("\n\n") { "Paragraph $it of the reply to the desk" }, FIXED_NOW)
+        set(idle().copy(items = base + theirs + reply))
+        frames(10)
+        assertTrue("their reply: ${where()}", atBottom())
+
+        drag(600f)
+        settle()
+        val before = anchor()
+        set(idle().copy(items = base + theirs + reply + UserMessage("u15", "One more", steered = false, timestamp = FIXED_NOW)))
+        frames(10)
+        assertEquals("a reader was moved", before, anchor())
+    }
+
     /** A steered message is stored while the run stays live: the reply's tail stays on screen. */
     @Test
     fun aSteerWhileLiveKeepsTheReplyTail() {

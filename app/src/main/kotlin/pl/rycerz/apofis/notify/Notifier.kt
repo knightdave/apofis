@@ -37,14 +37,14 @@ const val CHANNEL_ANSWERS = "answers"
 private const val ID = 1 // one notification per chat: the tag is the chat key, so no two keys can collide
 private const val SILENT_GROUP = "silent"
 private const val MAX_ALERTED = 8
-private const val SUPPRESSED = "!" // event ids never start with it ("req:" or "run:")
+private const val SUPPRESSED = "!" // event ids never start with it ("req:", "run:" or "msg:")
 // What a posted notification stands for, read back for exact cancellation and startup reconciliation.
 private const val EXTRA_EPOCH = "pl.rycerz.apofis.epoch"
 private const val EXTRA_RUN = "pl.rycerz.apofis.run"
 private const val EXTRA_KIND = "pl.rycerz.apofis.kind"
 private const val EXTRA_EVENT = "pl.rycerz.apofis.event"
 
-enum class Notice { FINISHED, FAILED, NEEDS_ANSWER }
+enum class Notice { FINISHED, FAILED, MESSAGE, NEEDS_ANSWER }
 
 /** Where run state hands verified events; [generation] is the connection epoch the event came from. */
 fun interface NoticeSink {
@@ -425,6 +425,7 @@ class Notifier(
             when (notice) {
                 Notice.FINISHED -> R.string.notif_reply_finished
                 Notice.FAILED -> R.string.notif_reply_failed
+                Notice.MESSAGE -> R.string.notif_new_message
                 Notice.NEEDS_ANSWER -> R.string.notif_needs_answer
             },
         )

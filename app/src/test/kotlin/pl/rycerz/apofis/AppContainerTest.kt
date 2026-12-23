@@ -386,6 +386,27 @@ class AppContainerTest {
     }
 
     @Test
+    fun theVisibleAppKeepsLookingUntilTheKeyIsRefused() = runTest {
+        val answers = listOf(503, 200, 200, 401)
+        val lists = AtomicInteger()
+        val server = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse.Builder().code(answers.getOrElse(lists.getAndIncrement()) { 500 })
+                    .body("""{"object":"list","data":[],"has_more":false}""").addHeader("Content-Type", "application/json").build()
+            }
+            start()
+        }
+        try {
+            container.connect(Credentials(server.url("/").toString(), "k"))
+            container.lookEveryMs = 1
+            withContext(Dispatchers.Default) { withTimeout(10_000) { container.keepLooking() } }
+            assertEquals("asked again after a failure, and no more once the key was refused", 4, lists.get())
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
     fun newKeyForTheSameServerKeepsDraftsAndTheSendBeingStored() = runTest {
         val requests = Collections.synchronizedList(mutableListOf<String>())
         val server = recordingServer(requests)

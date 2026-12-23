@@ -14,7 +14,8 @@ Apofis is an unofficial project. It is not affiliated with, endorsed by or conne
 - The model and how much it thinks, chosen per chat right in the message field. The list shows the providers your server reports as set up, with readable names.
 - All chats of the agent in one list. A chat that came through the API server can be continued on the phone, whichever program started it. The others, for example from a chat platform, the command line or a scheduled job, have a lock: here they can only be read and archived, because the server refuses an ordinary message there from an API client.
 - Temporary chats.
-- Notifications through ntfy.
+- Notifications for every chat of the server's API, whichever program works in it: a reply finished or failed, or a program posted a new chat. At once through ntfy with the [push hook](server/apofis-push/README.md) on the server, otherwise about every 15 minutes.
+- An open chat shows by itself what another program writes into it.
 
 Pictures the agent saves in the Hermes profile's `cache/generated/images/` or `cache/images/` folder and names in a reply show under that reply, including in old chats and offline once loaded. This needs the server add-on. Without it, or when a picture is saved elsewhere, a file tile shows the name and "Copy file path". Inline data images keep working as before.
 

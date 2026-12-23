@@ -1078,7 +1078,7 @@ internal fun MessageList(
     onLink: (String) -> Unit = {},
     current: (() -> List<ChatItem>)? = null,
     onRevealGrew: () -> Unit = {}, // what the run shows at the bottom grew (see below); called after the change is applied
-    onRunStarted: () -> Unit = {}, // a run became live where none was (see below); called after the change is applied
+    onNewEnd: () -> Unit = {}, // a run became live where none was, or another program wrote (see below); called after the change is applied
 ) {
     val builder = remember(zone) { ChatRows(zone) }
     // Copy reads the reply as it is when tapped. Referential: comparing the items would compare a live reply's steps.
@@ -1109,22 +1109,23 @@ internal fun MessageList(
     // Growth at the bottom for the follow rules, per run and per part, so one part shrinking never hides another growing:
     // a stored item added (polling shows the stored transcript), the newest stored reply's text or steps, the live text
     // as revealed, its steps, a new pending request. A new run's first values are a baseline, not growth.
-    // A run that becomes live where the last applied composition had none is reported apart, as a start: the list only
-    // reports it, the follower decides. A run already live in the first composition is a baseline and reports no start.
+    // A run that becomes live where the last applied composition had none is reported apart, as a new end: the list only
+    // reports it, the follower decides. So is growth with no run at all: another program wrote into the chat. A run already
+    // live in the first composition is a baseline and reports nothing.
     @Suppress("UNCHECKED_CAST") val stored = (items as? Joined<ChatItem>)?.head ?: items
     // Once per stored list instance (by reference: an equal but distinct list is a new instance), never per token or tick.
     val head = remember { HeadFacts() }.of(stored)
     val newest = head.newest
-    val bottom = live?.let {
-        Bottom(it.runId, stored.size, newest?.key, newest?.text?.length ?: 0, newest?.steps?.size ?: 0, liveText?.length ?: 0, liveItem?.steps?.size ?: 0, it.pending != null)
-    }
+    val bottom = Bottom(
+        live?.runId, stored.size, newest?.key, newest?.text?.length ?: 0, newest?.steps?.size ?: 0, liveText?.length ?: 0, liveItem?.steps?.size ?: 0, live?.pending != null,
+    )
     val before = remember { arrayOf(bottom) } // at the last applied composition (at first, the first composition's)
     val grewNow by rememberUpdatedState(onRevealGrew)
-    val startedNow by rememberUpdatedState(onRunStarted)
+    val newEndNow by rememberUpdatedState(onNewEnd)
     SideEffect {
         val previous = before[0]
-        if (bottom != null && previous == null) startedNow()
-        if (bottom != null && previous?.let { bottom.grewFrom(it) } == true) grewNow()
+        val grew = bottom.grewFrom(previous)
+        if (previous.run == null && (bottom.run != null || grew)) newEndNow() else if (grew) grewNow()
         before[0] = bottom
     }
     val rows = builder.rows(items, liveText).let { if (gone) Joined(it, listOf(GoneRow)) else it }
@@ -1196,9 +1197,9 @@ private class HeadFacts {
     }
 }
 
-/** What a run shows at the bottom, part by part (see [MessageList]'s growth signal). */
+/** What the bottom shows, part by part, during [run] or with none (see [MessageList]'s growth signal). */
 private data class Bottom(
-    val run: String,
+    val run: String?,
     val items: Int,
     val reply: String?,
     val replyText: Int,

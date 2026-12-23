@@ -45,6 +45,7 @@ import pl.rycerz.apofis.db.SessionListing
 import pl.rycerz.apofis.db.choice
 
 private const val SESSION_PAGE = 200
+private const val NEWEST = 10 // chats of one short list: more than other programs change between two looks
 private const val MESSAGE_PAGE = 500
 private const val MAX_PAGES = 100
 private const val MAX_CHOICE_CHARS = 256
@@ -130,6 +131,11 @@ class ChatRepository(
 
     /** Counts the session list refreshes that completed and were stored; a shown chat checks itself again on each. */
     val refreshed: StateFlow<Long> = refreshes.asStateFlow()
+
+    private val looks = MutableStateFlow(0L)
+
+    /** Counts the short lists that were stored ([refreshNewest]): the server is there, so a fetch that failed can be tried again. */
+    val looked: StateFlow<Long> = looks.asStateFlow()
 
     /** Test-only: runs in the plain [syncMessages] after its fetch has returned, right before its write. */
     internal var beforeSyncWrite: suspend () -> Unit = {}
@@ -231,20 +237,19 @@ class ChatRepository(
                         offset += SESSION_PAGE
                     }
                     val cached = sessionDao.all()
-                    val index = HashMap<String, SessionEntity>()
-                    cached.forEach { row -> (row.lineage() + row.currentId + row.key).forEach { index[it] = row } }
-                    fun cachedFor(dto: SessionDto) = (listOf(sessionKeyOf(dto), dto.id) + dto.lineageIds).firstNotNullOfOrNull { index[it] }
+                    val index = CachedRows(cached)
+                    val listedBefore = refreshes.value > 0 || cached.any { it.toldAt != null } // else this list is the baseline: nothing in it is new
 
                     val visible = mutableListOf<SessionEntity>()
                     val hidden = mutableListOf<SessionEntity>()
                     fun take(dto: SessionDto, row: SessionEntity?) {
                         if (isAppSession(dto)) {
-                            visible += dto.toEntity(row)
+                            visible += dto.toEntity(row, listedBefore)
                         } else if (row != null && dto.hidden && isAppSession(dto.copy(hidden = false))) {
-                            hidden += dto.toEntity(row).copy(hidden = true)
+                            hidden += dto.toEntity(row, listedBefore).copy(hidden = true)
                         }
                     }
-                    listed.values.forEach { take(it, cachedFor(it)) }
+                    listed.values.forEach { take(it, index.of(it)) }
                     val listedKeys = (visible + hidden).mapTo(HashSet()) { it.key }
                     val unlisted = cached.filter { it.existsOnServer && it.key !in listedKeys }
                     // The list never returns archived chats, so each one known locally is read by id. A chat the DAO keeps
@@ -264,14 +269,14 @@ class ChatRepository(
                     }
                     db.withTransaction {
                         if (!active()) return@withTransaction
-                        val chosen = sessionDao.all().associate { it.key to it.choice() } // [changeChoice] can be newer than [cached]
-                        fun SessionEntity.asChosen() = chosen[key]?.let(::with) ?: this
-                        val rows = visible.distinctBy { it.key }.map { it.asChosen() }
+                        val now = sessionDao.all().associateBy { it.key } // [changeChoice] and News take no lock: newer than [cached]
+                        fun SessionEntity.kept() = now[key]?.let { with(it.choice()).copy(toldAt = it.toldAt ?: toldAt) } ?: this
+                        val rows = visible.distinctBy { it.key }.map { it.kept() }
                         if (evict) sessionDao.replaceServerSessions(rows) else sessionDao.upsertAll(rows)
                         // A hidden chat survives only while the DAO keeps it for unsent work; its transcript goes at once.
                         for (row in hidden) {
                             if (sessionDao.get(row.key) == null) continue
-                            sessionDao.upsert(row.asChosen())
+                            sessionDao.upsert(row.kept())
                             sessionDao.deleteMessages(row.key)
                             sessionDao.deleteReplyOutcomes(row.key)
                         }
@@ -305,6 +310,33 @@ class ChatRepository(
         } finally {
             others?.settle(retired) // outside the repository lock: returns once no reader handoff of these leases is running
         }
+    }
+
+    /**
+     * The [NEWEST] API chats alone, cheap enough to ask for every few seconds: what changed in them is stored as
+     * [refreshSessions] stores it, and nothing is evicted. A chat this phone has a run in is left to that run's end. False when
+     * only the whole list can tell: none is stored yet, or all of these moved, so an older one may have moved too.
+     */
+    suspend fun refreshNewest(): Boolean = lock.withLock {
+        if (!active()) return true
+        if (refreshes.value == 0L && !sessionDao.listed()) return false
+        val page = api.newestSessions(NEWEST).data
+        val complete = db.withTransaction {
+            if (!active()) return@withTransaction true
+            val index = CachedRows(sessionDao.all())
+            val busy = sessionDao.busyKeys().toHashSet()
+            var unmoved = page.count { !it.pinned } < NEWEST // the list is by activity: past a chat that did not move, none did
+            for (dto in page.filter(::isAppSession)) {
+                val row = index.of(dto)
+                if (row != null && row.key in busy) continue
+                val next = dto.toEntity(row, listedBefore = true)
+                if (next != row) sessionDao.upsert(next)
+                if (row != null && !dto.pinned && next.lastActiveAt == row.lastActiveAt) unmoved = true
+            }
+            unmoved
+        }
+        looks.update { it + 1 }
+        complete
     }
 
     /** True when server rows of this chat are cached on the phone. */
@@ -814,7 +846,17 @@ internal fun deleteTargets(row: SessionEntity): List<String> =
 private fun SessionEntity.movedTo(id: String, extra: List<String> = emptyList()): SessionEntity =
     copy(currentId = id, lineageIds = (lineage() + currentId + extra).distinct().filter { it != id && ',' !in it }.joinToString(","))
 
-private fun SessionDto.toEntity(cached: SessionEntity?): SessionEntity {
+/** Cached rows by every server id they are known under. */
+private class CachedRows(rows: List<SessionEntity>) {
+    private val index = HashMap<String, SessionEntity>().apply {
+        rows.forEach { row -> (row.lineage() + row.currentId + row.key).forEach { put(it, row) } }
+    }
+
+    fun of(dto: SessionDto): SessionEntity? = (listOf(sessionKeyOf(dto), dto.id) + dto.lineageIds).firstNotNullOfOrNull { index[it] }
+}
+
+/** [listedBefore]: a list was stored earlier, so a chat without a row is new and all of it is still to be told. */
+private fun SessionDto.toEntity(cached: SessionEntity?, listedBefore: Boolean): SessionEntity {
     val base = cached?.movedTo(id, lineageIds) ?: SessionEntity(
         key = sessionKeyOf(this), currentId = id, lineageIds = lineageIds.filter { it != id && ',' !in it }.joinToString(","),
         title = null, pinned = false, archived = false, startedAt = startedAt, lastActiveAt = null, messageCount = 0,
@@ -825,6 +867,7 @@ private fun SessionDto.toEntity(cached: SessionEntity?): SessionEntity {
         title = label().ifEmpty { null }, // the server titles a chat only after its first reply
         pinned = pinned, archived = archived, startedAt = startedAt, lastActiveAt = lastActive,
         messageCount = messageCount, preview = preview, stale = base.stale || changed, existsOnServer = true, hidden = false,
+        toldAt = cached?.toldAt ?: if (cached == null && listedBefore) 0.0 else lastActive ?: startedAt,
     )
 }
 

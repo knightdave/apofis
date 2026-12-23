@@ -1143,7 +1143,7 @@ class NotificationsRowTest {
         rule.onNodeWithText("Wyślij testowy push").performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp)
         rule.onNodeWithText("Wyłącz push").performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
         rule.onNodeWithText("Wyłączyć push?").assertIsDisplayed()
-        rule.onNodeWithText("Odpowiedzi nadal będą sprawdzane mniej więcej co 15 minut, gdy któraś trwa.").assertIsDisplayed()
+        rule.onNodeWithText("Czaty nadal będą sprawdzane mniej więcej co 15 minut.").assertIsDisplayed()
         rule.onNode(hasText("Wyłącz push") and hasAnyAncestor(hasAnyDescendant(hasText("Wyłączyć push?")))).assertIsDisplayed().assertHeightIsAtLeast(48.dp)
         rule.onNodeWithText("Anuluj").assertIsDisplayed()
     }

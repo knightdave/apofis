@@ -178,7 +178,7 @@
     <string name="settings_notif_channel_blocked">Część powiadomień jest zablokowana</string>
     <string name="settings_notif_registering">Konfigurowanie</string>
     <string name="settings_notif_server_error">Nie zapisano na serwerze</string>
-    <string name="settings_notif_fallback">Bez push aplikacja sprawdza mniej więcej co 15 minut, gdy trwa odpowiedź</string>
+    <string name="settings_notif_fallback">Bez push aplikacja sprawdza mniej więcej co 15 minut</string>
     <string name="settings_notif_retry">Spróbuj teraz</string>
     <string name="settings_notif_system">Otwórz ustawienia systemu</string>
     <string name="settings_notif_test">Wyślij testowy push</string>
@@ -187,7 +187,7 @@
     <string name="settings_notif_test_received">Push dotarł</string>
     <string name="settings_notif_test_none">Żaden push nie dotarł</string>
     <string name="settings_notif_turn_off">Wyłącz push</string>
-    <string name="settings_notif_turn_off_text">Odpowiedzi nadal będą sprawdzane mniej więcej co 15 minut, gdy któraś trwa.</string>
+    <string name="settings_notif_turn_off_text">Czaty nadal będą sprawdzane mniej więcej co 15 minut.</string>
     <string name="settings_notif_turn_off_title">Wyłączyć push?</string>
     <string name="settings_notif_turn_off_failed">Nie udało się wyłączyć push. Spróbuj ponownie.</string>
     <string name="settings_notif_system_unavailable">Nie udało się otworzyć ustawień systemu</string>
@@ -238,6 +238,7 @@
     <string name="notif_channel_answers">Czeka na Twoją odpowiedź</string>
     <string name="notif_reply_finished">Odpowiedź gotowa</string>
     <string name="notif_reply_failed">Odpowiedź nie została dokończona</string>
+    <string name="notif_new_message">Nowa wiadomość</string>
     <string name="notif_needs_answer">Hermes czeka na Twoją odpowiedź</string>
     <string name="notif_public">Nowa aktywność w czacie</string>
     <string name="send_error_image_missing">Brakuje załączonego obrazu na tym telefonie</string>

@@ -88,12 +88,12 @@ internal class Follower(private val list: LazyListState, internal var lastRun: S
     }
 
     /**
-     * A run became live where none was ([MessageList]'s `onRunStarted`), reported after the change is applied and before
-     * the list measures the run's first rows. A follower who still owns the end keeps it in view, so the run's first footer
-     * is not left under the bottom area: one request, with no wait and no retry. A reader, a drag or any other scroll in
-     * progress is left alone.
+     * New rows stand at the end ([MessageList]'s `onNewEnd`): a run became live where none was, or another program wrote
+     * into the chat. Reported after the change is applied and before the list measures those rows. A follower who still owns
+     * the end keeps it in view, so nothing new is left under the bottom area: one request, with no wait and no retry. A
+     * reader, a drag or any other scroll in progress is left alone.
      */
-    fun onRunStarted() {
+    fun onNewEnd() {
         if (measured && state.following && !dragging && !list.isScrollInProgress) {
             if (BuildConfig.DEBUG) ChromeProbe.pins++
             list.requestScrollToItem(0)

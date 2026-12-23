@@ -25,6 +25,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -38,6 +39,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import pl.rycerz.apofis.api.ApiError
 import pl.rycerz.apofis.api.HermesApi
 import pl.rycerz.apofis.api.ModelOptions
 import pl.rycerz.apofis.api.RUN_INSTRUCTIONS
@@ -80,6 +82,7 @@ import pl.rycerz.apofis.share.ShareIntent
 import pl.rycerz.apofis.share.readShare
 import pl.rycerz.apofis.sync.ApiOtherReads
 import pl.rycerz.apofis.sync.ChatRepository
+import pl.rycerz.apofis.sync.News
 import pl.rycerz.apofis.sync.OtherIndex
 import pl.rycerz.apofis.sync.OtherReadSource
 import pl.rycerz.apofis.sync.OtherRef
@@ -120,6 +123,8 @@ class Connected internal constructor(
     val others: OtherIndex = OtherIndex(db),
     /** Nothing of this server was cached when it was connected and no chat was opened since: the first one is new, however early the list arrives. */
     @Volatile internal var fresh: Boolean = false,
+    /** Tells what other programs did in this server's chats ([look]). */
+    private val news: News? = null,
 ) {
     private val liveApi = api
 
@@ -161,6 +166,15 @@ class Connected internal constructor(
     internal fun refresh() {
         collector
         asks.trySend(Unit)
+    }
+
+    /**
+     * One look at what other programs did in this server's chats: the newest ones are listed again (all chats when the short
+     * list cannot tell), then every new end is told. True while one of them is still being answered.
+     */
+    internal suspend fun look(): Boolean {
+        if (!liveRepo.refreshNewest()) liveRepo.refreshSessions(onCached = composer::retain)
+        return news?.tell() == true
     }
 
     internal fun pause() = liveFollower.pauseAll()
@@ -261,7 +275,7 @@ class AppContainer(
     // One database for the app's lifetime; it outlives credential changes.
     private val db by lazy(openDatabase)
     private val cachePrefs = app.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
-    private val reconcile = WakeRequest.Reconcile { db.activeRunDao().any() } // read by the wake lane when it acts
+    private val reconcile = WakeRequest.Reconcile { connected() != null } // read by the wake lane when it acts
 
     /** Image files: part of the cache, emptied only with the cached tables (see [connect]). */
     val imageStore = ImageStore(File(app.filesDir, "images"), System::currentTimeMillis)
@@ -271,12 +285,6 @@ class AppContainer(
 
     /** Test hook: runs in [collectImages] after the composer's references are read, before the database's. */
     internal var beforeImageRows: suspend () -> Unit = {}
-
-    init {
-        // The fallback check runs while any run is stored, push on or off; also reconciled when a connection is published.
-        // Every emission posts: the lane reads the table itself and skips only what it already applied.
-        scope.launch { db.activeRunDao().observeAny().collect { Wake.post(app, reconcile) } }
-    }
 
     // Guarded by this.
     @Volatile private var current: Connected? = null
@@ -615,6 +623,25 @@ class AppContainer(
     /** Returns once all lifecycle work queued so far has run; for tests. */
     internal suspend fun awaitLifecycle() = foreground.idle()
 
+    /** Test hook: the pause before each look of [keepLooking]. */
+    internal var lookEveryMs = 10_000L
+
+    /** While the app is on the screen: what other programs write shows up by itself. Ends once the server refuses the key. */
+    suspend fun keepLooking(): Unit = withContext(Dispatchers.Default) {
+        while (true) {
+            delay(lookEveryMs)
+            try {
+                connection.value?.look()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: ApiError.Unauthorized) {
+                return@withContext
+            } catch (_: Exception) {
+                // not reachable now, or switched meanwhile: the next look tries again
+            }
+        }
+    }
+
     /** App left the screen: stop every stream; the runs continue on the server. */
     fun onStop() = foreground.stop()
 
@@ -629,6 +656,7 @@ class AppContainer(
             credentials.load()?.let(::build)?.also {
                 scope.launch { scheduleQueuedSends() }
                 scope.launch { notifier.replayOutbox(it.generation) } // notices a process death left between the commit and the post
+                Wake.post(app, reconcile) // the periodic check exists as long as a connection does, push on or off
             }
         }
         // Another epoch's leftovers (a switch a death interrupted); reads nothing about chats, posts nothing.
@@ -655,16 +683,10 @@ class AppContainer(
     private suspend fun afterSwitch() {
         runCatching { PublishWorker.recover(app) }.onFailure(::logFailure) // push work skipped while the switch ran
         if (current != null) scheduleQueuedSends()
-        if (current != null) onPublished()
+        if (current != null) Wake.recover(app) // a wake pending for the new epoch is served now, with no further push
+        Wake.post(app, reconcile) // the periodic check of the new epoch, or none
         collectImages()
         foreground.refresh()
-    }
-
-    // A connection was published: a wake pending for its epoch is served now, with no further push; its periodic check
-    // is created from the stored runs (the switch cancelled the old one).
-    private fun onPublished() {
-        Wake.recover(app)
-        Wake.post(app, reconcile)
     }
 
     // On every start with a connection and after every switch, so a process death between cancelling the durable
@@ -710,7 +732,7 @@ class AppContainer(
         return Connected(c, api, db, repo, queue, follower, open, runScope, composer, generation, imageStore, {
             startup.join() // the start-up sweep of decode temps finishes before the first conversion makes one
             convertImage(it)
-        }, others = others, fresh = fresh).also { connected = it }
+        }, others = others, fresh = fresh, news = News(api, db, notifier, generation, active = open::get)).also { connected = it }
     }
 }
 
