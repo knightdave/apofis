@@ -90,8 +90,11 @@ echo no | avdmanager create avd -n apofis-e2e -k "system-images;android-37.0;def
 adb start-server >/dev/null 2>&1
 start emulator -avd apofis-e2e -port "$EMU_PORT" -no-window -no-audio -no-snapshot -wipe-data -no-boot-anim -no-metrics \
   -accel on -gpu swiftshader_indirect -cores 4 -memory 4096 >"$W/emulator.log" 2>&1
-timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' </dev/null ||
-  die "the emulator did not boot ($W/emulator.log)"
+for i in $(seq 150); do # asked anew each time: a connection can drop while the system starts
+  [ "$(timeout 10 adb shell getprop sys.boot_completed </dev/null 2>/dev/null | tr -d '\r')" != 1 ] || break
+  [ "$i" != 150 ] || die "the emulator did not boot ($W/emulator.log)"
+  sleep 2
+done
 # hide_error_dialogs: the launcher's "not responding" dialog right after boot would cover the app for the whole run.
 adb shell 'settings put global hide_error_dialogs 1; settings put global window_animation_scale 0
   settings put global transition_animation_scale 0; settings put global animator_duration_scale 0
