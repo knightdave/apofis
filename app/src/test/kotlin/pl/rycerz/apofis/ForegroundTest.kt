@@ -50,6 +50,19 @@ class ForegroundTest {
     }
 
     @Test
+    fun theLateStopOfAnOlderActivityPausesNothing() = runTest {
+        val fg = Foreground(backgroundScope, resume = { _ -> calls += "resume" }, pause = { calls += "pause" }, onError = {})
+        fg.start()
+        fg.start() // the system started the app again: the new activity is visible before the old one stops
+        fg.stop()
+        runCurrent()
+        assertEquals(listOf("resume", "resume"), calls)
+
+        fg.stop() // the new one leaves the screen
+        assertEquals("pause", calls.last())
+    }
+
+    @Test
     fun aFailingResumeDoesNotStopLaterEvents() = runTest {
         val errors = mutableListOf<Throwable>()
         val fg = Foreground(backgroundScope, resume = { _ -> throw IllegalStateException("boom") }, pause = { calls += "pause" }, onError = { errors += it })

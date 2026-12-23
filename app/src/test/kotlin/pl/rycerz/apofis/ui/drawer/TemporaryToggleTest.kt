@@ -533,7 +533,7 @@ class TemporaryToggleTest : TemporaryFixture() {
         session(T, title = "Secret plan")
         session(A, title = "Garden plans")
         val prefs = app.getSharedPreferences("temporary-notify-test", Context.MODE_PRIVATE)
-        val notifier = Notifier(app, prefs, db, { 1L }, { null }, scope)
+        val notifier = Notifier(app, prefs, db, { 1L }, { false }, scope)
         notifier.notice(T, "run_t", 1, Notice.FINISHED, "run:run_t", 1L, replay = false)
         notifier.notice(A, "run_a", 1, Notice.FINISHED, "run:run_a", 1L, replay = false)
         notifier.idle()

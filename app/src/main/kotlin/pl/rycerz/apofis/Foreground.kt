@@ -22,6 +22,10 @@ internal class Foreground(
     var started = false
         private set
 
+    // Started activities, main thread only. Two for a moment when the system starts the app again after an update: the new
+    // one is visible before the old one stops.
+    private var visible = 0
+
     // true: resume if started; a Barrier: completed once everything before it has run
     private val events = Channel<Any>(Channel.UNLIMITED)
 
@@ -47,12 +51,14 @@ internal class Foreground(
     }
 
     fun start() {
+        visible++
         started = true
         events.trySend(true)
     }
 
-    /** Called on the main thread; returns with the gate closed. */
+    /** Called on the main thread; returns with the gate closed, unless another activity is still started. */
     fun stop() {
+        if (--visible > 0) return
         started = false
         try {
             pause()
