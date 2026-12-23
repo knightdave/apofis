@@ -22,13 +22,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonPrimitive
+import pl.rycerz.apofis.api.ApiError
 import pl.rycerz.apofis.api.SessionDto
 import pl.rycerz.apofis.db.AppDatabase
+import pl.rycerz.apofis.db.ArchivedOtherEntity
 import pl.rycerz.apofis.db.SessionEntity
 
-/** One list row as the reader keeps it: compact, never a SessionEntity. [label]: the meaningful title, else the preview's first line (titleFrom), else "". */
+/** One list row as the reader keeps it: compact, never a SessionEntity. */
 internal data class Sighting(
     val id: String, val root: String?, val lineage: List<String>, val source: String,
     val hidden: Boolean, val archived: Boolean, val pinned: Boolean, val child: Boolean, val app: Boolean,
@@ -47,10 +47,9 @@ internal class Seen(var shown: Sighting, var disputed: Boolean, val ids: Mutable
 internal fun SessionDto.sighting() = Sighting(
     id = id, root = lineageRootId, lineage = lineageIds, source = source,
     hidden = hidden, archived = archived, pinned = pinned,
-    child = internalChild.let { it != null && it != JsonNull && it != JsonPrimitive(false) },
+    child = isChild,
     app = isAppSession(copy(hidden = false, lineageIds = emptyList())) && lineageIds.none(::isReservedId),
-    // The image-only hint title is no title (ChatRepository toEntity's rule), and the stub rule counts it as none.
-    label = title?.takeUnless { it.startsWith("[Image attached") }?.takeIf { it.isNotBlank() } ?: titleFrom(preview.orEmpty()),
+    label = label(),
     messageCount = messageCount, startedAt = startedAt, lastActive = lastActive,
 )
 
@@ -430,6 +429,12 @@ class OtherAdmission internal constructor(private val publication: StateFlow<Oth
     override fun toString() = "OtherAdmission"
 }
 
+/** The list row of an archived chat as [OtherIndex.recall] gives it to the partition. */
+private fun ArchivedOtherEntity.toDto() = SessionDto(
+    id = id, source = source, title = label, pinned = false, archived = true, hidden = false, startedAt = startedAt,
+    lastActive = lastActive, messageCount = 1, preview = null, lineageRootId = root.takeIf { it != id },
+)
+
 /** The maximum number of passes over the ids in one decision; a decision whose offer is republished during every one of them is denied. */
 private const val DECISION_READS = 3
 
@@ -447,7 +452,7 @@ private const val DECISION_READS = 3
  */
 class OtherIndex(private val db: AppDatabase) {
     /** One live offer's claims: private to this file, never handed out. */
-    private class ClaimedEntry(val entry: OtherEntry, val rawId: String, val identity: List<Any?>, val ids: Set<String>)
+    private class ClaimedEntry(val entry: OtherEntry, val shown: Sighting, val ids: Set<String>)
 
     private val token = Any() // the issuer of this index's leases: a lease never refers to the index itself
     private val lock = Any() // guards every field below; never held across a suspension
@@ -516,16 +521,64 @@ class OtherIndex(private val db: AppDatabase) {
             if (offered == null || closed || ticket != lossEpoch || online == false || job?.isActive == false || !current()) {
                 return@synchronized false
             }
-            val kept = claimed.values.associateBy { it.rawId }
+            val kept = claimed.values.associateBy { it.shown.id }
             val next = LinkedHashMap<OtherLease, ClaimedEntry>()
             for (c in offered) {
                 val s = c.seen.shown
                 // A continuous, compatible offer keeps its handle and lease; any other gets fresh ones.
-                val ref = kept[s.id]?.takeIf { it.identity == s.identity }?.entry?.ref ?: OtherRef(s.id, OtherLease(token), c.key)
-                next[ref.lease] = ClaimedEntry(OtherEntry(ref, s.label, s.pinned, s.archived, s.startedAt, s.lastActive), s.id, s.identity, c.seen.ids)
+                val ref = kept[s.id]?.takeIf { it.shown.identity == s.identity }?.entry?.ref ?: OtherRef(s.id, OtherLease(token), c.key)
+                next[ref.lease] = ClaimedEntry(OtherEntry(ref, s.label, s.pinned, s.archived, s.startedAt, s.lastActive), s, c.seen.ids)
             }
             replace(next, retired)
             true
+        }
+    }
+
+    /**
+     * Under the repository lock, before [publish]: the server's list leaves out an archived chat that is not pinned, so one
+     * archived here ([setArchived]) is added to [seen] from its record while nothing of it is listed. Once it is listed as
+     * not archived, under any id of its lineage, its record goes.
+     */
+    internal suspend fun recall(listed: Collection<SessionDto>, seen: Sightings) {
+        val records = db.archivedOtherDao().all().ifEmpty { return }
+        fun idsOf(rows: Collection<SessionDto>) = rows.flatMapTo(HashSet()) { it.lineageIds + it.id + sessionKeyOf(it) }
+        val any = idsOf(listed)
+        val back = idsOf(listed.filter { !it.archived })
+        for (r in records) {
+            fun within(ids: Set<String>) = r.id in ids || r.root in ids
+            if (within(back)) db.archivedOtherDao().delete(r.root) else if (!within(any)) seen.observe(listOf(r.toDto()))
+        }
+    }
+
+    /**
+     * Archives or unarchives [ref]'s chat on the server through [patch], which is given its id: the one change the app makes
+     * to a chat of another source. The offer then stands in the other list under a fresh handle. Throws what [patch] throws,
+     * and [ApiError.NotFound] when the offer or the chat is gone.
+     */
+    internal suspend fun setArchived(ref: OtherRef, archived: Boolean, patch: suspend (id: String) -> Unit) {
+        val retired = RetiredLeases()
+        try {
+            withRepositoryLock {
+                val claim = synchronized(lock) { claimed[ref.lease] } ?: throw ApiError.NotFound
+                val s = claim.shown.copy(archived = archived) // as the next refresh sees it, so the new handle outlives that
+                val root = s.root ?: s.id
+                // Kept before the request: if its answer is lost, the next refresh drops the record of a chat still listed.
+                if (archived) db.archivedOtherDao().upsert(ArchivedOtherEntity(root, s.id, s.source, s.label, s.startedAt, s.lastActive))
+                try {
+                    patch(s.id)
+                } catch (e: ApiError.NotFound) {
+                    db.archivedOtherDao().delete(root)
+                    synchronized(lock) { withdraw(setOf(ref.lease), retired) }
+                    throw e
+                }
+                if (!archived) db.archivedOtherDao().delete(root)
+                val moved = claim.entry.copy(ref = OtherRef(s.id, OtherLease(token), ref.key), archived = archived)
+                synchronized(lock) {
+                    if (ref.lease in claimed) replace(claimed - ref.lease + (moved.ref.lease to ClaimedEntry(moved, s, claim.ids)), retired)
+                }
+            }
+        } finally {
+            settle(retired)
         }
     }
 

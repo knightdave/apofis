@@ -50,7 +50,7 @@ fun PromptHost(prompt: Prompt, actions: PromptActions) {
     }
 }
 
-/** Rename, Pin or Unpin, Archive, Delete; for an archived chat Unarchive and Delete. A failed action shows its error here. */
+/** Rename, Pin or Unpin, Archive, Delete; for an archived chat Unarchive and Delete; for a read-only one Archive or Unarchive alone. A failed action shows its error here. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SessionActionsSheet(prompt: Prompt, actions: PromptActions) {
@@ -77,15 +77,19 @@ private fun SessionActions(prompt: Prompt, actions: PromptActions) {
     if (prompt.archived) {
         SheetRow(R.drawable.lucide_archive_arrow_up, stringResource(R.string.drawer_unarchive), { actions.archive(token, false) }, enabled = enabled)
     } else {
-        SheetRow(R.drawable.lucide_pencil, stringResource(R.string.drawer_rename), { actions.openRename(token) }, enabled = enabled)
-        if (prompt.pinned) {
-            SheetRow(R.drawable.lucide_pin_off, stringResource(R.string.drawer_unpin), { actions.pin(token, false) }, enabled = enabled)
-        } else {
-            SheetRow(R.drawable.lucide_pin, stringResource(R.string.drawer_pin), { actions.pin(token, true) }, enabled = enabled)
+        if (prompt.other == null) {
+            SheetRow(R.drawable.lucide_pencil, stringResource(R.string.drawer_rename), { actions.openRename(token) }, enabled = enabled)
+            if (prompt.pinned) {
+                SheetRow(R.drawable.lucide_pin_off, stringResource(R.string.drawer_unpin), { actions.pin(token, false) }, enabled = enabled)
+            } else {
+                SheetRow(R.drawable.lucide_pin, stringResource(R.string.drawer_pin), { actions.pin(token, true) }, enabled = enabled)
+            }
         }
         SheetRow(R.drawable.lucide_archive, stringResource(R.string.drawer_archive), { actions.archive(token, true) }, enabled = enabled)
     }
-    SheetRow(R.drawable.lucide_trash, stringResource(R.string.drawer_delete), { actions.openDelete(token) }, enabled = enabled, color = MaterialTheme.colorScheme.error)
+    if (prompt.other == null) {
+        SheetRow(R.drawable.lucide_trash, stringResource(R.string.drawer_delete), { actions.openDelete(token) }, enabled = enabled, color = MaterialTheme.colorScheme.error)
+    }
     ErrorLine(prompt.error, Modifier.padding(start = 14.dp, top = 8.dp))
 }
 

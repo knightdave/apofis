@@ -260,7 +260,7 @@ class ChatRepository(
                             continue
                         }
                         sightings?.veto(dto) // an exact reply only vetoes; it never mints an entry or gives a label
-                        take(dto, row)
+                        take(dto.copy(preview = dto.preview ?: row.preview), row) // an exact reply has none, and it can name the chat
                     }
                     db.withTransaction {
                         if (!active()) return@withTransaction
@@ -292,6 +292,7 @@ class ChatRepository(
                         val sample = after
                         if (sample != null && others != null && sightings != null) {
                             sightings.claimOwn(cached, sample)
+                            others.recall(listed.values, sightings)
                             published = others.publish(sightings, ticket, active, retired)
                         }
                     }
@@ -811,8 +812,7 @@ private fun SessionDto.toEntity(cached: SessionEntity?): SessionEntity {
     )
     val changed = cached != null && (cached.currentId != id || cached.messageCount != messageCount || cached.lastActiveAt != lastActive)
     return base.copy(
-        // The server titles an image-only chat with its hint line (Hermes gateway/run_turn_prepare.py): no title.
-        title = title?.takeUnless { it.startsWith("[Image attached") },
+        title = label().ifEmpty { null }, // the server titles a chat only after its first reply
         pinned = pinned, archived = archived, startedAt = startedAt, lastActiveAt = lastActive,
         messageCount = messageCount, preview = preview, stale = base.stale || changed, existsOnServer = true, hidden = false,
     )

@@ -270,6 +270,7 @@ class LogPrivacyTest {
         SessionEntity(
             key = key, currentId = key, lineageIds = "", title = TITLE, pinned = false, archived = false, startedAt = 1.0,
             lastActiveAt = 1.0, messageCount = 2, preview = TEXT, stale = false, existsOnServer = true, model = MODEL,
+            createStarted = key == TEMP, // made on this phone, so leaving it deletes it
         ),
     )
 

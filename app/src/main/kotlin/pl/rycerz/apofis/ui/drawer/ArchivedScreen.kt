@@ -26,7 +26,7 @@ import androidx.compose.ui.unit.dp
 import pl.rycerz.apofis.R
 import pl.rycerz.apofis.sync.OtherRef
 
-/** Archived chats, most recently active first, without groups; long-press offers Unarchive and Delete. */
+/** Archived chats, most recently active first, without groups; long-press offers Unarchive and Delete, for a read-only chat Unarchive. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ArchivedScreen(chats: List<DrawerRow>, actions: DrawerActions, onBack: () -> Unit, onOpenOther: (OtherRef) -> Unit = {}, list: LazyListState = rememberLazyListState()) {
@@ -62,7 +62,12 @@ fun ArchivedScreen(chats: List<DrawerRow>, actions: DrawerActions, onBack: () ->
                             stringResource(R.string.drawer_delete) to { actions.onDeleteRequest(row.key) },
                         ),
                     )
-                    is DrawerRow.Other -> OtherRow(row) { onOpenOther(row.ref) }
+                    is DrawerRow.Other -> OtherRow(
+                        row,
+                        onClick = { onOpenOther(row.ref) },
+                        onLongPress = { actions.onOtherLongPress(row.ref) },
+                        a11yActions = listOf(stringResource(R.string.drawer_unarchive) to { actions.onArchiveOther(row.ref, false) }),
+                    )
                     is DrawerRow.Header -> Unit
                 }
             }
