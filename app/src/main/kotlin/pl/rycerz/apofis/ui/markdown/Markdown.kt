@@ -92,14 +92,12 @@ internal fun parseDocument(text: String): Node = try {
     withoutTables.parse(text)
 }
 
-/** What one top-level [node] shows: nothing for a link reference definition. */
-internal fun blocksOf(node: Node, links: Boolean): List<MdBlock> = ArrayList<MdBlock>().also { addBlock(node, 0, links, it) }
-
 /**
- * The markdown blocks of [text]. Raw HTML stays literal text and nothing is fetched. With [links], bare web addresses
- * in the text of a paragraph, heading or table cell become LINK spans too ([bareLinks]).
+ * What one top-level [node] shows: nothing for a link reference definition. Raw HTML stays literal text and nothing is
+ * fetched. With [links], bare web addresses in the text of a paragraph, heading or table cell become LINK spans too
+ * ([bareLinks]).
  */
-fun parseMarkdown(text: String, links: Boolean = false): List<MdBlock> = blocks(parseDocument(text), 0, links)
+internal fun blocksOf(node: Node, links: Boolean): List<MdBlock> = ArrayList<MdBlock>().also { addBlock(node, 0, links, it) }
 
 /**
  * [url] when it is an absolute http or https URL (scheme in any case) with a well-formed, non-empty host, with the

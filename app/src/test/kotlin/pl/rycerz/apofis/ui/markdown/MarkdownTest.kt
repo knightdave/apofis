@@ -5,6 +5,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/** The blocks of [text], as the rows of a reply get them. */
+internal fun parseMarkdown(text: String, links: Boolean = false): List<MdBlock> =
+    generateSequence(parseDocument(text).firstChild) { it.next }.flatMap { blocksOf(it, links) }.toList()
+
 class MarkdownTest {
     private fun plain(text: String) = MdText(text, emptyList())
     private fun para(text: String, vararg spans: MdSpan) = MdBlock.Paragraph(MdText(text, spans.toList()))

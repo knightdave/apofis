@@ -129,8 +129,8 @@ class SendQueue(
 ) {
     private val pendingDao = db.pendingSendDao()
 
-    /** Stores [text] as a queued send for [sessionKey]; returns its idempotency key. */
-    suspend fun enqueue(sessionKey: String, text: String): String = checkNotNull(store(sessionKey, text, steer = false)).idempotencyKey
+    /** Stores [text] as a queued send for [sessionKey] and returns its idempotency key; for tests. */
+    internal suspend fun enqueue(sessionKey: String, text: String): String = checkNotNull(store(sessionKey, text, steer = false)).idempotencyKey
 
     /**
      * For ChatRepository.send: stores [text] and the digests [images] (see [store]), as a steer of the session's running
