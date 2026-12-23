@@ -37,7 +37,6 @@
     <string name="chat_new_title">New chat</string>
     <string name="chat_read_only">Read only</string>
     <string name="chat_conversation">Conversation</string>
-    <string name="reader_too_long">This conversation is too long to open here.</string>
     <string name="chat_status_working">Working</string>
     <string name="chat_status_queued">Queued on the server</string>
     <string name="chat_status_offline">Offline</string>

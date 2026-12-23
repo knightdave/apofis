@@ -20,10 +20,12 @@ class CredentialStoreTest {
     private fun store() = CredentialStore(context) { key }
 
     @Test
-    fun roundTrip() {
+    fun savedCredentialsAreReadBackUntilCleared() {
         val c = Credentials("https://hermes.example:8642/", "sk-secret-123")
         store().save(c)
         assertEquals(c, store().load())
+        store().clear()
+        assertNull(store().load())
     }
 
     @Test
@@ -31,12 +33,5 @@ class CredentialStoreTest {
         store().save(Credentials("https://hermes.example/", "sk-very-secret-key"))
         val raw = context.filesDir.parentFile!!.resolve("shared_prefs").listFiles()!!.joinToString { File(it.path).readText() }
         assertFalse(raw.contains("sk-very-secret-key"))
-    }
-
-    @Test
-    fun clearRemoves() {
-        store().save(Credentials("https://hermes.example/", "k"))
-        store().clear()
-        assertNull(store().load())
     }
 }

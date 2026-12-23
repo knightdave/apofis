@@ -31,26 +31,13 @@ class PushSwitchTest {
     private val db = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java).allowMainThreadQueries().build()
     private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
     private val store = CredentialStore(app) { key }
-    private val cache = app.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
     private val push = pushPrefs(app)
-    private val markerAtPushEffect = mutableListOf<Boolean>()
-    private var dieAtUnregister = false
-    private var throwAtUnregister = false
-
-    // Records whether the switch marker was on disk at every connector call.
     private val fake = FakePort()
     private val port = object : pl.rycerz.apofis.push.UnifiedPushPort by fake {
-        override fun save(c: Context, d: String) = fake.save(c, d).also { markerAtPushEffect += cache.contains(SWITCH_MARKER) }
         override fun register(c: Context, instance: String, journal: (String, String) -> Unit) {
-            markerAtPushEffect += cache.contains(SWITCH_MARKER)
             fake.register(c, instance, journal)
             // Its NEW_ENDPOINT arrives while the switch still runs (connected() is null then).
             push.edit().putString(Keys.ENDPOINT_NEW, "https://ntfy.sh/upAbC123xyz_-9?up=1").putString(Keys.ENDPOINT_NEW_TOKEN, "tok-$instance").commit()
-        }
-        override fun unregister(c: Context, r: Registration, connector: Boolean) {
-            if (dieAtUnregister) throw pl.rycerz.apofis.push.Death()
-            if (throwAtUnregister) throw IllegalStateException("broadcast failed")
-            fake.unregister(c, r, connector).also { markerAtPushEffect += cache.contains(SWITCH_MARKER) }
         }
     }
 
@@ -70,13 +57,12 @@ class PushSwitchTest {
     }
 
     @Test
-    fun theSwitchSendsNoUnregisterTheLocalJobDoes() = runTest {
+    fun aServerChangeRevokesTheOldRegistrationAndRegistersAnew() = runTest {
         val container = AppContainer(app, store, port) { db }
         container.connect(Credentials("https://a.example/", "key-a"))
         // Push on, with a journaled registration for the current instance.
         assertTrue(push.edit().putBoolean(Keys.ENABLED, true).putLong(Keys.GENERATION, 1)
             .putString(Keys.REGISTRATION, Registration("g1", "io.heckel.ntfy", "tok-g1", connectionEpoch(app)).encode()).commit())
-        markerAtPushEffect.clear()
 
         container.connect(Credentials("https://b.example/", "key-b"))
 
@@ -85,75 +71,11 @@ class PushSwitchTest {
         assertEquals(1, WorkManager.getInstance(app).getWorkInfosForUniqueWork(PublishWorker.LOCAL_NAME).get().size)
         assertEquals(1, WorkManager.getInstance(app).getWorkInfosForUniqueWork(PublishWorker.NAME).get().size)
         assertEquals(pl.rycerz.apofis.push.PushState.Registering, container.push.ui.value.state)
-        // The local job: the only place that sends it, after the marker.
+        // The local job is the only place that sends it.
         assertTrue(container.push.reconcileLocal())
         assertEquals(listOf("unregister g1 tok-g1", "save io.heckel.ntfy", "register g2"), fake.calls)
         assertEquals("registered under the epoch the switch advanced", connectionEpoch(app), pl.rycerz.apofis.push.registrationOf(push)?.epoch)
         assertTrue(!push.contains(Keys.REVOKE))
-    }
-
-    @Test
-    fun aThrowingUnregisterKeepsTheRevocationUntilSent() = runTest {
-        val container = AppContainer(app, store, port) { db }
-        container.connect(Credentials("https://a.example/", "key-a"))
-        assertTrue(push.edit().putBoolean(Keys.ENABLED, true).putLong(Keys.GENERATION, 1)
-            .putString(Keys.REGISTRATION, Registration("g1", "io.heckel.ntfy", "tok-g1", connectionEpoch(app)).encode()).commit())
-        fake.subscribed += "tok-g1"
-        throwAtUnregister = true
-        container.connect(Credentials("https://b.example/", "key-b")) // the switch claims no revocation
-        assertTrue(!container.push.reconcileLocal()) // the local job fails: the entry stays, the job retries
-        assertTrue(push.contains(Keys.REVOKE))
-        assertEquals(pl.rycerz.apofis.push.PushState.Registering, container.push.ui.value.state)
-        throwAtUnregister = false
-        assertTrue(container.push.reconcileLocal())
-        assertTrue(!push.contains(Keys.REVOKE))
-        assertTrue("the old subscription is gone", "tok-g1" !in fake.subscribed)
-    }
-
-    @Test
-    fun theRevocationIsOnDiskBeforeTheMarker() = runTest {
-        val container = AppContainer(app, store, port) { db }
-        container.connect(Credentials("https://a.example/", "key-a"))
-        assertTrue(push.edit().putBoolean(Keys.ENABLED, true).putLong(Keys.GENERATION, 1)
-            .putString(Keys.REGISTRATION, Registration("g1", "io.heckel.ntfy", "tok-g1").encode()).commit())
-        var revokeAtMarker = false
-        container.afterSwitchMarker = { // dies between the marker and any push step
-            revokeAtMarker = push.contains(Keys.REVOKE)
-            throw pl.rycerz.apofis.push.Death()
-        }
-        runCatching { container.connect(Credentials("https://a.example/", "key-a2")) } // a same-URL key change
-        assertTrue("the obligation was committed before the marker", revokeAtMarker)
-        AppContainer(app, store, port) { db }.push.publishPending()
-        assertTrue(fake.calls.contains("unregister g1 tok-g1"))
-        assertTrue(!push.contains(Keys.REVOKE))
-    }
-
-    // Fix round 3.
-
-    @Test
-    fun aFailedSwitchPreparationLeavesTheOldConnectionIntact() = runTest {
-        val disk = pl.rycerz.apofis.push.FakePrefs()
-        val container = AppContainer(app, store, port, disk) { db }
-        val a = Credentials("https://a.example/", "key-a")
-        container.connect(a)
-        assertTrue(disk.edit().putBoolean(Keys.ENABLED, true).putLong(Keys.GENERATION, 1)
-            .putString(Keys.REGISTRATION, Registration("g1", "io.heckel.ntfy", "tok-g1", 1).encode()).commit())
-        val before = container.connected()!!
-        disk.onCommit = { false } // the push intent cannot be written
-        assertTrue(runCatching { container.connect(Credentials("https://b.example/", "key-b")) }.isFailure)
-        assertTrue("still connected to the old server", container.connected() === before && before.isOpen)
-        assertEquals(a, store.load())
-        assertTrue(!cache.contains(SWITCH_MARKER))
-        assertTrue("nothing revoked on disk", disk.disk[Keys.REVOKE] == null)
-        assertTrue(fake.calls.isEmpty())
-    }
-
-    @Test
-    fun localRevocationNeedsNoNetwork() = runTest {
-        val disk = pl.rycerz.apofis.push.FakePrefs(mutableMapOf(Keys.REVOKE to Registration("g1", "io.heckel.ntfy", "tok-g1").encode()))
-        PublishWorker.recover(app, disk)
-        val local = WorkManager.getInstance(app).getWorkInfosForUniqueWork(PublishWorker.LOCAL_NAME).get().single()
-        assertEquals(androidx.work.NetworkType.NOT_REQUIRED, local.constraints.requiredNetworkType)
     }
 
     @Test

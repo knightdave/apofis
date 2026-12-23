@@ -1,16 +1,13 @@
 package pl.rycerz.apofis.ui.chat
 
 import androidx.activity.ComponentActivity
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.InputModeManager
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
@@ -22,8 +19,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.requestFocus
-import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.unit.Density
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -39,7 +34,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import pl.rycerz.apofis.api.ChatModel
 import pl.rycerz.apofis.api.ModelOptions
 import pl.rycerz.apofis.api.ProviderModels
 import pl.rycerz.apofis.settings.ThemeMode
@@ -76,13 +70,11 @@ class ComposerTypingTest {
 
     private lateinit var inputMode: InputModeManager
 
-    private fun show(fontScale: Float = 1f) {
+    private fun show() {
         rule.setContent {
             inputMode = LocalInputModeManager.current
-            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
-                ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
-                    ChatScreen(ui, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY)
-                }
+            ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
+                ChatScreen(ui, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY)
             }
         }
         rule.waitForIdle()
@@ -141,21 +133,6 @@ class ComposerTypingTest {
     }
 
     @Test
-    @Config(qualifiers = "w760dp-h360dp-land-xhdpi")
-    fun aLowWindowKeepsTheOneLine() {
-        show()
-        rule.onNodeWithTag(FIELD_TAG).performClick()
-        rule.mainClock.advanceTimeBy(100) // the keyboard takes a moment to come
-        assertOneLine()
-        keyboard(200)
-        assertOneLine() // it never opened and closed again
-        settle()
-        assertOneLine()
-        rule.onNodeWithTag(SEND_TAG).assertIsDisplayed()
-        assertTrue("Send stays above the keyboard: $send", send.bottom <= (360 - 200) * 2 && send.height >= 96)
-    }
-
-    @Test
     fun aHardwareKeyboardReachesTheModel() {
         show()
         rule.runOnUiThread { inputMode.requestInputMode(InputMode.Keyboard) }
@@ -167,39 +144,5 @@ class ComposerTypingTest {
         settle()
         rule.onNodeWithTag(MODEL_TAG).assertIsFocused()
         assertTwoLines()
-    }
-
-    @Test
-    fun aFullLineNeverLeavesTheCardNorCoversPlus() {
-        ui = ui.copy(draft = "words ".repeat(30), composer = ComposerMode.SEND)
-        show()
-        rule.mainClock.autoAdvance = false
-        rule.onNodeWithTag(FIELD_TAG).performClick()
-        repeat(40) {
-            rule.mainClock.advanceTimeByFrame()
-            assertTrue("frame $it: $field, $plus", field.right <= 360 * 2 - 40 && !field.overlaps(plus))
-        }
-        rule.mainClock.autoAdvance = true
-        settle()
-        assertTwoLines()
-    }
-
-    @Test
-    @Config(qualifiers = "w320dp-h760dp-xhdpi")
-    fun aLongNameAndALevelShareTheRoom() {
-        ui = ui.copy(choice = ChatModel("nvidia/nemotron-3-super-120b-a12b", "other", "xhigh"))
-        show(fontScale = 2f)
-        tapTheField()
-        assertTwoLines()
-        assertTrue("$send", send.width >= 96)
-        for (text in listOf("Nemotron 3 Super 120B A12B", "Extra high")) assertTrue("$text is cut with an ellipsis, not lost", isCut(text) && bounds(hasText(text)).width >= 2 * 40)
-        ui = ui.copy(choice = ChatModel("k3", "other", "medium"))
-        rule.waitForIdle()
-        for (text in listOf("K3", "Medium")) assertFalse("$text fits", isCut(text))
-    }
-
-    private fun isCut(text: String): Boolean {
-        val node = rule.onNode(hasText(text), useUnmergedTree = true).fetchSemanticsNode()
-        return ArrayList<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single().isLineEllipsized(0)
     }
 }

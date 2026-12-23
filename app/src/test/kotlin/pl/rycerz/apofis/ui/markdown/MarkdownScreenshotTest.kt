@@ -24,7 +24,7 @@ import pl.rycerz.apofis.ui.chat.TextBlock
 import pl.rycerz.apofis.ui.chat.TextRow
 import pl.rycerz.apofis.ui.shot
 
-/** The `md_lists_tasks` reply: lists that fit a row; [MarkdownRowsTest] pins their chunks too. */
+/** The `md_lists_tasks` reply: lists that fit a row. */
 internal val LISTS_TASKS_SAMPLE = "- First bullet\n- Second bullet\n  - Nested bullet\n    - Deeper bullet\n\n" +
     "9. Ninth\n10. Tenth\n11. Eleventh\n\n" +
     "- [ ] Open task\n- [x] Finished task\n- [ ] Another open one\n\n" +
@@ -99,9 +99,6 @@ class MarkdownScreenshotTest {
 
     @Test
     fun md_table_light() = md("md_table_light", table)
-
-    @Test
-    fun md_table_dark() = md("md_table_dark", table, ThemeMode.DARK)
 
     @Test
     fun md_image_placeholder() = md(

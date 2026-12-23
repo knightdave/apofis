@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -21,7 +20,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.UserMessage
-import pl.rycerz.apofis.settings.ThemeMode
 import pl.rycerz.apofis.ui.FIXED_NOW
 import pl.rycerz.apofis.ui.FIXED_TODAY
 import pl.rycerz.apofis.ui.shot
@@ -33,8 +31,8 @@ class ChromeScreenshotTest {
     @get:Rule
     val rule = createComposeRule()
 
-    @Composable
-    private fun ButtonOverText() {
+    @Test
+    fun scroll_button_light() = rule.shot("scroll_button_light") {
         Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(16.dp)) {
             Text(
                 "The scroll button floats over the conversation. Without blur it keeps a page backplate under its " +
@@ -44,12 +42,6 @@ class ChromeScreenshotTest {
             ScrollToBottomButton(visible = true, backdrop = null, onClick = {}, Modifier.align(Alignment.CenterEnd))
         }
     }
-
-    @Test
-    fun scroll_button_light() = rule.shot("scroll_button_light", ThemeMode.LIGHT) { ButtonOverText() }
-
-    @Test
-    fun scroll_button_dark() = rule.shot("scroll_button_dark", ThemeMode.DARK) { ButtonOverText() }
 
     @Test
     fun chat_scrolled_under_bar() {

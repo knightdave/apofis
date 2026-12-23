@@ -27,7 +27,6 @@ import pl.rycerz.apofis.ui.chat.OverChat
 import pl.rycerz.apofis.ui.chat.Overlays
 import pl.rycerz.apofis.ui.drawer.PushDrawer
 import pl.rycerz.apofis.ui.drawer.PushDrawerState
-import pl.rycerz.apofis.ui.drawer.productionDrawer
 import kotlinx.coroutines.CoroutineScope
 import pl.rycerz.apofis.ui.drawer.rememberPushDrawerState
 import androidx.compose.ui.focus.FocusRequester
@@ -57,7 +56,6 @@ import pl.rycerz.apofis.Connected
 import pl.rycerz.apofis.R
 import pl.rycerz.apofis.ShareToken
 import pl.rycerz.apofis.share.ShareSheet
-import pl.rycerz.apofis.sync.OtherRef
 import pl.rycerz.apofis.ui.chat.ChatScreen
 import pl.rycerz.apofis.ui.chat.LocalChatGate
 import pl.rycerz.apofis.ui.chat.ChatViewModel
@@ -65,8 +63,6 @@ import pl.rycerz.apofis.ui.chat.ChatActions
 import pl.rycerz.apofis.ui.chat.ChatUiState
 import pl.rycerz.apofis.ui.chat.ComposerMode
 import pl.rycerz.apofis.ui.chat.StatusLine
-import pl.rycerz.apofis.ui.chat.OtherReaderPage
-import pl.rycerz.apofis.ui.chat.ReaderNav
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
@@ -179,35 +175,29 @@ fun AppNav(container: AppContainer) {
  * Choosing never leaves a blank screen: while loading, or after a failure (with Retry), the chat screen itself shows.
  */
 @Composable
-internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewModelStoreOwner, taps: Int, onSettings: () -> Unit, onConnection: () -> Unit, reader: ReaderNav = rememberReaderNav(conn)) {
+internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewModelStoreOwner, taps: Int, onSettings: () -> Unit, onConnection: () -> Unit) {
     val prefs = container.preferences
     val drawer = drawerOf(container, conn, owner)
     val selected by drawer.selected.collectAsState()
     val loadFailed by drawer.loadFailed.collectAsState()
     val rows by drawer.rows.collectAsState()
-    val archived by drawer.archivedRows.collectAsState()
+    val archived by drawer.archived.collectAsState()
     val query by drawer.query.collectAsState()
     val refreshFailed by drawer.refreshFailed.collectAsState()
     val prompt by drawer.prompt.collectAsState()
     val share by container.pendingShare.collectAsState()
     var showArchived by rememberSaveable { mutableStateOf(false) }
     val drawerState = rememberPushDrawerState()
-    // Held here, not in the lists: the read-only page takes the place of the drawer or Archived, and Back returns to the same row.
-    val drawerList = key(conn) { rememberLazyListState() }
-    val archivedList = key(conn, showArchived) { rememberLazyListState() } // Archived opened anew starts at its top
+    val drawerList = key(conn) { rememberLazyListState() } // held here: Archived takes the place of the drawer, and Back returns to the same row
     LaunchedEffect(drawer, drawerList) { drawer.query.drop(1).collect { drawerList.requestScrollToItem(0) } } // another search starts at its first hit
     val scope = rememberCoroutineScope()
-    /** A tap on an Other row opens the page only on a current decision of the graph's authority: a stale row whose offer was withdrawn, or whose id an own row now claims, opens nothing. */
-    val openOther: (OtherRef) -> Unit = { ref -> scope.launch { if (conn.others.admission.confirm(ref, ref.lease)) reader.open(ref) } }
     val drawerButtonFocus = remember { FocusRequester() }
     LaunchedEffect(showArchived, archived.isEmpty()) { if (showArchived && archived.isEmpty()) showArchived = false }
     LaunchedEffect(taps) {
         if (taps == 0) return@LaunchedEffect
-        reader.close()
         showArchived = false // a tapped chat is shown, not the archive or the drawer over it
         drawerState.close()
     }
-    LaunchedEffect(share, reader.reading) { if (share != null && reader.reading != null) reader.close() } // a share is offered in the own context, never behind the reader
     val askNotifications = rememberAskNotificationsOnce(container.notifyPrefs) // this activity's launcher
 
     val open = closingOnSelect(drawer, drawerState, scope) { showArchived = false }
@@ -225,15 +215,9 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
     // One mark for every window over the chat and its drawer (the answer guard, see [Overlays]).
     val overlays = remember { Overlays() }
     CompositionLocalProvider(LocalOverlays provides overlays) {
-        val page = reader.reading
-        if (page != null) {
-            key(conn, page) {
-                LaunchedEffect(Unit) { conn.others.host(container.online) } // the page's admission host: answers its questions, feeds connectivity and samples own claims; ends with the page
-                OtherReaderPage(page, conn.others.admission, conn.otherReads, container.online, prefs.chatFontScale.collectAsState().value, onBack = reader::close)
-            }
-        } else if (showArchived) {
+        if (showArchived) {
             BackHandler { showArchived = false }
-            ArchivedScreen(archived, open, onBack = { showArchived = false }, onOpenOther = openOther, list = archivedList)
+            ArchivedScreen(archived, open, onBack = { showArchived = false })
         } else {
             PushDrawer(
                 drawerState,
@@ -251,8 +235,6 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
                         },
                         onArchived = { showArchived = true },
                         onSettings = onSettings,
-                        onOpenOther = openOther,
-                        transientSearch = drawer.othersEnabled,
                         list = drawerList,
                     )
                 },
@@ -277,7 +259,7 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
                         // Scoped to this chat being on screen: leaving clears the view model, its collectors and its
                         // connectivity subscription. Its draft lives in the connection's holder, not here.
                         val chatOwner = rememberViewModelStoreOwner()
-                        val vm = viewModel(viewModelStoreOwner = chatOwner) { ChatViewModel(sessionKey, conn, container.online, onNew = { drawer.newChat() }) }
+                        val vm = viewModel(viewModelStoreOwner = chatOwner) { ChatViewModel(sessionKey, conn, container.online, onNew = { drawer.newChat() }, readOnly = drawer.readOnly(sessionKey)) }
                         // The first send the composer accepts asks for the notification permission, once ever, through the
                         // launcher of the composition that is collecting (the view model holds none).
                         LaunchedEffect(vm, askNotifications) { vm.sendAccepted.collect { askNotifications() } }
@@ -293,39 +275,33 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
                 }
             }
         }
-        if (page == null) {
-            val p = prompt
-            val shared = share
-            val sel = selected
-            if (p != null) {
-                PromptOverChat(p, drawer) // the share waits until the prompt closes
-            } else if (shared != null && sel != null) {
-                val token = ShareToken(shared.version, conn.generation, sel)
-                // A new window for every share, connection and open chat: a press held in an old one accepts nothing.
-                key(token) {
-                    OverChat(LocalOverlays.current, token)
-                    ShareSheet(
-                        shared,
-                        temporary = drawer.leaveDeletes.collectAsState().value,
-                        onAccept = {
-                            scope.launch {
-                                if (container.acceptShare(token, drawer::openFreshChatIf)) {
-                                    showArchived = false
-                                    drawerState.close()
-                                }
+        val p = prompt
+        val shared = share
+        val sel = selected
+        if (p != null) {
+            PromptOverChat(p, drawer) // the share waits until the prompt closes
+        } else if (shared != null && sel != null) {
+            val token = ShareToken(shared.version, conn.generation, sel)
+            // A new window for every share, connection and open chat: a press held in an old one accepts nothing.
+            key(token) {
+                OverChat(LocalOverlays.current, token)
+                ShareSheet(
+                    shared,
+                    temporary = drawer.leaveDeletes.collectAsState().value,
+                    onAccept = {
+                        scope.launch {
+                            if (container.acceptShare(token, drawer::openFreshChatIf)) {
+                                showArchived = false
+                                drawerState.close()
                             }
-                        },
-                        onCancel = { container.cancelShare(shared.version) },
-                    )
-                }
+                        }
+                    },
+                    onCancel = { container.cancelShare(shared.version) },
+                )
             }
         }
     }
 }
-
-/** ChatRoute's reader page state for [conn]: one per connection, plain remember, never saved; ChatRoute's default, which the route tests call too. */
-@Composable
-internal fun rememberReaderNav(conn: Connected): ReaderNav = remember(conn) { ReaderNav() }
 
 /**
  * A drawer prompt, a window over the chat: each showing marks the answer guard ([OverChat]), and a change of kind (a
@@ -380,10 +356,7 @@ internal fun closingOnSelect(delegate: DrawerActions, drawer: PushDrawerState, s
 
 /** The drawer of [conn], held by [owner]; the same instance wherever it is asked for. */
 @Composable
-internal fun drawerOf(container: AppContainer, conn: Connected, owner: ViewModelStoreOwner, now: () -> Long = System::currentTimeMillis): DrawerViewModel {
+internal fun drawerOf(container: AppContainer, conn: Connected, owner: ViewModelStoreOwner): DrawerViewModel {
     val prefs = container.preferences
-    val app = LocalContext.current.applicationContext
-    return viewModel(viewModelStoreOwner = owner) {
-        productionDrawer(conn, prefs.lastChat, { if (conn.isOpen) prefs.lastChat = it }, container.online, { app.getString(R.string.chat_conversation) }, now)
-    }
+    return viewModel(viewModelStoreOwner = owner) { DrawerViewModel(conn, prefs.lastChat, { if (conn.isOpen) prefs.lastChat = it }) }
 }
