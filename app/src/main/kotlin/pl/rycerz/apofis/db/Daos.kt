@@ -113,6 +113,9 @@ interface SessionDao {
     @Query("UPDATE SessionEntity SET toldAt = :at WHERE `key` = :key AND toldAt < :at")
     suspend fun setTold(key: String, at: Double)
 
+    @Query("UPDATE SessionEntity SET toldAt = NULL WHERE `key` = :key")
+    suspend fun forgetTold(key: String)
+
     /** The models this phone's chats were set to, each once, by the latest activity of a chat that has it. */
     @Query(
         "SELECT model, provider FROM SessionEntity WHERE model IS NOT NULL AND provider IS NOT NULL" +

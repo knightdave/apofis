@@ -30,6 +30,7 @@ import org.robolectric.RobolectricTestRunner
 import pl.rycerz.apofis.api.HermesApi
 import pl.rycerz.apofis.db.ActiveRunEntity
 import pl.rycerz.apofis.db.AppDatabase
+import pl.rycerz.apofis.db.SessionEntity
 import pl.rycerz.apofis.notify.Notice
 import pl.rycerz.apofis.notify.NoticeSink
 import pl.rycerz.apofis.run.RunFollower
@@ -51,6 +52,7 @@ class NewsTest {
     private val told = CopyOnWriteArrayList<Pair<String, Notice>>()
     private val sink = NoticeSink { key, _, _, notice, _, _, _ -> told += key to notice }
     @Volatile private var open = true
+    @Volatile private var wholeList = true // false: the server fails to give the whole list
     @Volatile private var now = 10 * HOUR // the phone's clock, in the server's seconds
     @Volatile private var beforeOne: () -> Unit = {} // before an exact GET is answered
     @Volatile private var beforeEnd: () -> Unit = {} // before the newest rows of a chat are answered
@@ -83,20 +85,22 @@ class NewsTest {
         val id = url.pathSegments.getOrNull(2)
         if (id == null) {
             val limit = url.queryParameter("limit")!!.toInt()
+            if (limit == 200 && !wholeList) return null
             val byActivity = chats.entries.filter { !it.value.archived }.sortedByDescending { it.value.active }
             val page = if (url.queryParameter("source") == null) byActivity else byActivity.take(limit) + byActivity.drop(limit).filter { it.value.pinned }
             return """{"data":[${page.joinToString(",") { row(it.key, it.value) }}],"has_more":false}"""
         }
         val chat = chats.getValue(id)
-        if (url.pathSegments.size == 3) return """{"session":${row(id, chat)}}""".also { beforeOne() }
+        if (url.pathSegments.size == 3) return """{"session":${row(id, chat, listed = false)}}""".also { beforeOne() }
         if (!chat.readable) return null
         if (url.queryParameter("order") == "latest") beforeEnd()
         val limit = url.queryParameter("limit")!!.toInt()
         return """{"session_id":"$id","data":[${(if (url.queryParameter("order") == "latest") chat.rows.takeLast(limit) else chat.rows).joinToString(",")}]}"""
     }
 
-    private fun row(id: String, c: Chat) = """{"id":"$id","source":"api_server","title":"Chat $id","pinned":${c.pinned},"archived":${c.archived},"hidden":false,""" +
-        """"started_at":1.0,"last_active":${c.active},"message_count":${c.rows.size},"preview":"p"}"""
+    /** As the server sends it: only a [listed] row tells the last activity. */
+    private fun row(id: String, c: Chat, listed: Boolean = true) = """{"id":"$id","source":"api_server","title":"Chat $id","pinned":${c.pinned},"archived":${c.archived},""" +
+        """"hidden":false,"started_at":1.0,${if (listed) """"last_active":${c.active},"preview":"p",""" else ""}"message_count":${c.rows.size}}"""
 
     // The rows a turn leaves, as a private server showed them on 2026-12-23.
     private fun asked(id: Long, at: Double) = """{"id":$id,"role":"user","display_kind":"internal_notification","content":"question","timestamp":$at}"""
@@ -110,6 +114,10 @@ class NewsTest {
     private fun finished(id: String, at: Double) {
         chats[id] = Chat(listOf(asked((at * 10).toLong(), at - 5), said((at * 10).toLong() + 1, at), meta((at * 10).toLong() + 2, at + 0.2)), at + 0.2)
     }
+
+    private fun session(key: String) = SessionEntity(
+        key, key, "", "Chat $key", pinned = false, archived = false, startedAt = 1.0, lastActiveAt = null, messageCount = 3, preview = null, stale = false, existsOnServer = true,
+    )
 
     /** One look, as Connected.look takes it. */
     private suspend fun look(): Boolean {
@@ -149,7 +157,7 @@ class NewsTest {
 
     @Test
     fun howAReplyEndedDecidesWhatIsTold() = runTest {
-        listOf("failed", "refused", "stopped", "stopped-in-a-tool", "long").forEachIndexed { i, id -> finished(id, 100.0 + i) }
+        listOf("failed", "refused", "stopped", "stopped-in-a-tool", "long", "checking").forEachIndexed { i, id -> finished(id, 100.0 + i) }
         look()
         fun ends(id: String, vararg rows: String) { chats[id] = Chat(chats[id]!!.rows + rows, 5000.5) }
         ends("failed", asked(1, 4990.0), kind(2, 5000.0, "failed_turn", "Your request was not processed."), meta(3, 5000.5))
@@ -157,6 +165,7 @@ class NewsTest {
         ends("stopped", asked(5, 4990.0), said(6, 5000.0, finish = "interrupted"), meta(7, 5000.5))
         ends("stopped-in-a-tool", asked(8, 4980.0), calls(9, 4990.0), result(10, 4999.0), kind(11, 5000.0, "hidden", ""), meta(12, 5000.5))
         ends("long", asked(13, 4990.0), said(14, 5000.0, finish = "length"), """{"id":15,"role":"user","display_kind":"process_complete","content":"done","timestamp":5000.5}""")
+        ends("checking", asked(19, 4990.0), said(20, 5000.0, finish = "verification_required")) // an interim answer: the turn goes on
         chats["post"] = Chat(listOf(said(16, 5000.5, finish = null)), 5000.5) // the scheduler's: a new chat, nobody asked
         chats["new"] = Chat(listOf(asked(17, 4990.0), said(18, 5000.0)), 5000.0)
         now = 5010.0
@@ -165,8 +174,30 @@ class NewsTest {
             setOf("failed" to Notice.FAILED, "refused" to Notice.FAILED, "long" to Notice.FINISHED, "post" to Notice.MESSAGE, "new" to Notice.FINISHED),
             news().toSet(),
         )
-        assertFalse(look())
+        look()
         assertEquals("each only once", emptyList<Any>(), news())
+    }
+
+    /** Archived before the app told anything, or never seen by this phone: back on the list, they are old, not new. */
+    @Test
+    fun anOldChatThatComesBackIsNotNew() = runTest {
+        finished("a", 100.0)
+        finished("mine", 50.0)
+        finished("theirs", 60.0)
+        chats["mine"]!!.archived = true
+        chats["theirs"]!!.archived = true
+        db.sessionDao().upsert(session("mine").copy(archived = true)) // archived on this phone, by an earlier version
+        look()
+        chats["mine"]!!.archived = false
+        chats["theirs"]!!.archived = false
+        chats["post"] = Chat(listOf(said(1, 101.0, finish = null)), 101.0)
+        repo.refreshSessions()
+        look()
+        assertEquals(listOf("post" to Notice.MESSAGE), news())
+        finished("mine", 5000.0)
+        finished("theirs", 5001.0)
+        look()
+        assertEquals("from now on they are told", listOf("mine" to Notice.FINISHED, "theirs" to Notice.FINISHED), news())
     }
 
     @Test
@@ -192,10 +223,20 @@ class NewsTest {
             }
         }
         RunFollower(api, db, repo, scope, onNotice = sink, generation = { 3 }).settle("run_1")
-        scope.cancel()
         assertEquals(listOf("a" to Notice.FINISHED), news())
         look()
         assertEquals("the look has nothing to add", emptyList<Any>(), news())
+
+        // It ended, but its messages could not be read: its end is told all the same, and by nobody else later.
+        db.activeRunDao().upsert(ActiveRunEntity("run_1", "a", null, "running", 1L))
+        finished("a", 5500.0)
+        chats["a"]!!.readable = false
+        RunFollower(api, db, repo, scope, onNotice = sink, generation = { 3 }).settle("run_1")
+        assertEquals(listOf("a" to Notice.FINISHED), news())
+        chats["a"]!!.readable = true
+        look()
+        assertEquals("told by its run", emptyList<Any>(), news())
+        scope.cancel()
 
         finished("a", 6000.0) // another program's; a run of this phone begins while its end is read
         beforeEnd = { runBlocking { db.activeRunDao().upsert(ActiveRunEntity("run_2", "a", null, "running", 2L)) } }
@@ -203,17 +244,20 @@ class NewsTest {
         assertEquals("left to the run that began meanwhile", emptyList<Any>(), news())
     }
 
+    /** A night without a look: more chats moved than the short list holds, a pinned one among them, and the whole list fails once. */
     @Test
     fun manyChatsAtOnceAreAllToldAndABrokenOneHoldsNobodyBack() = runTest {
-        for (i in 1..14) finished("c$i", 100.0 + i)
-        chats["pin"] = Chat(listOf(asked(1, 1.0), said(2, 2.0)), 2.0, pinned = true)
+        fun all(from: Double) = (1..14).forEach { finished("c$it", from + it) }
+        all(100.0)
         look()
-        requests.clear()
-        for (i in 1..14) finished("c$i", 5000.0 + i)
+        all(5000.0)
+        chats["c13"] = chats["c13"]!!.let { Chat(it.rows, it.active, pinned = true) }
         chats["c1"]!!.readable = false
         now = 5030.0
+        wholeList = false
+        assertTrue("stimulus: the whole list was asked for and failed", runCatching { look() }.isFailure)
+        wholeList = true
         assertTrue("some are left for the next look", look())
-        assertTrue("all of the short list moved, so the whole one was read", requests.any { it.contains("limit=200") })
         assertEquals(7, told.size) // eight ends read, one of them not readable
         look()
         look()

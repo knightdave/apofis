@@ -158,7 +158,14 @@ row, `session_meta` too. Watched live on a private server, each turn started by 
 | It was stopped inside a tool | `assistant`, blank, `display_kind: "hidden"` |
 | A program posted a new chat | its only row: `assistant` with text, no `finish_reason` |
 
-A provider's content refusal keeps the user row, with `display_kind: "content_refused"` (from source, not watched).
+From source, not watched: a provider's content refusal keeps the user row, with `display_kind: "content_refused"`. An answer
+the turn goes on from has text and no calls too, told apart by its `finish_reason` alone: `incomplete`,
+`verification_required`, `background_completion_pending`, `verify_hook_continue`, `kanban_terminal_required`
+(`persistence/sqlite/authority/_mutation_publish.py`). A turn that fails because the context is too large leaves no closing
+row, so it looks like one that runs.
+
+The list's `limit` counts the pinned chats among the newest; those past it are appended. An exact
+`GET /api/sessions/{id}` has no `last_active`.
 
 ### POST /v1/runs
 Request `{"session_id", "input"}` plus optional `model`, `provider`, `model_options`, header

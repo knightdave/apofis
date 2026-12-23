@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.job
@@ -626,18 +627,20 @@ class AppContainer(
     /** Test hook: the pause before each look of [keepLooking]. */
     internal var lookEveryMs = 10_000L
 
-    /** While the app is on the screen: what other programs write shows up by itself. Ends once the server refuses the key. */
+    /** While the app is on the screen: what other programs write shows up by itself. A refused key is not tried again. */
     suspend fun keepLooking(): Unit = withContext(Dispatchers.Default) {
-        while (true) {
-            delay(lookEveryMs)
-            try {
-                connection.value?.look()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: ApiError.Unauthorized) {
-                return@withContext
-            } catch (_: Exception) {
-                // not reachable now, or switched meanwhile: the next look tries again
+        connection.collectLatest { conn ->
+            while (conn != null) {
+                delay(lookEveryMs)
+                try {
+                    conn.look()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: ApiError.Unauthorized) {
+                    break
+                } catch (_: Exception) {
+                    // not reachable now: the next look tries again
+                }
             }
         }
     }

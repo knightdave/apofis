@@ -725,7 +725,12 @@ class RunFollower(
                     if (wrote) return true
                 }
                 withContext(NonCancellable) {
-                    val settled = withRepositoryLock { db.withTransaction { write(status, items = null, verified) } }
+                    val settled = withRepositoryLock {
+                        db.withTransaction {
+                            // Told without its rows, so without their time: the next list is this chat's new baseline.
+                            write(status, items = null, verified).also { if (it && status != null) db.sessionDao().forgetTold(key) }
+                        }
+                    }
                     handOff(settled) // reached only when the transaction returned normally
                 }
                 return true

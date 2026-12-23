@@ -386,21 +386,30 @@ class AppContainerTest {
     }
 
     @Test
-    fun theVisibleAppKeepsLookingUntilTheKeyIsRefused() = runTest {
+    fun theVisibleAppKeepsLookingUntilTheKeyIsRefusedAndAgainWithANewOne() = runTest {
         val answers = listOf(503, 200, 200, 401)
-        val lists = AtomicInteger()
+        val asked = Channel<String>(Channel.UNLIMITED)
+        val n = AtomicInteger()
         val server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
-                override fun dispatch(request: RecordedRequest) = MockResponse.Builder().code(answers.getOrElse(lists.getAndIncrement()) { 500 })
-                    .body("""{"object":"list","data":[],"has_more":false}""").addHeader("Content-Type", "application/json").build()
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val key = request.headers["Authorization"]!!
+                    asked.trySend(key)
+                    return MockResponse.Builder().code(if (key == "Bearer k") answers.getOrElse(n.getAndIncrement()) { 401 } else 200)
+                        .body("""{"object":"list","data":[],"has_more":false}""").addHeader("Content-Type", "application/json").build()
+                }
             }
             start()
         }
+        suspend fun next() = withContext(Dispatchers.Default) { withTimeout(10_000) { asked.receive() } }
         try {
-            container.connect(Credentials(server.url("/").toString(), "k"))
             container.lookEveryMs = 1
-            withContext(Dispatchers.Default) { withTimeout(10_000) { container.keepLooking() } }
-            assertEquals("asked again after a failure, and no more once the key was refused", 4, lists.get())
+            container.connect(Credentials(server.url("/").toString(), "k"))
+            val looking = container.scope.launch { container.keepLooking() }
+            repeat(4) { assertEquals("asked again after a failure", "Bearer k", next()) }
+            container.connect(Credentials(server.url("/").toString(), "k2")) // entered in the same visit
+            assertEquals("no more with the refused key, and again with the new one", "Bearer k2", next())
+            looking.cancel()
         } finally {
             server.close()
         }

@@ -16,6 +16,11 @@ private const val TAIL = 10 // rows read from the end of a chat: its last word a
 private const val MAX_READS = 8 // chats whose end one look reads; the rest waits for the next look
 private const val SILENT_S = 3600 // a turn without a sign of life for this long is no longer waited for
 
+/** What Hermes stamps on an answer it goes on from: tool calls, a check of its own work, something still running. */
+private val INTERIM = setOf(
+    "tool_calls", "incomplete", "verification_required", "background_completion_pending", "verify_hook_continue", "kanban_terminal_required",
+)
+
 /** How a chat ends: [notice] tells of its row [id], written at server time [at]; null when there is nothing to tell. */
 internal data class LastWord(val notice: Notice?, val id: Long, val at: Double)
 
@@ -27,14 +32,14 @@ internal data class LastWord(val notice: Notice?, val id: Long, val at: Double)
 internal fun lastWord(rows: List<MessageDto>, whole: Boolean): LastWord? {
     for (row in rows.asReversed()) {
         val kind = row.displayKind
-        val calls = row.toolCallsJson.orEmpty().let { it.isNotEmpty() && it != "[]" } || row.finishReason == "tool_calls"
+        val goesOn = row.finishReason in INTERIM || row.toolCallsJson.orEmpty().let { it.isNotEmpty() && it != "[]" }
         val notice = when {
             kind == "failed_turn" || kind == "content_refused" -> Notice.FAILED
             row.startsTurn() || kind == "steer" || row.role == "tool" -> return null
             row.role != "assistant" -> continue
             kind == "hidden" || row.finishReason == "interrupted" -> null
             kind != null -> continue
-            calls || row.content.isBlank() -> return null
+            goesOn || row.content.isBlank() -> return null
             whole && rows.none { it.startsTurn() } -> Notice.MESSAGE // nobody asked: a post
             else -> Notice.FINISHED
         }

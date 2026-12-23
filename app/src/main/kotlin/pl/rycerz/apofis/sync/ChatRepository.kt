@@ -238,15 +238,15 @@ class ChatRepository(
                     }
                     val cached = sessionDao.all()
                     val index = CachedRows(cached)
-                    val listedBefore = refreshes.value > 0 || cached.any { it.toldAt != null } // else this list is the baseline: nothing in it is new
+                    val since = if (refreshes.value > 0 || cached.any { it.toldAt != null }) newestActivity(cached) else null
 
                     val visible = mutableListOf<SessionEntity>()
                     val hidden = mutableListOf<SessionEntity>()
                     fun take(dto: SessionDto, row: SessionEntity?) {
                         if (isAppSession(dto)) {
-                            visible += dto.toEntity(row, listedBefore)
+                            visible += dto.toEntity(row, since)
                         } else if (row != null && dto.hidden && isAppSession(dto.copy(hidden = false))) {
-                            hidden += dto.toEntity(row, listedBefore).copy(hidden = true)
+                            hidden += dto.toEntity(row, since).copy(hidden = true)
                         }
                     }
                     listed.values.forEach { take(it, index.of(it)) }
@@ -314,29 +314,33 @@ class ChatRepository(
 
     /**
      * The [NEWEST] API chats alone, cheap enough to ask for every few seconds: what changed in them is stored as
-     * [refreshSessions] stores it, and nothing is evicted. A chat this phone has a run in is left to that run's end. False when
-     * only the whole list can tell: none is stored yet, or all of these moved, so an older one may have moved too.
+     * [refreshSessions] stores it, and nothing is evicted. A chat this phone has a run in is left to that run's end. False, with
+     * nothing stored, when only the whole list can tell: none is stored yet, or all of these moved, so an older one may have
+     * moved too.
      */
     suspend fun refreshNewest(): Boolean = lock.withLock {
         if (!active()) return true
         if (refreshes.value == 0L && !sessionDao.listed()) return false
         val page = api.newestSessions(NEWEST).data
-        val complete = db.withTransaction {
+        val stored = db.withTransaction {
             if (!active()) return@withTransaction true
-            val index = CachedRows(sessionDao.all())
+            val cached = sessionDao.all()
+            val index = CachedRows(cached)
+            // By activity, then the pinned chats past the limit: behind a chat that did not move, none did.
+            val window = page.take(NEWEST)
+            if (window.size == NEWEST && window.none { dto -> index.of(dto)?.run { lastActiveAt == dto.lastActive } == true }) return@withTransaction false
             val busy = sessionDao.busyKeys().toHashSet()
-            var unmoved = page.count { !it.pinned } < NEWEST // the list is by activity: past a chat that did not move, none did
+            val since = newestActivity(cached)
             for (dto in page.filter(::isAppSession)) {
                 val row = index.of(dto)
                 if (row != null && row.key in busy) continue
-                val next = dto.toEntity(row, listedBefore = true)
+                val next = dto.toEntity(row, since)
                 if (next != row) sessionDao.upsert(next)
-                if (row != null && !dto.pinned && next.lastActiveAt == row.lastActiveAt) unmoved = true
             }
-            unmoved
+            true
         }
-        looks.update { it + 1 }
-        complete
+        if (stored) looks.update { it + 1 }
+        stored
     }
 
     /** True when server rows of this chat are cached on the phone. */
@@ -855,8 +859,11 @@ private class CachedRows(rows: List<SessionEntity>) {
     fun of(dto: SessionDto): SessionEntity? = (listOf(sessionKeyOf(dto), dto.id) + dto.lineageIds).firstNotNullOfOrNull { index[it] }
 }
 
-/** [listedBefore]: a list was stored earlier, so a chat without a row is new and all of it is still to be told. */
-private fun SessionDto.toEntity(cached: SessionEntity?, listedBefore: Boolean): SessionEntity {
+/** The newest activity of the chats a stored list had: an older chat that turns up later came back, it is not new. */
+private fun newestActivity(rows: List<SessionEntity>): Double = rows.maxOfOrNull { it.lastActiveAt ?: 0.0 } ?: 0.0
+
+/** [since]: [newestActivity] before this list, from which on a chat without a row is told; null: the first list, none of it is new. */
+private fun SessionDto.toEntity(cached: SessionEntity?, since: Double?): SessionEntity {
     val base = cached?.movedTo(id, lineageIds) ?: SessionEntity(
         key = sessionKeyOf(this), currentId = id, lineageIds = lineageIds.filter { it != id && ',' !in it }.joinToString(","),
         title = null, pinned = false, archived = false, startedAt = startedAt, lastActiveAt = null, messageCount = 0,
@@ -867,7 +874,7 @@ private fun SessionDto.toEntity(cached: SessionEntity?, listedBefore: Boolean): 
         title = label().ifEmpty { null }, // the server titles a chat only after its first reply
         pinned = pinned, archived = archived, startedAt = startedAt, lastActiveAt = lastActive,
         messageCount = messageCount, preview = preview, stale = base.stale || changed, existsOnServer = true, hidden = false,
-        toldAt = cached?.toldAt ?: if (cached == null && listedBefore) 0.0 else lastActive ?: startedAt,
+        toldAt = cached?.toldAt ?: since.takeIf { cached == null } ?: lastActive, // null for an exact read, which tells no activity
     )
 }
 
