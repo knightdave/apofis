@@ -3,7 +3,7 @@
 
 `hook` (run by Hermes from its hooks: block) reserves one of two slots, spawns one detached `send`
 child and returns at once; it does no work on the database. The child reads the app's registration
-records with a read-only SQLite connection, closes it, and POSTs {"session_id","kind"} to each
+records with a read-only SQLite connection, closes it, and POSTs {"kind"} to each
 validated endpoint; the kernel ends it at CHILD_HARD seconds whatever it is doing. `check` reports
 configuration and records without any network. Python 3.9+ standard library, Linux.
 """
@@ -42,7 +42,6 @@ import urllib.request  # noqa: E402
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 UUID_RE = re.compile(UUID)
 RECORD_RE = re.compile(r"apofis-push-(%s)-([1-9][0-9]{0,5})" % UUID)
-ROOT_RE = re.compile(r"apofis-(?:tmp-)?%s" % UUID)
 RESERVED = ("apofis-push-", "apofis-probe-")
 HTTPS_ORIGIN_RE = re.compile(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*")
 HTTP_ORIGIN_RE = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})")
@@ -328,7 +327,7 @@ def _markers(model_config) -> tuple | None:
 
 def resolve_app_session(conn, session_id: str, cap: int = 1000) -> str | None:
     """Lineage root along true compression-continuation edges (H11), every row on the path a visible,
-    non-reserved api_server row, the root an app id; None otherwise (cycle, cap, foreign row)."""
+    non-reserved api_server row, whichever client started it; None otherwise (cycle, cap, foreign row)."""
     seen: set = set()
     row = conn.execute(ROW_SQL, (session_id,)).fetchone()
     while row is not None:
@@ -339,12 +338,12 @@ def resolve_app_session(conn, session_id: str, cap: int = 1000) -> str | None:
         seen.add(rid)
         parent = conn.execute(ROW_SQL, (parent_id,)).fetchone() if parent_id else None
         if parent is None or parent[4] != "compression":
-            return rid if ROOT_RE.fullmatch(rid) else None
+            return rid
         markers = _markers(row[5])
         if markers is None:
             return None
         if parent[0] in markers:
-            return rid if ROOT_RE.fullmatch(rid) else None
+            return rid
         row = parent
     return None
 
@@ -403,9 +402,9 @@ def validate_endpoint(url: str, origins: list[str], http_origins: list[str]) -> 
     return origin, origin + path + ("?up=1" if q else "")
 
 
-def push_body(session_id: str | None, kind: str) -> bytes:
-    body = {"session_id": session_id, "kind": kind} if session_id else {"kind": kind}
-    return json.dumps(body, separators=(",", ":")).encode()
+def push_body(kind: str) -> bytes:
+    """Names no chat: another client chose its id, which may say something about its user, and the app reads nothing here."""
+    return json.dumps({"kind": kind}, separators=(",", ":")).encode()
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -545,7 +544,7 @@ def deliver(o: dict, home: str, now, monotonic, sleep, opener, soft_end: float) 
         opener = opener or build_opener(o.get("--cafile"))
     except Exception:
         return "skipped tls"
-    body = push_body(app, o["--kind"])
+    body = push_body(o["--kind"])
     results: list = [None] * len(rows)
     threads = []
     late = False

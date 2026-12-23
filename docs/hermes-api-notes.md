@@ -234,7 +234,12 @@ Checked with a probe id created as `{"id": "apofis-probe-...", "title": ..., "so
 `PATCH` succeeds (`session_patch_foreign_source.json`), `DELETE` succeeds
 (`session_delete_foreign_source.json`), and `POST /v1/runs` is refused before any model call with
 409 `permission_denied` (`run_foreign_source.json`; `gateway/session_api.py:174-227`). So the app
-must never offer rename or delete on sessions it did not create: the server would allow it.
+must never offer rename or delete on a session of another source: the server would allow it. Archiving
+is the one change it offers there. A session of source `api_server` takes a run from any client with
+the key, whoever created it, so the app treats all of those alike. Two exceptions exist in the source:
+an old session that was started under its own `X-Hermes-Session-Key` and never bound answers 409
+`admission_conflict` without that key, and the server's own Bot Chat (source `local`) takes a run.
+List rows carry `_lineage_root_id` but no `_lineage_ids`.
 
 ### Errors
 `error_401.json` (no header) and `error_401_wrong_key.json`: 401
@@ -375,8 +380,8 @@ Source-derived at `a8fed44bbe`, not observed live (the owner's handoff checks it
 - **Lineage.** A row continues its parent when the parent's `end_reason = 'compression'`, the row's
   source is not `tool`, and none of `_branched_from`, `_delegate_from`, `_reset_from` in its
   `model_config` equals the parent id; an unparsable `model_config` counts as no marker
-  (`hermes_state_messages.py:1878-1897`, `hermes_state_compression.py:906-925`). The push names the
-  root reached this way, only through visible, non-reserved `api_server` rows.
+  (`hermes_state_messages.py:1878-1897`, `hermes_state_compression.py:906-925`). The push is
+  sent only when the root is reached this way, through visible, non-reserved `api_server` rows.
 
 ## Picture add-on (milestone 5)
 

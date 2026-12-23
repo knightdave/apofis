@@ -9,8 +9,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 /** Cache of the server transcript plus the user's unsent messages. */
 @Database(
-    entities = [SessionEntity::class, MessageEntity::class, PendingSendEntity::class, ActiveRunEntity::class, ReplyOutcomeEntity::class, NoticeOutboxEntity::class, NoticeStateEntity::class, ImageBindingEntity::class, AgentFileEntity::class],
-    version = 5,
+    entities = [SessionEntity::class, MessageEntity::class, PendingSendEntity::class, ActiveRunEntity::class, ReplyOutcomeEntity::class, NoticeOutboxEntity::class, NoticeStateEntity::class, ImageBindingEntity::class, AgentFileEntity::class, ArchivedOtherEntity::class],
+    version = 6,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -23,6 +23,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun noticeStateDao(): NoticeStateDao
     abstract fun imageBindingDao(): ImageBindingDao
     abstract fun agentFileDao(): AgentFileDao
+    abstract fun archivedOtherDao(): ArchivedOtherDao
 }
 
 /**
@@ -88,8 +89,18 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
     }
 }
 
+/** Version 6 adds the record of archived chats of other sources; nothing else changes. */
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `ArchivedOtherEntity` (`root` TEXT NOT NULL, `id` TEXT NOT NULL, `source` TEXT NOT NULL, `label` TEXT NOT NULL, " +
+                "`startedAt` REAL NOT NULL, `lastActive` REAL, PRIMARY KEY(`root`))",
+        )
+    }
+}
+
 /** Every migration, oldest first: an upgrade from any released version keeps unsent work and runs. */
-val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
 
 /** The app's database as users get it; no destructive fallback, so a missing migration fails instead of wiping data. */
 fun openAppDatabase(context: Context, name: String = "apofis.db", migrations: Array<Migration> = ALL_MIGRATIONS): AppDatabase =

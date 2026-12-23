@@ -148,6 +148,14 @@ class OtherRowTest {
         override fun onDeleteRequest(key: String) {
             calls += "onDeleteRequest $key"
         }
+
+        override fun onOtherLongPress(ref: OtherRef) {
+            calls += "onOtherLongPress ${ref.key}"
+        }
+
+        override fun onArchiveOther(ref: OtherRef, archived: Boolean) {
+            calls += "onArchiveOther $archived ${ref.key}"
+        }
     }
 
     private fun ref(id: String) = OtherRef(id, OtherLease(Any()), otherKey(id))
@@ -187,17 +195,22 @@ class OtherRowTest {
 
     // ---- what a row offers
 
-    /** The row "Backup notes" has Open alone, reads its title and the mark on one node, and one click opens exactly [ref]. */
-    private fun assertOpenOnly(ref: OtherRef, actions: RecordingActions, opened: List<OtherRef>) {
+    /** The row "Backup notes" reads its title and the mark on one node, one click opens exactly [ref], and beside that it offers [label] alone. */
+    private fun assertReadOnly(ref: OtherRef, actions: RecordingActions, opened: List<OtherRef>, label: String, archived: Boolean) {
         val node = rule.onNode(hasText("Backup notes", substring = true) and hasClickAction()).fetchSemanticsNode()
-        assertFalse("an Other row offers a long press", SemanticsActions.OnLongClick in node.config)
-        assertFalse("an Other row has a custom actions property", SemanticsActions.CustomActions in node.config)
         assertEquals("an Other row does not read its title alone", listOf("Backup notes"), node.config[SemanticsProperties.Text].map { it.text })
         assertEquals("an Other row lacks the mark", listOf("Read only"), node.config.getOrNull(SemanticsProperties.ContentDescription))
         rule.onNode(hasText("Backup notes", substring = true) and hasClickAction()).performClick()
         rule.waitForIdle()
         assertTrue("the Other row did not open exactly its ref", opened.size == 1 && opened.single() === ref)
         assertTrue("an Other row called a drawer action", actions.calls.isEmpty())
+        val custom = node.config[SemanticsActions.CustomActions]
+        assertEquals("an Other row offers something else", listOf(label), custom.map { it.label })
+        rule.runOnUiThread {
+            node.config[SemanticsActions.OnLongClick].action!!()
+            custom.single().action()
+        }
+        assertEquals("an Other row called the wrong action", listOf("onOtherLongPress ${ref.key}", "onArchiveOther $archived ${ref.key}"), actions.calls)
     }
 
     /** The own row "Garden plans" of [key] keeps its long press and the actions [labels], which call [names] with its own key. */
@@ -214,12 +227,12 @@ class OtherRowTest {
     }
 
     @Test
-    fun anOtherRowHasOpenOnlyAndTheMark() {
+    fun anOtherRowHasTheMarkAndOffersArchiveAlone() {
         val ref = ref("tip-f")
         val actions = RecordingActions()
         val opened = ArrayList<OtherRef>()
         showDrawer(listOf(DrawerRow.Header(GroupLabel.Today), chat("apofis-o", "Garden plans"), DrawerRow.Other(ref, "Backup notes")), actions) { opened += it }
-        assertOpenOnly(ref, actions, opened)
+        assertReadOnly(ref, actions, opened, "Archive", archived = true)
     }
 
     @Test
@@ -230,12 +243,12 @@ class OtherRowTest {
     }
 
     @Test
-    fun anArchivedOtherHasOpenOnly() {
+    fun anArchivedOtherOffersUnarchiveAlone() {
         val ref = ref("pa_1")
         val actions = RecordingActions()
         val opened = ArrayList<OtherRef>()
         showArchived(listOf(chat("apofis-r", "Garden plans"), DrawerRow.Other(ref, "Backup notes")), actions) { opened += it }
-        assertOpenOnly(ref, actions, opened)
+        assertReadOnly(ref, actions, opened, "Unarchive", archived = false)
     }
 
     @Test
@@ -266,7 +279,7 @@ class OtherRowTest {
         )
         show(null) {
             Column(Modifier.width(208.dp)) { // the panel is three quarters of 320 dp, its rows 16 dp in from each side
-                titles.forEachIndexed { i, title -> OtherRow(DrawerRow.Other(ref("tip-$i"), title)) {} }
+                titles.forEachIndexed { i, title -> OtherRow(DrawerRow.Other(ref("tip-$i"), title), {}, {}, emptyList()) }
             }
         }
         for (title in titles.map { it.ifEmpty { "Rozmowa" } }) {

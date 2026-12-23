@@ -80,6 +80,7 @@ import pl.rycerz.apofis.sync.ApiOtherReads
 import pl.rycerz.apofis.sync.ChatRepository
 import pl.rycerz.apofis.sync.OtherIndex
 import pl.rycerz.apofis.sync.OtherReadSource
+import pl.rycerz.apofis.sync.OtherRef
 import pl.rycerz.apofis.sync.RunStarter
 import pl.rycerz.apofis.sync.SendQueue
 import pl.rycerz.apofis.sync.SendWorker
@@ -125,6 +126,9 @@ class Connected internal constructor(
 
     /** The reader's one network capability: bounded message GETs of an admitted listed conversation of this graph. */
     val otherReads: OtherReadSource = ApiOtherReads(api, others.issuer)
+
+    /** The drawer's one change to a chat of another source ([OtherIndex.setArchived]). */
+    internal suspend fun archiveOther(ref: OtherRef, archived: Boolean) = others.setArchived(ref, archived) { api.patchSession(it, archived = archived) }
     private val liveRepo = repo
     private val liveFollower = follower
 
@@ -213,7 +217,7 @@ internal const val CONNECTION_EPOCH = "connection_epoch"
 /** The one reader of the persisted connection epoch. */
 internal fun connectionEpoch(c: Context) = c.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE).getLong(CONNECTION_EPOCH, 0)
 
-private val CACHED_TABLES = listOf("SessionEntity", "MessageEntity", "PendingSendEntity", "ActiveRunEntity", "ReplyOutcomeEntity", "ImageBindingEntity", "AgentFileEntity")
+private val CACHED_TABLES = listOf("SessionEntity", "MessageEntity", "PendingSendEntity", "ActiveRunEntity", "ReplyOutcomeEntity", "ImageBindingEntity", "AgentFileEntity", "ArchivedOtherEntity")
 private val ANY_CACHED_ROW = "SELECT " + CACHED_TABLES.joinToString(" OR ") { "EXISTS(SELECT 1 FROM $it)" }
 
 /** Session metadata from the server; a failure changes nothing (no send rolled back, no history evicted). */

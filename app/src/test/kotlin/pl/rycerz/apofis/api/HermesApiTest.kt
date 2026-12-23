@@ -123,6 +123,10 @@ class HermesApiTest {
             serveOnce(name)
             api.patchSession("x", title = "t")
         }
+        serveOnce("error_404.json", 404)
+        assertEquals(ApiError.NotFound, runCatching { api.patchSession("x", title = "t") }.exceptionOrNull())
+        server.enqueue(MockResponse.Builder().code(404).body("<h1>404</h1>").build()) // a proxy's: it says nothing about the chat
+        assertEquals(ApiError.Http(404, null), runCatching { api.patchSession("x", title = "t") }.exceptionOrNull())
 
         serveOnce("messages_tool_run.json")
         val page = api.messages("apofis-probe-1795131284-toolrun-86f6")

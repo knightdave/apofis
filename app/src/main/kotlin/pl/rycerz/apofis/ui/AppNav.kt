@@ -58,7 +58,6 @@ import pl.rycerz.apofis.R
 import pl.rycerz.apofis.ShareToken
 import pl.rycerz.apofis.share.ShareSheet
 import pl.rycerz.apofis.sync.OtherRef
-import pl.rycerz.apofis.sync.isTemporaryKey
 import pl.rycerz.apofis.ui.chat.ChatScreen
 import pl.rycerz.apofis.ui.chat.LocalChatGate
 import pl.rycerz.apofis.ui.chat.ChatViewModel
@@ -307,7 +306,7 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
                     OverChat(LocalOverlays.current, token)
                     ShareSheet(
                         shared,
-                        temporary = isTemporaryKey(sel),
+                        temporary = drawer.leaveDeletes.collectAsState().value,
                         onAccept = {
                             scope.launch {
                                 if (container.acceptShare(token, drawer::openFreshChatIf)) {

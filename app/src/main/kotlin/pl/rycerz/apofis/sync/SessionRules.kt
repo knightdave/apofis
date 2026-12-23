@@ -1,6 +1,8 @@
 package pl.rycerz.apofis.sync
 
 import java.util.UUID
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import pl.rycerz.apofis.api.SessionDto
 import pl.rycerz.apofis.db.SessionEntity
 
@@ -12,23 +14,39 @@ val RESERVED_PREFIXES = listOf("apofis-push-", "apofis-probe-")
 fun isReservedId(id: String): Boolean = RESERVED_PREFIXES.any { id.startsWith(it) }
 
 /**
- * Only chats this app created. The `apofis-` prefix is checked on [sessionKeyOf]: after compression the list
- * shows a chat under a new tip id, and its lineage root is the id the app created. No id of the chat, root,
- * tip or lineage, may be reserved.
+ * A chat of the server's API, whichever client started it: the app continues it like its own, since the server accepts a
+ * run there from any client with the key. A session of any other source, where the server refuses one, stays read-only here
+ * ([OtherIndex]). Exceptions of the server on both sides are in docs/hermes-api-notes.md. After compression the
+ * list shows a chat under a new tip id, so [sessionKeyOf], its lineage root, is checked with it: another client chose
+ * those ids, so both must be [isRequestable], and none of the lineage may be reserved. Left out are a sub-agent's
+ * session and an empty one of another client that nothing names.
  */
-fun isAppSession(dto: SessionDto): Boolean =
-    dto.source == "api_server" && !dto.hidden && sessionKeyOf(dto).startsWith("apofis-") &&
-        (listOf(sessionKeyOf(dto), dto.id) + dto.lineageIds).none(::isReservedId)
+fun isAppSession(dto: SessionDto): Boolean {
+    val key = sessionKeyOf(dto)
+    return dto.source == "api_server" && !dto.hidden && !dto.isChild && isRequestable(key) && isRequestable(dto.id) &&
+        dto.lineageIds.none(::isReservedId) &&
+        (key.startsWith("apofis-") || dto.messageCount > 0 || dto.pinned || dto.label().isNotEmpty())
+}
 
 fun sessionKeyOf(dto: SessionDto): String = dto.lineageRootId ?: dto.id
 
+/** A sub-agent's session: anything but a missing, null or false bit counts. */
+internal val SessionDto.isChild: Boolean get() = internalChild.let { it != null && it != JsonNull && it != JsonPrimitive(false) }
+
+/** What names a chat: its title, else the first line of its preview, else "". The server's hint line for an image names nothing. */
+internal fun SessionDto.label(): String =
+    listOf(title.orEmpty(), titleFrom(preview.orEmpty())).firstOrNull { it.isNotBlank() && !it.startsWith("[Image attached") }.orEmpty()
+
 /**
- * An id the reader may claim or request: one non-empty path segment of well-formed UTF-16
- * (no unpaired surrogate), not . or .., no slash, backslash or comma, never reserved. Never normalized: a bad id is
- * rejected, not repaired, before any tip, root or alias is hashed or addressed.
+ * An id the app may request: one non-empty path segment of well-formed UTF-16 (no unpaired surrogate), not . or ..,
+ * no slash or backslash, never reserved. Never normalized: a bad id is rejected, not repaired, before any tip, root or
+ * alias is hashed or addressed.
  */
-internal fun isSafeId(id: String) =
-    id.isNotEmpty() && id != "." && id != ".." && '/' !in id && '\\' !in id && ',' !in id && !isReservedId(id) && wellFormed(id)
+internal fun isRequestable(id: String) =
+    id.isNotEmpty() && id != "." && id != ".." && '/' !in id && '\\' !in id && !isReservedId(id) && wellFormed(id)
+
+/** An id the reader may claim or request: [isRequestable] and without a comma. */
+internal fun isSafeId(id: String) = isRequestable(id) && ',' !in id
 
 /** No unpaired surrogate: UTF-8 encoding would replace one before the GET, so the request would name another id. */
 private fun wellFormed(s: String): Boolean {

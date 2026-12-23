@@ -47,9 +47,8 @@ class OtherPartitionTest {
     private val ownClaims = claimsOf(listOf(row("apofis-r", current = "tip-9", lineage = "apofis-r-old"), row("apofis-h", hidden = true)))
 
     @Test
-    fun everySourceIsAnOtherAndNoneIsPromoted() {
+    fun everySourceButTheApiIsAnOther() {
         val foreign = listOf(
-            dto("api_1_x", source = "api_server"),
             dto("20261201_101010_ab12"),
             dto("tui_1", source = "tui"),
             dto("tg_1", source = "telegram"),
@@ -62,9 +61,32 @@ class OtherPartitionTest {
             dto("apofis-tmp-00000000-0000-0000-0000-000000000001"),
             dto("apofis-x"),
         )
-        val offer = offered(seen(foreign + dto("apofis-a", source = "api_server")))
-        assertFalse("an own chat was offered", "apofis-a" in offer)
-        assertEquals("a foreign source was not offered", foreign.map { it.id }.toSet(), offer)
+        val api = listOf(dto("apofis-a", source = "api_server"), dto("api_1_x", source = "api_server"))
+        assertEquals("not exactly the other sources were offered", foreign.map { it.id }.toSet(), offered(seen(foreign + api)))
+    }
+
+    @Test
+    fun aChatOfTheApiIsTheAppsWhoeverStartedIt() {
+        val id = "1b4e28ba-2fa1-41d2-883f-0016d3cca427" // as another client names its chats
+        val app = mapOf(
+            "another client's" to dto(id, source = "api_server"),
+            "another client's, compressed" to dto("20261201_101010_ab12", source = "api_server", root = id, lineage = listOf(id)),
+            "another client's, empty with a title" to dto(id, source = "api_server", messages = 0, preview = null),
+            "its own, empty and unnamed" to dto("apofis-a", source = "api_server", messages = 0, title = null, preview = null),
+        )
+        val not = mapOf(
+            "another source" to dto("apofis-x"),
+            "hidden" to dto(id, source = "api_server", hidden = true),
+            "a sub-agent's" to dto(id, source = "api_server", child = "true"),
+            "empty and unnamed" to dto(id, source = "api_server", messages = 0, title = null, preview = null),
+            "an unsafe id" to dto("a/b", source = "api_server"),
+            "an unsafe root" to dto("tip", source = "api_server", root = ".."),
+            "a reserved id" to dto("apofis-push-1", source = "api_server"),
+            "a reserved alias" to dto(id, source = "api_server", lineage = listOf("apofis-probe-1")),
+        )
+        for ((case, chat) in app) assertTrue("not the app's: $case", isAppSession(chat))
+        for ((case, chat) in not) assertFalse("the app's: $case", isAppSession(chat))
+        for ((case, chat) in app + not) if (chat.source == "api_server") assertEquals("offered read-only: $case", emptySet<String>(), offered(seen(listOf(chat))))
     }
 
     @Test
@@ -244,6 +266,7 @@ class OtherPartitionTest {
             dto("t4", title = null, preview = "a".repeat(59) + "\uD83D\uDE00" + "b".repeat(10)).sighting().label,
         )
         assertEquals("no title and no preview did not give the empty label", "", dto("t5", title = null, preview = null).sighting().label)
+        assertEquals("an image hint was taken for a preview line", "", dto("t6", title = null, preview = "[Image attached at: x]").sighting().label)
     }
 
     @Test

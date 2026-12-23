@@ -133,6 +133,7 @@ class MigrationTest {
             2 to arrayOf(MIGRATION_1_2),
             3 to arrayOf(MIGRATION_1_2, MIGRATION_2_3),
             4 to arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4),
+            5 to arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5),
         )
         for ((version, chain) in chains) {
             create(version)
@@ -337,6 +338,7 @@ class MigrationTest {
             assertEquals(session("apofis-n").copy(startedAt = 2.0, existsOnServer = false, createStarted = true), dao.get("apofis-n"))
             assertEquals(emptyList<AgentFileEntity>(), db.agentFileDao().observe("apofis-a").firstWithin()) // the new table exists, empty
             assertEquals(emptyList<String>(), db.agentFileDao().digests())
+            assertEquals(emptyList<ArchivedOtherEntity>(), db.archivedOtherDao().all())
         } finally {
             db.close()
         }
