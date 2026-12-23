@@ -14,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
@@ -21,6 +22,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -277,6 +279,17 @@ class ChromeLayoutTest {
         insets(top = 48)
         tap(bounds(hasContentDescription("Open chat list")))
         assertEquals(1, drawerTaps)
+    }
+
+    @Test
+    @Config(qualifiers = "w760dp-h360dp-land-xhdpi")
+    fun withoutABarNoTextRunsThroughTheStatusIcons() {
+        show(chat(listOf(AssistantReply("r1", emptyList(), "word ".repeat(600), FIXED_NOW)))) // lines without a gap
+        insets(top = 48, ime = 400)
+        val screen = rule.onRoot().captureToImage().toPixelMap()
+        val colours = { rows: IntRange -> (0 until screen.width).flatMap { x -> rows.map { y -> screen[x, y] } }.toSet().size }
+        assertTrue("text right below", colours(48..96) > 1)
+        assertEquals(1, colours(0..47))
     }
 
     /** A 220 dp window after a failed send: no title bar, and the notice keeps its row, whose Put back returns the text. */

@@ -270,6 +270,7 @@ fun ChatScreen(
                                         .backdropSource(backdrop, surface)
                                         .drawWithContent {
                                             drawContent()
+                                            if (!barShown) drawRect(surface, size = Size(size.width, top.toPx())) // no text among the status icons
                                             if (state.readOnly) return@drawWithContent // no composer to fade behind
                                             // Inside the source, so the sharp list and any blurred sample of it both fade. Clear where
                                             // the last row rests (8 dp above the bottom area), opaque at the composer card's bottom
