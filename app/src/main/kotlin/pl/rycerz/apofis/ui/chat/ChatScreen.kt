@@ -114,6 +114,7 @@ import pl.rycerz.apofis.chat.ComposerNote
 import pl.rycerz.apofis.chat.DraftImage
 import pl.rycerz.apofis.chat.NoteKind
 import pl.rycerz.apofis.images.ImageLimits
+import pl.rycerz.apofis.chat.Question
 import pl.rycerz.apofis.chat.UnsentText
 import pl.rycerz.apofis.chat.UserMessage
 import java.time.LocalDate
@@ -191,7 +192,7 @@ fun ChatScreen(
     val matches = remember(state.draft) { scanPalette(state.draft) } // once per draft, never per streamed update
     val bottomInput = rememberUpdatedState(
         BottomInput(
-            state.draft, state.draftRevision, if (state.status == StatusLine.LOAD_FAILED) ComposerMode.SEND_DISABLED else state.composer,
+            state.draft, if (state.status == StatusLine.LOAD_FAILED) ComposerMode.SEND_DISABLED else state.composer,
             state.sending, state.composerNote, state.unsent, state.live?.runId, linkFailed, enterToSend, expanded, state.sessionKey,
             state.status == StatusLine.LOAD_FAILED, state.images, remember(state.choice, state.models) { modelLabel(state.choice, state.models) }, matches,
             state.answer, state.readOnly,
@@ -288,7 +289,7 @@ fun ChatScreen(
             val paletteRoom = remember { ExpandRoom() } // like the strip: composed only while the allocation gives it a share
             val fieldFocus = remember { FocusRequester() } // a row run or filled from a keyboard leaves; the field takes focus
             // Answering: the request the buffer belongs to, and its press rule from when the composer first showed it.
-            val asked = input.answer?.takeIf { input.mode == ComposerMode.ANSWER }?.let { Triple(it.runId, it.requestId, it.generation) }
+            val asked = input.answer?.takeIf { input.mode == ComposerMode.ANSWER }?.question
             val settle = LocalViewConfiguration.current.doubleTapTimeoutMillis
             val answerGate = remember(asked) { asked?.let { AnswerGate({ answerClock.value() }, settle, overlays) } }
             var focused by remember { mutableStateOf(false) }
@@ -313,18 +314,17 @@ fun ChatScreen(
                     // unsent entry comes first, so its row is the one the guaranteed share shows.
                     Column(Modifier.semantics { traversalIndex = -2f }.testTag("chat.notes").background(MaterialTheme.colorScheme.surface).verticalScroll(rememberScrollState())) {
                         input.unsent?.let { UnsentNotice(it, actions::onPutBack, actions::onDiscardUnsent, putBackEnabled = input.answer == null) }
-                        if (input.answer?.expired == true) NoteLine(R.string.chat_unsent_answer_expired)
                         input.note?.let { ComposerNoteLine(it) }
                         if (input.linkFailed) NoteLine(R.string.settings_link_no_app, oneLine = true)
                     }
                     look = ComposerParts(
                         input.draft,
                         input.mode,
-                        { actions.onDraftChange(it, input.draftRevision) },
+                        actions::onDraftChange,
                         onSend = {
                             // The holder decides at dispatch time.
                             // The list follows once the row is stored (the counter effect above), never here.
-                            val accepted = !input.loadFailed && callbacks.value.actions.onSendClick(input.runId, input.draftRevision) // the drawn run and field
+                            val accepted = !input.loadFailed && callbacks.value.actions.onSendClick(input.runId, input.answer?.question) // the drawn run and field
                             if (accepted) linkFailed = false
                             accepted
                         },
@@ -338,7 +338,7 @@ fun ChatScreen(
                         subject = when (input.mode) {
                             ComposerMode.ANSWER -> asked
                             ComposerMode.STOP, ComposerMode.STEER, ComposerMode.SEND_AFTER -> input.runId
-                            else -> input.sessionKey to input.draftRevision // a replaced draft is a new subject: a press begun on the old one sends nothing
+                            else -> input.sessionKey to input.unsent?.id // Put back replaces the draft: a press begun before it sends nothing
                         },
                         images = input.images,
                         attachEnabled = !input.sending && !input.loadFailed && input.sessionKey.isNotEmpty() && input.answer == null,
@@ -356,10 +356,10 @@ fun ChatScreen(
                             SlashPalette(
                                 matches,
                                 input.model.name ?: stringResource(R.string.model_default),
-                                onRun = { c -> if (actions.onCommand(c, input.draftRevision, input.runId)) fieldFocus.requestFocus() },
+                                onRun = { c -> if (actions.onCommand(c, input.runId)) fieldFocus.requestFocus() },
                                 onFill = { c ->
                                     gate.pass {
-                                        actions.onDraftChange("/${c.word} ", input.draftRevision)
+                                        actions.onDraftChange(input.draft, "/${c.word} ")
                                         fieldFocus.requestFocus()
                                     }
                                 },
@@ -754,7 +754,6 @@ private class BarHidden {
 /** What the composer slot shows: equal values notify nothing, so tokens do not recompose it. */
 private data class BottomInput(
     val draft: String,
-    val draftRevision: Long,
     val mode: ComposerMode,
     val sending: Boolean,
     val note: ComposerNote?,
@@ -768,13 +767,13 @@ private data class BottomInput(
     val images: List<DraftImage>,
     val model: ModelLabel, // for the model button and the palette's /model row
     val matches: List<Command>, // the palette's commands for the draft (see [scanPalette])
-    val answer: Answer?, // the clarify answer the field shows (live or expired), null otherwise
+    val answer: Answer?, // the clarify answer the field shows, null otherwise
     val readOnly: Boolean,
 )
 
 /** What the transcript reads: without the composer's fields or the choice sheets', so neither recomposes it; with firstLoad (the skeleton). */
 private fun ChatUiState.forTranscript() =
-    copy(composer = ComposerMode.SEND_DISABLED, draft = "", composerNote = null, sending = false, unsent = null, confirmDiscard = null, draftRevision = 0, choice = ChatModel(), models = null, sheet = null, images = emptyList(), storedSends = 0, storedKey = null, answer = null)
+    copy(composer = ComposerMode.SEND_DISABLED, draft = "", composerNote = null, sending = false, unsent = null, confirmDiscard = null, choice = ChatModel(), models = null, sheet = null, images = emptyList(), storedSends = 0, storedKey = null, answer = null)
 
 private data class BarCallbacks(
     val onOpenConnection: () -> Unit,
@@ -809,11 +808,9 @@ internal class Gate(private val covered: () -> Boolean) {
  * dropping it would lose the user's pick.
  */
 internal class CoveredActions(private val actions: () -> ChatActions, private val gate: Gate) : ChatActions {
-    override fun onDraftChange(text: String, basedOnRevision: Long) = actions().onDraftChange(text, basedOnRevision)
-    override fun onSendClick(): Boolean = gate.passOr(false) { actions().onSendClick() } // covered: not accepted, nothing called
-    override fun onSendClick(steerRun: String?): Boolean = gate.passOr(false) { actions().onSendClick(steerRun) }
-    override fun onSendClick(steerRun: String?, drawnRevision: Long): Boolean = gate.passOr(false) { actions().onSendClick(steerRun, drawnRevision) }
-    override fun onCommand(command: Command, drawnRevision: Long, drawnRun: String?): Boolean = gate.passOr(false) { actions().onCommand(command, drawnRevision, drawnRun) }
+    override fun onDraftChange(was: String, text: String) = actions().onDraftChange(was, text)
+    override fun onSendClick(steerRun: String?, asked: Question?): Boolean = gate.passOr(false) { actions().onSendClick(steerRun, asked) } // covered: not accepted, nothing called
+    override fun onCommand(command: Command, drawnRun: String?): Boolean = gate.passOr(false) { actions().onCommand(command, drawnRun) }
     override fun onStopClick(runId: String) = gate.pass { actions().onStopClick(runId) }
     override fun onRetry(idempotencyKey: String) = gate.pass { actions().onRetry(idempotencyKey) }
     override fun onConfirmRetry(idempotencyKey: String) = actions().onConfirmRetry(idempotencyKey)
@@ -830,11 +827,9 @@ internal class CoveredActions(private val actions: () -> ChatActions, private va
     override fun onResolveUnknown() = gate.pass { actions().onResolveUnknown() }
     override fun loadModels() = gate.pass { actions().loadModels() }
     override fun openModelSheet() = gate.pass { actions().openModelSheet() }
-    override fun openReasoningSheet() = gate.pass { actions().openReasoningSheet() }
     override fun closeSheet() = actions().closeSheet()
     override fun pickModel(provider: String?, model: String?) = gate.pass { actions().pickModel(provider, model) }
     override fun pickReasoning(level: String?, close: Boolean) = gate.pass { actions().pickReasoning(level, close) }
-    override fun toggleFast() = gate.pass { actions().toggleFast() }
     override fun onImagesPicked(uris: List<Uri>) = actions().onImagesPicked(uris)
     override fun onRemoveImage(id: Long) = gate.pass { actions().onRemoveImage(id) }
     override fun onImagesLimit() = gate.pass { actions().onImagesLimit() }

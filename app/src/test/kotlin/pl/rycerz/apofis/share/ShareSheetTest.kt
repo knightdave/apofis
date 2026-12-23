@@ -55,6 +55,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import androidx.lifecycle.viewModelScope
@@ -286,8 +287,8 @@ class ShareSheetTest : ShareFixture() {
         pending(SHARED_A)
     }) {
         waitSelected { it == SHARED_T }
-        container.composer.edit(SHARED_T, "my draft", composerOf(SHARED_T).revision)
-        container.composer.edit(SHARED_A, "other draft", composerOf(SHARED_A).revision)
+        container.composer.edit(SHARED_T, "", "my draft")
+        container.composer.edit(SHARED_A, "", "other draft")
         rule.waitForIdle()
         val before = everything(SHARED_T, SHARED_A)
 
@@ -304,7 +305,7 @@ class ShareSheetTest : ShareFixture() {
     @Test
     fun acceptOpensNewChatWithDraft() = inRoute(SHARED_A, seedA()) {
         waitSelected { it == SHARED_A }
-        container.composer.edit(SHARED_A, "mine", composerOf(SHARED_A).revision)
+        container.composer.edit(SHARED_A, "", "mine")
         val before = composerOf(SHARED_A)
         val photos = listOf(photo(Color.RED), photo(Color.BLUE))
         offer("Look at these", photos, setOf(NoteKind.SHARE_TEXT_CUT, NoteKind.SHARE_IMAGES_FAILED))
@@ -359,7 +360,7 @@ class ShareSheetTest : ShareFixture() {
         waitVisible("first share") // shown again over the new connection
         assertEquals(setOf(fresh), sessionKeys())
         assertEquals("", composerOf(fresh).draft)
-        assertEquals(emptySet<String>(), container.composer.keys)
+        assertEquals(emptySet<String>(), runBlocking { container.composer.protectedKeys.first() })
         assertEquals(emptyList<String>(), imageFiles()) // the stored photo went with the old cache
     }
 

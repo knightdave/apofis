@@ -63,6 +63,7 @@ import pl.rycerz.apofis.ui.theme.SeedSchemes
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import pl.rycerz.apofis.chat.Answer
+import pl.rycerz.apofis.chat.Question
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 
@@ -206,7 +207,7 @@ class ScreenshotTest {
     private fun clarifyState(choices: List<String>) = chat(
         listOf(question), StatusLine.WORKING, ComposerMode.ANSWER,
         live = live(pending = PendingControl("clarify", "q_a", 3, null, "Which folder should I clean up first?", choices)),
-    ).copy(answer = Answer("run_1", "q_a", 3, ""))
+    ).copy(answer = Answer(Question("run_1", "q_a", 3), ""))
 
     // Three lines fit; the second label is cut at three lines with an ellipsis.
     private val THREE_LINES = "Move the old phone backups from the Downloads folder into the archive on the external drive, then"

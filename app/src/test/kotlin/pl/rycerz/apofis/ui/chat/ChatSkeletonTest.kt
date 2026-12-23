@@ -206,7 +206,6 @@ class ChatSkeletonTest {
         val vm = vm()
         host(vm)
         vm.waitState { it.items.isNotEmpty() && !it.firstLoad } // stored now
-        rule.waitUntil(10_000) { vm.opening?.isCompleted == true }
         val release = gate()
         val arrived = gate()
         routes[HISTORY] = held(release, arrived)

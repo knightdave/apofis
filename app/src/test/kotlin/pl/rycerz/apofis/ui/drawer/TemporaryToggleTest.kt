@@ -113,9 +113,9 @@ class TemporaryToggleTest : TemporaryFixture() {
     @Test
     fun draftImagesNoteAndModelMoveWithToggle() = runBlocking<Unit> {
         val (vm, old) = fresh()
-        composer.edit(old, "lost words", composer.current(old).revision)
-        composer.sendWithImages(old) { _, _ -> throw IllegalStateException("not stored") }!!.join() // an unsent entry
-        composer.edit(old, "half", composer.current(old).revision)
+        composer.edit(old, "", "lost words")
+        composer.send(old) { _, _ -> throw IllegalStateException("not stored") }!!.join() // an unsent entry
+        composer.edit(old, "", "half")
         val ids = composer.addImages(old, 2)
         composer.setImage(ids[0], "d0")
         val note = ComposerNote(NoteKind.FAST_ON)
@@ -131,16 +131,16 @@ class TemporaryToggleTest : TemporaryFixture() {
         assertEquals(note, moved.note)
         assertEquals("lost words", moved.unsent?.text)
         assertEquals(choice, db.sessionDao().get(tmp)!!.choice())
-        assertFalse(old in composer.keys)
+        assertFalse(composer.isProtected(old))
     }
 
     @Test
     fun toggleRefusedWhileSendIsBeingStored() = runBlocking<Unit> {
         val (vm, old) = fresh()
-        composer.edit(old, "hello", composer.current(old).revision)
+        composer.edit(old, "", "hello")
         val shown = vm.shown(NewChatState.TEMPORARY_OFF)
         val stored = CompletableDeferred<Unit>()
-        val send = composer.sendWithImages(old) { _, _ -> stored.await() }!!
+        val send = composer.send(old) { _, _ -> stored.await() }!!
         vm.shown(NewChatState.NEW)
         assertNull(vm.toggleTemporary(shown))
         assertEquals(old, vm.selected.value)

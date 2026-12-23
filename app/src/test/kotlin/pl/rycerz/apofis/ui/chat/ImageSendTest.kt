@@ -92,6 +92,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import pl.rycerz.apofis.chat.Question
 import pl.rycerz.apofis.Connected
 import pl.rycerz.apofis.api.HermesApi
 import pl.rycerz.apofis.chat.AssistantReply
@@ -188,7 +189,7 @@ class ImageSendTest {
             removed += id
         }
 
-        override fun onSendClick(): Boolean {
+        override fun onSendClick(steerRun: String?, asked: Question?): Boolean {
             sends++
             return true
         }
@@ -516,7 +517,10 @@ class ImageSendViewModelTest {
     private fun ChatViewModel.await(condition: (ChatUiState) -> Boolean): ChatUiState =
         wait { withContext(Dispatchers.Default) { state.first(condition) } }
 
-    private fun ChatViewModel.type(text: String) = onDraftChange(text, connected.composer.current(KEY).revision)
+    private fun ChatViewModel.type(text: String) = onDraftChange(connected.composer.current(KEY).draft, text)
+
+    /** The screen's Send, for the run it shows. */
+    private fun ChatViewModel.send() = onSendClick(state.value.live?.runId, state.value.answer?.question)
 
     private fun addSession() = wait {
         db.sessionDao().upsert(
@@ -606,7 +610,7 @@ class ImageSendViewModelTest {
                 .addHeader("Content-Type", "text/event-stream").build()
         }
         wait { follower.resumeAll() } // as at app start: the follower follows the runs it is told of
-        assertTrue(vm.onSendClick())
+        assertTrue(vm.send())
 
         // Settled: the follower attached to the run and its active row is gone (removed in the settling transaction).
         wait {
@@ -636,7 +640,7 @@ class ImageSendViewModelTest {
         val d = readyPhoto()
         vm.type("after this")
         vm.await { it.composer == ComposerMode.SEND_AFTER && it.draft == "after this" }
-        assertTrue(vm.onSendClick())
+        assertTrue(vm.send())
         val sent = vm.await { s -> s.items.any { it is UserMessage && it.text == "after this" } }
         val row = sent.items.filterIsInstance<UserMessage>().single { it.text == "after this" }
         assertEquals(SendState.QUEUED, row.state)
@@ -664,7 +668,7 @@ class ImageSendScreenshotTest {
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Composer(
-                    "Why does the build fail here?", ComposerMode.SEND_DISABLED, {}, { false }, {}, Modifier.align(Alignment.BottomCenter),
+                    "Why does the build fail here?", ComposerMode.SEND_DISABLED, { _, _ -> }, { false }, {}, Modifier.align(Alignment.BottomCenter),
                     images = listOf(DraftImage(1, digest(1)), DraftImage(4, null, failed = true), DraftImage(3, null), DraftImage(2, digest(2))), // the failed tile inside the frame
                 )
             }

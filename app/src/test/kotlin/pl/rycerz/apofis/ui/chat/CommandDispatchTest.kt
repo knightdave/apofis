@@ -51,6 +51,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import pl.rycerz.apofis.chat.Question
 import pl.rycerz.apofis.Connected
 import pl.rycerz.apofis.api.HermesApi
 import pl.rycerz.apofis.api.fixture
@@ -176,7 +177,10 @@ class CommandDispatchTest {
 
     private fun titled(title: String) = json(200, """{"object":"hermes.session","session":{"id":"$KEY","source":"api_server","title":"$title","pinned":false,"archived":false,"hidden":false,"started_at":1.0,"message_count":0}}""")
 
-    private fun ChatViewModel.type(text: String) = onDraftChange(text, composer().revision)
+    private fun ChatViewModel.type(text: String) = onDraftChange(composer().draft, text)
+
+    /** The screen's Send, for the run it shows. */
+    private fun ChatViewModel.send() = onSendClick(state.value.live?.runId, state.value.answer?.question)
 
     private suspend fun ChatViewModel.await(condition: (ChatUiState) -> Boolean): ChatUiState =
         withContext(Dispatchers.Default) {
@@ -185,8 +189,11 @@ class CommandDispatchTest {
 
     private suspend fun until(condition: suspend () -> Boolean) = withContext(Dispatchers.Default) { withTimeout(60_000) { while (!condition()) delay(5) } }
 
-    /** Waits until the opening request ended: the request started last owns the status line. */
-    private suspend fun ChatViewModel.opened() = until { opening?.isCompleted == true }
+    /** Waits until the opening's history fetch ended, so it holds the repository's lock no longer. */
+    private suspend fun ChatViewModel.opened() {
+        until { lines().any { it.startsWith("GET /api/sessions/$KEY/messages") } }
+        await { !it.firstLoad }
+    }
 
     private suspend fun settled() = withContext(Dispatchers.Default) { withTimeout(60_000) { connected.composer.settle() } }
 
@@ -214,7 +221,7 @@ class CommandDispatchTest {
         val vm = vm()
         photo()
         vm.type("/status now")
-        assertFalse(vm.ended { vm.onSendClick() })
+        assertFalse(vm.ended { vm.send() })
         assertEquals(ComposerNote(NoteKind.CMD_UNKNOWN, "/status"), composer().note)
         assertEquals("/status now", composer().draft)
         assertEquals(1, composer().images.size)
@@ -226,7 +233,7 @@ class CommandDispatchTest {
         session()
         val vm = vm()
         vm.type("/etc/hosts is broken")
-        assertTrue(vm.ended { vm.onSendClick() })
+        assertTrue(vm.ended { vm.send() })
         assertEquals("/etc/hosts is broken", rows().single().text)
     }
 
@@ -236,7 +243,7 @@ class CommandDispatchTest {
         val vm = vm()
         fun refused(line: String, note: ComposerNote) {
             vm.type(line)
-            assertFalse(line, vm.onSendClick())
+            assertFalse(line, vm.send())
             assertEquals(line, note, composer().note)
             assertEquals(line, composer().draft)
         }
@@ -257,7 +264,7 @@ class CommandDispatchTest {
         var started = 0
         val vm = vm(onNew = { started++ })
         vm.type("/new")
-        assertTrue(vm.onSendClick())
+        assertTrue(vm.send())
         assertEquals(1, started)
         assertEquals("", composer().draft)
     }
@@ -270,7 +277,7 @@ class CommandDispatchTest {
         val vm = vm()
         vm.await { it.live?.status == "running" }
         vm.type("/steer  go left ")
-        assertTrue(vm.ended { vm.onSendClick() })
+        assertTrue(vm.ended { vm.send() })
         val row = rows().single()
         assertEquals(PendingState.STEERED, row.state)
         assertEquals("go left", row.text)
@@ -287,7 +294,7 @@ class CommandDispatchTest {
         vm.await { it.live?.status == "running" }
         storeGate = CompletableDeferred()
         vm.type("/steer go left")
-        assertTrue(vm.onSendClick())
+        assertTrue(vm.send())
         db.activeRunDao().delete(RUN) // it ends before the insert
         storeGate!!.complete(Unit)
         settled()
@@ -305,8 +312,8 @@ class CommandDispatchTest {
         photo()
         storeGate = CompletableDeferred()
         vm.type("/queue later please")
-        assertTrue(vm.onSendClick())
-        assertFalse("a second Enter", vm.onSendClick())
+        assertTrue(vm.send())
+        assertFalse("a second Enter", vm.send())
         storeGate!!.complete(Unit)
         settled()
         val row = rows().single()
@@ -324,7 +331,7 @@ class CommandDispatchTest {
         routes["POST /v1/runs"] = json(202, """{"run_id":"run_9","status":"started","replayed":false}""")
         val vm = vm()
         vm.type("/queue now please")
-        assertTrue(vm.ended { vm.onSendClick() })
+        assertTrue(vm.ended { vm.send() })
         assertTrue(requests.single { it.target == "/v1/runs" }.body!!.utf8().contains("now please"))
     }
 
@@ -334,7 +341,7 @@ class CommandDispatchTest {
         routes["PATCH /api/sessions/$KEY"] = titled("Hello world")
         val vm = vm()
         vm.type("/title  Hello   world ")
-        assertTrue(vm.ended { vm.onSendClick() })
+        assertTrue(vm.ended { vm.send() })
         assertEquals("", composer().draft)
         assertEquals("Hello   world", JSONObject(requests.single { it.method == "PATCH" }.body!!.utf8()).getString("title"))
         vm.await { it.title == "Hello world" }
@@ -347,7 +354,7 @@ class CommandDispatchTest {
         val vm = vm()
         vm.opened()
         vm.type("/title Taken")
-        assertTrue(vm.ended { vm.onSendClick() })
+        assertTrue(vm.ended { vm.send() })
         assertEquals(ComposerNote(NoteKind.CMD_TITLE_REFUSED), composer().note)
         assertEquals("/title Taken", composer().draft)
         assertEquals("Plans", db.sessionDao().get(KEY)!!.title)
@@ -369,7 +376,7 @@ class CommandDispatchTest {
         val refresh = scope.launch { connected.repo.refreshSessions() }
         until { lines().any { it.startsWith("GET /api/sessions?") } }
         vm.type("/title Hello")
-        assertTrue(vm.onSendClick())
+        assertTrue(vm.send())
         stores.last().clear()
         assertTrue("the title still waits behind the list", writes().isEmpty())
         list.countDown()
@@ -386,9 +393,19 @@ class CommandDispatchTest {
         val vm = vm()
         vm.await { it.live != null }
         vm.type("/st")
-        assertTrue(vm.ended { vm.onCommand(Command.STOP, composer().revision, RUN) })
+        assertTrue(vm.ended { vm.onCommand(Command.STOP, RUN) })
         assertEquals("", composer().draft)
         assertEquals(1, lines().count { it.endsWith("/stop") })
+    }
+
+    /** The line was replaced under the palette row: the command would clear what it was not tapped for. */
+    @Test
+    fun aPaletteTapForAnotherLineDoesNothing() = runBlocking<Unit> {
+        session()
+        val vm = vm()
+        vm.type("my long draft")
+        assertFalse(vm.ended { vm.onCommand(Command.NEW, null) })
+        assertEquals("my long draft", composer().draft)
     }
 
     @Test
@@ -396,11 +413,11 @@ class CommandDispatchTest {
         session()
         val vm = vm()
         vm.type("/model")
-        assertTrue(vm.ended { vm.onSendClick() })
+        assertTrue(vm.ended { vm.send() })
         assertTrue(vm.await { it.sheet != null }.sheet is ChoiceSheet.Model)
         vm.closeSheet()
         vm.type("/reasoning")
-        assertTrue(vm.ended { vm.onSendClick() })
+        assertTrue(vm.ended { vm.send() })
         vm.await { it.sheet == ChoiceSheet.Reasoning }
         assertEquals("", composer().draft)
         assertTrue(rows().isEmpty())
@@ -412,7 +429,7 @@ class CommandDispatchTest {
         val vm = vm()
         for (on in listOf(true, false)) {
             vm.type("/fast")
-            assertTrue(vm.ended { vm.onSendClick() })
+            assertTrue(vm.ended { vm.send() })
             assertEquals(ComposerNote(if (on) NoteKind.FAST_ON else NoteKind.FAST_OFF), composer().note)
             assertEquals(on, db.sessionDao().get(KEY)!!.fast)
             assertEquals("", composer().draft)
@@ -426,7 +443,7 @@ class CommandDispatchTest {
         val vm = vm()
         vm.await { it.live != null }
         vm.type("about the old reply")
-        assertTrue(vm.ended { vm.onSendClick("run_0") }) // drawn for a run that has ended: queued, not steering run_1
+        assertTrue(vm.ended { vm.onSendClick("run_0", null) }) // drawn for a run that has ended: queued, not steering run_1
         assertEquals(PendingState.QUEUED, rows().single().state)
         assertTrue(lines().none { it.endsWith("/steer") })
     }
@@ -436,7 +453,7 @@ class CommandDispatchTest {
     fun steerButtonPassesItsDrawnRun() {
         val passed = CopyOnWriteArrayList<String?>()
         val actions = object : ChatActions {
-            override fun onSendClick(steerRun: String?): Boolean = passed.add(steerRun).let { false }
+            override fun onSendClick(steerRun: String?, asked: Question?): Boolean = passed.add(steerRun).let { false }
         }
         val live = LiveReply(RUN, "running", "", emptyList(), null, Connection.LIVE)
         val state = ChatUiState(KEY, "Plans", StatusLine.WORKING, emptyList(), ComposerMode.STEER, "and also", live = live)

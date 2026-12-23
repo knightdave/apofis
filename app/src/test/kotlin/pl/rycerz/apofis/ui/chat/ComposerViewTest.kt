@@ -96,7 +96,7 @@ class ComposerViewTest {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                         Composer(
                             draft, mode,
-                            onDraftChange = {
+                            onDraftChange = { _, it ->
                                 edits += it
                                 draft = it
                             },
@@ -193,9 +193,9 @@ class ComposerViewTest {
     fun doublePressSendsOnce() {
         val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
         val holder = DraftHolder(scope)
-        holder.edit("k", "hello", holder.current("k").revision)
+        holder.edit("k", "", "hello")
         var stores = 0
-        onSendHook = { holder.sendWithImages("k") { _, _ -> stores++; awaitCancellation() } != null }
+        onSendHook = { holder.send("k") { _, _ -> stores++; awaitCancellation() } != null }
         draft = "hello"
         enter = true
         show()
@@ -305,13 +305,15 @@ class ComposerViewTest {
 
     // ---- inside the chat screen ----
 
-    private var ui by mutableStateOf(ChatUiState("apofis-1", "Composer", StatusLine.IDLE, emptyList(), ComposerMode.SEND, "a", "hermes.example", draftRevision = 1))
-    private val recorded = ArrayList<Pair<String, Long>>()
+    private var ui by mutableStateOf(ChatUiState("apofis-1", "Composer", StatusLine.IDLE, emptyList(), ComposerMode.SEND, "a", "hermes.example"))
+    private val recorded = ArrayList<Pair<String, String>>() // what the edit was made on, then the new text
+    private var onEdit: (String, String) -> Unit = { _, _ -> }
 
     private fun showChat() {
         val actions = object : ChatActions {
-            override fun onDraftChange(text: String, basedOnRevision: Long) {
-                recorded += text to basedOnRevision
+            override fun onDraftChange(was: String, text: String) {
+                recorded += was to text
+                onEdit(was, text)
             }
         }
         rule.setContent {
@@ -328,15 +330,38 @@ class ComposerViewTest {
         field().performTextInputSelection(TextRange(1))
         field().performTextInput("b")
         rule.waitForIdle()
-        assertEquals(listOf("ab" to 1L), recorded)
+        assertEquals(listOf("a" to "ab"), recorded)
         assertEquals("an edit shows only once the holder has it", "a", shownText())
-        ui = ui.copy(draft = "", draftRevision = 2) // sent
+        ui = ui.copy(draft = "") // sent
         rule.waitForIdle()
         assertEquals("", shownText())
-        ui = ui.copy(draft = "put back", draftRevision = 3)
+        ui = ui.copy(draft = "put back")
         rule.waitForIdle()
         assertEquals("put back", shownText())
         assertEquals("a state change is never written back as an edit", 1, recorded.size)
+    }
+
+    /** A keyboard may edit several times before a redraw, also on a field that still shows a text already sent. */
+    @Test
+    fun editsInOneFrameAllReachTheHolderAndALateOneBringsNothingBack() {
+        val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
+        val holder = DraftHolder(scope)
+        holder.edit("k", "", "a")
+        onEdit = { was, text -> holder.edit("k", was, text) }
+        showChat()
+        focusAtEnd()
+        rule.mainClock.autoAdvance = false
+        val typing = connection()
+        rule.runOnUiThread {
+            typing.setSelection(1, 1)
+            typing.commitText("b", 1)
+            typing.commitText("c", 1)
+        }
+        assertEquals("abc", holder.current("k").draft)
+        holder.send("k") { _, _ -> } // stored; the field has not redrawn
+        rule.runOnUiThread { typing.commitText("d", 1) }
+        rule.waitUntil { holder.current("k").draft.isEmpty() && !holder.current("k").sending }
+        scope.cancel()
     }
 
     @Test

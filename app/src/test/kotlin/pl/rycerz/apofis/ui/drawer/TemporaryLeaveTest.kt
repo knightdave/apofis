@@ -434,7 +434,7 @@ class TemporaryLeaveTest : TemporaryFixture() {
         assertNull(vm.prompt.value)
         settled()
         assertEquals(open, vm.selected.value)
-        assertFalse(key in connected.composer.keys) // nothing was typed or sent into it
+        assertFalse(connected.composer.isProtected(key)) // nothing was typed or sent into it
     }
 
     @Test

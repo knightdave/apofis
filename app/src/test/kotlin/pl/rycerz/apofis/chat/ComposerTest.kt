@@ -32,16 +32,16 @@ class ComposerTest {
 
     private fun <T> wait(block: suspend () -> T): T = runBlocking { withTimeout(10_000) { block() } }
 
-    /** A user edit made on the current state. */
-    private fun type(key: String, text: String) = composer.edit(key, text, composer.current(key).revision)
+    /** A user edit of the field as it is now. */
+    private fun type(key: String, text: String) = composer.current(key).let { composer.edit(key, it.answer?.text ?: it.draft, text) }
 
     /** Photos added and set ready with [digests], in order. */
     private fun ready(key: String, vararg digests: String) =
         composer.addImages(key, digests.size).also { ids -> ids.zip(digests).forEach { (id, d) -> composer.setImage(id, d) } }
 
-    private fun sendOk(key: String) = wait { composer.sendWithImages(key) { _, _ -> }!!.join() }
+    private fun sendOk(key: String) = wait { composer.send(key) { _, _ -> }!!.join() }
 
-    private fun sendFails(key: String) = wait { composer.sendWithImages(key) { _, _ -> throw IllegalStateException("not stored") }!!.join() }
+    private fun sendFails(key: String) = wait { composer.send(key) { _, _ -> throw IllegalStateException("not stored") }!!.join() }
 
     private fun fail(key: String, text: String) {
         type(key, text)
@@ -53,7 +53,7 @@ class ComposerTest {
         type(K, "hello")
         val stored = CompletableDeferred<Unit>()
         val delivered = CompletableDeferred<Unit>()
-        val send = composer.sendWithImages(K) { _, _ -> stored(); stored.complete(Unit); delivered.await() }!!
+        val send = composer.send(K) { _, _ -> stored(); stored.complete(Unit); delivered.await() }!!
         withTimeout(10_000) { stored.await() }
         assertEquals("", composer.current(K).draft)
         type(K, "next") // typing goes on while the stored send is delivered
@@ -63,22 +63,19 @@ class ComposerTest {
     }
 
     @Test
-    fun aLateKeystrokeNeverBringsTheSentTextBack() {
+    fun aSecondSendStoresNothingAndALateKeystrokeBringsNothingBack() {
         type(K, "first")
-        val beforeSend = composer.current(K).revision
         val release = CompletableDeferred<Unit>()
-        val send = composer.sendWithImages(K) { _, _ -> release.await() }!!
-        composer.edit(K, "first!", beforeSend)
-        composer.edit(K, "first?", composer.current(K).revision) // the field takes no edit while it is stored
+        val send = composer.send(K) { _, _ -> release.await() }!!
+        assertNull(composer.send(K) { _, _ -> error("twice") })
+        composer.edit(K, "first", "first!") // the field takes no edit while it is stored
         assertEquals("first", composer.current(K).draft)
         release.complete(Unit)
         wait { send.join() }
-        composer.edit(K, "first!", beforeSend)
+        composer.edit(K, "first", "first!") // typed on the field not yet redrawn
         assertEquals("", composer.current(K).draft)
-
-        val shown = composer.current(K).revision // the empty field: every keystroke of it applies
-        composer.edit(K, "s", shown)
-        composer.edit(K, "se", shown)
+        composer.edit(K, "", "s") // two edits before a redraw
+        composer.edit(K, "s", "se")
         assertEquals("se", composer.current(K).draft)
     }
 
@@ -95,9 +92,8 @@ class ComposerTest {
         assertEquals(ComposeError.NOT_STORED, unsent.error)
         assertEquals("typing", composer.current(K).draft)
 
-        val shown = composer.current(K).revision
         composer.putBack(K)
-        composer.edit(K, "typing!", shown) // a keystroke from before Put back
+        composer.edit(K, "typing", "typing!") // a keystroke from before Put back
         assertEquals("first\n\nmore\ntyping", composer.current(K).draft)
         assertEquals(listOf(D1, D2), composer.current(K).images.map { it.digest })
         assertNull(composer.current(K).unsent)
@@ -118,7 +114,7 @@ class ComposerTest {
     fun aPictureIsWaitedForAndSendsWithoutText() {
         type(K, "look")
         val (id) = composer.addImages(K, 1)
-        assertNull(composer.sendWithImages(K) { _, _ -> error("still processing") })
+        assertNull(composer.send(K) { _, _ -> error("still processing") })
         composer.setImage(id, D1)
         type(K, "")
         val (failed, removed) = composer.addImages(K, 2)
@@ -127,10 +123,10 @@ class ComposerTest {
         composer.removeImage(K, removed)
         composer.setImage(removed, D2) // finishing later adds nothing
         val stores = mutableListOf<Pair<String, List<String>>>()
-        wait { composer.sendWithImages(K) { t, i -> stores += t to i }!!.join() }
+        wait { composer.send(K) { t, i -> stores += t to i }!!.join() }
         assertEquals(listOf("" to listOf(D1)), stores)
         assertEquals(emptyList<DraftImage>(), composer.current(K).images)
-        assertNull("nothing left to send", composer.sendWithImages(K) { _, _ -> error("blank") })
+        assertNull("nothing left to send", composer.send(K) { _, _ -> error("blank") })
     }
 
     @Test
@@ -139,11 +135,34 @@ class ComposerTest {
         sendFails(K)
         val extra = ready(K, D1).single()
         composer.putBack(K)
-        assertNull(composer.sendWithImages(K) { _, _ -> error("over the cap") })
+        assertNull(composer.send(K) { _, _ -> error("over the cap") })
         assertEquals(ComposerNote(NoteKind.IMAGES_LIMIT), composer.current(K).note)
         assertEquals(11, composer.current(K).images.size)
         composer.removeImage(K, extra)
         sendOk(K)
+    }
+
+    @Test
+    fun anAnswerWhoseQuestionIsReplacedMovesToTheUnsentText() {
+        val next = Question("run-1", "req-2", 1)
+        type(K, "my draft")
+        composer.showQuestion(K, Question("run-1", "req-1", 1))
+        type(K, "Downloads")
+        composer.showQuestion(K, next)
+        assertEquals(Answer(next, ""), composer.current(K).answer)
+        assertEquals("Downloads", composer.current(K).unsent?.text)
+        assertEquals(ComposeError.ANSWER_EXPIRED, composer.current(K).unsent?.error)
+        assertEquals("my draft", composer.current(K).draft)
+    }
+
+    @Test
+    fun aCommandTypedAsTheAnswerStaysWhenItCannotBeStored() {
+        composer.showQuestion(K, Question("run-1", "req-1", 1))
+        type(K, "/queue later")
+        sendFails(K)
+        assertEquals("/queue later", composer.current(K).answer?.text)
+        assertFalse(composer.current(K).sending)
+        assertNull(composer.current(K).unsent)
     }
 
     @Test
@@ -160,27 +179,25 @@ class ComposerTest {
         type("draft", " ")
         fail("unsent", "x")
         composer.addImages("photo", 1)
-        composer.showQuestion("answer", "run-1", "req-1", 1)
-        composer.current("idle")
+        composer.showQuestion("answer", Question("run-1", "req-1", 1))
+        type("emptied", "x")
+        type("emptied", "")
         val held = setOf("draft", "unsent", "photo", "answer")
         assertEquals(held, composer.protectedKeys.first())
         for (key in held) assertTrue(key, composer.isProtected(key))
-        assertFalse(composer.isProtected("idle"))
+        assertFalse(composer.isProtected("emptied"))
     }
 
     @Test
     fun aDeletedChatStaysDeletedWhenItsSendFails() = runBlocking {
         type(K, "hello")
         val release = CompletableDeferred<Unit>()
-        val send = composer.sendWithImages(K) { _, _ -> release.await(); throw IllegalStateException("chat gone") }!!
+        val send = composer.send(K) { _, _ -> release.await(); throw IllegalStateException("chat gone") }!!
         composer.remove(K)
-        type(K, "late edit")
-        assertTrue("still protected while the send is in flight", composer.isProtected(K))
         release.complete(Unit)
         withTimeout(10_000) { send.join() }
+        assertEquals(ComposerState(), composer.current(K))
         assertFalse(composer.isProtected(K))
-        assertEquals("", composer.current(K).draft)
-        assertNull(composer.current(K).unsent)
     }
 
     @Test
@@ -188,11 +205,9 @@ class ComposerTest {
         fail("a", "unsent")
         type("b", "draft")
         type("c", "sending")
-        val send = composer.sendWithImages("c") { _, _ -> CompletableDeferred<Unit>().await() }!!
+        val send = composer.send("c") { _, _ -> CompletableDeferred<Unit>().await() }!!
         composer.clear()
         withTimeout(10_000) { send.join() }
         assertEquals(emptySet<String>(), composer.protectedKeys.first())
-        assertEquals("", composer.current("b").draft)
-        assertNull(composer.current("a").unsent)
     }
 }

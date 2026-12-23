@@ -51,6 +51,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import pl.rycerz.apofis.chat.Question
 import pl.rycerz.apofis.api.PendingControl
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.ChatItem
@@ -107,7 +108,7 @@ class ChromeLayoutTest {
                 retried += idempotencyKey
             }
 
-            override fun onSendClick(): Boolean {
+            override fun onSendClick(steerRun: String?, asked: Question?): Boolean {
                 sendClicks++
                 return true
             }

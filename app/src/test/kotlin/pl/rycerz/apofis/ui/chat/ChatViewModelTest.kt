@@ -137,14 +137,17 @@ class ChatViewModelTest {
         .get("vm${vms.size}", ChatViewModel::class).also { vms += it }
 
     /** A user edit made on the current state, as the screen does after a redraw. */
-    private fun ChatViewModel.type(text: String) = onDraftChange(text, composer().revision)
+    private fun ChatViewModel.type(text: String) = onDraftChange(composer().draft, text)
+
+    /** The screen's Send, for the run it shows. */
+    private fun ChatViewModel.send() = onSendClick(state.value.live?.runId, state.value.answer?.question)
 
     private fun composer() = connected.composer.current(KEY)
 
     /** Unsent text in its notice, as a send that could not be stored leaves it. */
     private suspend fun unsent(text: String) {
-        connected.composer.edit(KEY, text, composer().revision)
-        connected.composer.sendWithImages(KEY) { _, _ -> throw IllegalStateException("not stored") }!!.join()
+        connected.composer.edit(KEY, composer().draft, text)
+        connected.composer.send(KEY) { _, _ -> throw IllegalStateException("not stored") }!!.join()
     }
 
     private fun json(body: String, code: Int = 200) =
@@ -241,9 +244,9 @@ class ChatViewModelTest {
         val vm = vm()
         var accepted = 0 // the screen asks for notifications on this
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.sendAccepted.collect { accepted++ } }
-        assertFalse("nothing to send", vm.onSendClick())
+        assertFalse("nothing to send", vm.send())
         vm.type("What is on my calendar?")
-        assertTrue(vm.onSendClick())
+        assertTrue(vm.send())
         val sent = vm.await { s -> s.draft.isEmpty() && s.items.any { it is UserMessage } }
         assertEquals("What is on my calendar?", (sent.items.single() as UserMessage).text)
         assertEquals(1, accepted)
@@ -256,8 +259,8 @@ class ChatViewModelTest {
         val held = holdStore()
         vm.type("fir")
         vm.type("first")
-        assertTrue(vm.onSendClick())
-        assertFalse("a second tap before the screen redraws", vm.onSendClick())
+        assertTrue(vm.send())
+        assertFalse("a second tap before the screen redraws", vm.send())
         vm.type("second") // read-only while it is sent
         held.complete(Unit)
 
@@ -274,7 +277,7 @@ class ChatViewModelTest {
         vm.await { it.live != null }
         vm.type("Also check tomorrow")
         vm.await { it.composer == ComposerMode.STEER }
-        vm.onSendClick()
+        vm.send()
 
         val steered = vm.await { s -> s.items.any { it is UserMessage && it.steered && it.state == SendState.SENT && it.text == "Also check tomorrow" } }
         assertNotNull(steered.live)
@@ -286,7 +289,7 @@ class ChatViewModelTest {
         val vm = vm() // no session row: the send is refused before anything is stored
         val held = holdStore()
         vm.type("first")
-        vm.onSendClick()
+        vm.send()
         assertEquals("first", vm.await { it.sending }.draft) // kept until it is stored
         held.complete(Unit)
 
@@ -356,7 +359,7 @@ class ChatViewModelTest {
         val vm = vm()
         val held = holdStore()
         vm.type("Remember the milk")
-        vm.onSendClick()
+        vm.send()
         vm.await { it.sending }
         store.clear() // another chat is opened before the message is stored
         held.complete(Unit)
@@ -370,7 +373,7 @@ class ChatViewModelTest {
         val vm = vm() // no session row: the send is refused
         val held = holdStore()
         vm.type("first")
-        vm.onSendClick()
+        vm.send()
         vm.await { it.sending }
         store.clear()
         held.complete(Unit)
@@ -438,7 +441,7 @@ class ChatViewModelTest {
         routes[MESSAGES] = json("""{"session_id":"$KEY","data":[{"id":10,"role":"user","content":"hello","timestamp":$now}]}""")
         val vm = vm()
         vm.await { it.items.size == 1 }
-        until { db.sessionDao().get(KEY)?.stale == false && vm.opening?.isActive == false }
+        until { db.sessionDao().get(KEY)?.stale == false }
         assertEquals("one fetch is enough", 1, fetches())
         routes[MESSAGES] = json(serverRows)
         vm().await { it.items.any { i -> i.key == "r11" } }
