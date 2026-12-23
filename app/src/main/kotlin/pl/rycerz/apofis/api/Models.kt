@@ -179,3 +179,14 @@ internal data class ModelOptionsDto(val model: String? = null, val provider: Str
 private const val MAX_NAME = 256 // ChatRepository.setChoice refuses a longer model or provider name
 
 private fun String?.usable() = this?.takeIf { it.isNotBlank() && it.length <= MAX_NAME }
+
+/** The picture add-on's ping is read twice: first this, since a newer add-on may shape everything else differently. */
+@Serializable
+internal data class PingHead(val name: String, val protocol: Long)
+
+@Serializable
+internal data class PingOffer(
+    val ready: Boolean = false,
+    @SerialName("max_bytes") val maxBytes: Long = 0,
+    val types: List<String> = emptyList(),
+)

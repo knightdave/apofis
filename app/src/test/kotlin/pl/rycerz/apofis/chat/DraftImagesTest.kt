@@ -227,7 +227,7 @@ class DraftImagesTest {
         c.convertImage = {
             calls += it
             when (it) {
-                uri(1) -> Encoded.Failed(ImageFailure.BUSY)
+                uri(1) -> Encoded.Failed(ImageFailure.UNREADABLE)
                 uri(2) -> throw IllegalStateException("decoder fault")
                 else -> Encoded.Ok(bytesOf(it))
             }

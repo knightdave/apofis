@@ -321,9 +321,8 @@ interface AgentFileDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(f: AgentFileEntity)
 
-    /** Deletes the binding only while it still holds [digest]; returns the rows deleted, 0 or 1. */
-    @Query("DELETE FROM AgentFileEntity WHERE sessionKey = :sessionKey AND messageId = :messageId AND path = :path AND digest = :digest")
-    suspend fun deleteIf(sessionKey: String, messageId: Long, path: String, digest: String): Int
+    @Query("DELETE FROM AgentFileEntity WHERE sessionKey = :sessionKey AND messageId = :messageId AND path = :path")
+    suspend fun delete(sessionKey: String, messageId: Long, path: String)
 
     @Query("SELECT digest FROM AgentFileEntity")
     suspend fun digests(): List<String>

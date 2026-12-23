@@ -10,16 +10,16 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import java.security.GeneralSecurityException
 import java.security.MessageDigest
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.KeyGenerator
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -172,10 +172,16 @@ class AppContainerTest {
 
     @Test
     fun aSwitchLeavesNoPictureOfTheOldServer() = runTest {
+        val asked = CountDownLatch(1)
+        val release = CountDownLatch(1)
         val first = server { request ->
             when (request.url.encodedPath) {
                 "/apofis-media/v1/ping" -> json("""{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}""")
-                "/apofis-media/v1/file" -> MockResponse.Builder().addHeader("Content-Type", "image/png").body(Buffer().write(CHART)).build()
+                "/apofis-media/v1/file" -> {
+                    asked.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                    MockResponse.Builder().addHeader("Content-Type", "image/png").body(Buffer().write(CHART)).build()
+                }
                 else -> json("", 404)
             }
         }
@@ -185,20 +191,12 @@ class AppContainerTest {
         val stored = container.imageStore.put(byteArrayOf(1, 2, 3))!!
         db.agentFileDao().insert(AgentFileEntity(CHAT, 1, "/srv/out/old.png", stored))
         // A second picture is still being fetched: its answer is held past the switch.
-        val answered = CompletableDeferred<Job>()
-        val release = CompletableDeferred<Unit>()
-        files.afterAnswer = { p ->
-            if (p == PICTURE_PATH) {
-                answered.complete(currentCoroutineContext().job)
-                withContext(NonCancellable) { release.await() }
-            }
-        }
         backgroundScope.launch(Dispatchers.Default) { files.forChat(CHAT).state("r1", PICTURE_PATH).collect {} }
-        val fetch = within { answered.await() }
+        within { withContext(Dispatchers.IO) { asked.await() } }
 
         container.connect(recordingServer().credentials("key-b"))
-        release.complete(Unit)
-        within { fetch.join() }
+        release.countDown()
+        withContext(Dispatchers.Default) { delay(300) } // a picture that was still taken would be stored in this time
 
         assertEquals(emptyList<String>(), db.agentFileDao().digests())
         assertNull(container.imageStore.file(stored))

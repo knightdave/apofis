@@ -78,11 +78,10 @@ class PicturesRowTest {
 
     @Test
     fun eachStatusSaysWhatIsWrong() {
-        val status = MutableStateFlow(UNKNOWN)
+        val status = MutableStateFlow(CHECKING)
         rule.setContent { Theme { PicturesSetting(status, onCheck = {}, commit = commit) } }
         row().performClick()
         for ((state, value, detail) in listOf(
-            Triple(UNKNOWN, R.string.settings_pictures_checking, null),
             Triple(CHECKING, R.string.settings_pictures_checking, null),
             Triple(READY, R.string.settings_pictures_ready, R.string.pictures_ready),
             Triple(NEEDED, R.string.settings_pictures_needed, R.string.pictures_install),
