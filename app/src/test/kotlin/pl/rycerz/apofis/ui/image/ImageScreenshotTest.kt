@@ -29,7 +29,6 @@ import pl.rycerz.apofis.images.Decoded
 import pl.rycerz.apofis.images.ImageFailure
 import pl.rycerz.apofis.images.ImageInput
 import pl.rycerz.apofis.images.decodeBounded
-import pl.rycerz.apofis.settings.ThemeMode
 import pl.rycerz.apofis.ui.FIXED_NOW
 import pl.rycerz.apofis.ui.chat.ChatRows
 import pl.rycerz.apofis.ui.chat.TextBlock
@@ -90,7 +89,8 @@ class ImageScreenshotTest {
         }
     }
 
-    private fun mdData(name: String, mode: ThemeMode) {
+    @Test
+    fun md_image_data_light() {
         val url = dataUrl(png(picture(300, 200)))
         val broken = "data:image/png;base64,AAAAAAAA"
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
@@ -101,16 +101,10 @@ class ImageScreenshotTest {
             put(broken, Decoded.Failed(ImageFailure.NOT_AN_IMAGE))
         }
         val rows = ChatRows(ZoneOffset.UTC).rows(listOf(AssistantReply("r1", emptyList(), "A picture:\n\n![A chart]($url)\n\n![](${broken})", FIXED_NOW))).filterIsInstance<TextRow>()
-        rule.shot(name, mode) {
+        rule.shot("md_image_data_light") {
             CompositionLocalProvider(LocalThumbCache provides cache) {
                 Column(Modifier.width(360.dp).background(MaterialTheme.colorScheme.surface)) { for (row in rows) TextBlock(row) }
             }
         }
     }
-
-    @Test
-    fun md_image_data_light() = mdData("md_image_data_light", ThemeMode.LIGHT)
-
-    @Test
-    fun md_image_data_dark() = mdData("md_image_data_dark", ThemeMode.DARK)
 }

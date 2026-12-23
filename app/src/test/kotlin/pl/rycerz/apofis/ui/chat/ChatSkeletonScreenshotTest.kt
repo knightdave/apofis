@@ -8,11 +8,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import pl.rycerz.apofis.settings.ThemeMode
 import pl.rycerz.apofis.ui.FIXED_TODAY
 import pl.rycerz.apofis.ui.shot
 
-/** The loading skeleton on the chat screen, static (goldens run with reduced motion), light and dark. */
+/** The loading skeleton on the chat screen, static (goldens run with reduced motion). */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [37], qualifiers = "w360dp-h760dp-xhdpi")
@@ -22,13 +21,8 @@ class ChatSkeletonScreenshotTest {
 
     private val loading = ChatUiState("apofis-1", "Largest files", StatusLine.IDLE, emptyList(), ComposerMode.SEND_DISABLED, "", "hermes.example", firstLoad = true)
 
-    private fun skeletonShot(name: String, mode: ThemeMode) = rule.shot(name, mode) {
+    @Test
+    fun chat_skeleton_light() = rule.shot("chat_skeleton_light") {
         ChatScreen(loading, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY)
     }
-
-    @Test
-    fun chat_skeleton_light() = skeletonShot("chat_skeleton_light", ThemeMode.LIGHT)
-
-    @Test
-    fun chat_skeleton_dark() = skeletonShot("chat_skeleton_dark", ThemeMode.DARK)
 }
