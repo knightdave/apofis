@@ -26,7 +26,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.platform.LocalViewConfiguration
 import android.os.SystemClock
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
@@ -162,19 +161,12 @@ internal fun ReplyFooter(
             if (pending != null) {
                 val run = live.runId // the run this block is drawn for: its answers, gate, menu and note belong to it
                 val changed = showsChanged(notes, pending, run)
-                // Double-tap protection (see [AnswerGate]): the interval counts from when this block first showed this
-                // request, or the request changed. Accepted limit: a request that waited behind a sheet or out of view
-                // accepts an answer as soon as it is revealed. A press begun before a window opened over the chat
-                // answers nothing ([Overlays]).
-                val clock = LocalAnswerClock.current
-                val settle = LocalViewConfiguration.current.doubleTapTimeoutMillis
-                val overlays = LocalOverlays.current ?: remember { Overlays() }
-                val gate = remember(run, pending.requestId, pending.executionGeneration) { AnswerGate(clock, settle, overlays) }
+                val settled = rememberSettled(run, pending.requestId, pending.executionGeneration)
                 // Another run, id or generation is a new block: a held press, an open menu or a typed answer never carries over.
                 key(run, pending.requestId, pending.executionGeneration) {
                     when (pending.kind) {
-                        "approval" -> ApprovalBlock(pending, changed, answering, gate) { id, gen, choice -> actions.onApproval(run, id, gen, choice) }
-                        "clarify" -> ClarifyBlock(pending, changed, answering, gate) { id, gen, answer -> actions.onClarify(run, id, gen, answer) }
+                        "approval" -> ApprovalBlock(pending, changed, answering, settled) { id, gen, choice -> actions.onApproval(run, id, gen, choice) }
+                        "clarify" -> ClarifyBlock(pending, changed, answering, settled) { id, gen, answer -> actions.onClarify(run, id, gen, answer) }
                         else -> UnsupportedBlock()
                     }
                 }
@@ -196,7 +188,7 @@ internal fun ReplyFooter(
     }
 }
 
-/** Monotonic milliseconds for the answer guard in [ReplyFooter]; tests provide their manual clock. */
+/** Monotonic milliseconds for [rememberSettled]; tests provide their manual clock. */
 internal val LocalAnswerClock = staticCompositionLocalOf<() -> Long> { SystemClock::uptimeMillis }
 
 /**

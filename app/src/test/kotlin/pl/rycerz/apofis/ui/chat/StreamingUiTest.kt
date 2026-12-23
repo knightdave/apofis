@@ -77,11 +77,11 @@ class StreamingUiTest {
         ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = reduceMotion, blur = false, content = content)
 
     @Composable
-    private fun Messages(items: Pair<List<ChatItem>, AssistantReply?>, live: LiveReply?, state: LazyListState = rememberLazyListState(), onRevealGrew: () -> Unit = {}) {
+    private fun Messages(items: Pair<List<ChatItem>, AssistantReply?>, live: LiveReply?, state: LazyListState = rememberLazyListState()) {
         androidx.compose.foundation.layout.Box {
             MessageList(
                 items.first, live, emptyMap(), answering = false, actions = object : ChatActions {}, onCancel = {}, onStep = {}, liveItem = items.second,
-                listState = state, contentPadding = PaddingValues(), zone = ZoneOffset.UTC, today = FIXED_TODAY, onRevealGrew = onRevealGrew,
+                listState = state, contentPadding = PaddingValues(), zone = ZoneOffset.UTC, today = FIXED_TODAY,
             )
             RunEndAnnouncer(live?.runId)
         }
@@ -110,8 +110,7 @@ class StreamingUiTest {
     fun streamedTextFollowsTheDotsInSlicesAndEndsWhole() {
         var items by mutableStateOf<Pair<List<ChatItem>, AssistantReply?>>(liveItems(""))
         var live by mutableStateOf<LiveReply?>(run("A", ""))
-        var grew = 0
-        rule.setContent { Themed { Messages(items, live, onRevealGrew = { grew++ }) } }
+        rule.setContent { Themed { Messages(items, live) } }
         frame(2)
         val long = letters.repeat(80)
         items = liveItems(long)
@@ -123,7 +122,6 @@ class StreamingUiTest {
         val first = shown("live")
         assertTrue("one slice: ${first.length}", first.isNotEmpty() && first.length < long.length && long.startsWith(first))
         assertEquals(0, dots())
-        assertTrue("revealing reports growth", grew > 0)
         items = stored(AssistantReply("live", emptyList(), long, FIXED_NOW))
         live = null
         frame()

@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -19,7 +18,6 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.unit.dp
-import pl.rycerz.apofis.BuildConfig
 import pl.rycerz.apofis.R
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 import pl.rycerz.apofis.ui.theme.Motion
@@ -41,7 +39,6 @@ fun ChatSkeleton(modifier: Modifier = Modifier) {
     val fill = ApofisTheme.colors.skeleton
     val shape = MaterialTheme.shapes.large
     val label = stringResource(R.string.chat_loading)
-    if (BuildConfig.DEBUG) SideEffect { ChromeProbe.skeletonCompositions++ }
     Column(
         modifier
             .wrapContentHeight(Alignment.Top, unbounded = true) // the bars keep their 44 dp; the caller clips what does not fit

@@ -102,7 +102,7 @@ class PendingRevealTest {
         ui = state(approval(2)) // same request id, new generation: a new request
         frames()
         rule.onNodeWithText("Hermes wants to run a command").assertIsDisplayed()
-        frames(30) // past the answer guard
+        frames(30) // past the double-tap interval
         rule.onNodeWithText("Deny").performClick()
         frames(2)
         assertEquals(listOf(Triple("ctl_1", 2L, ApprovalChoice.DENY)), choices)

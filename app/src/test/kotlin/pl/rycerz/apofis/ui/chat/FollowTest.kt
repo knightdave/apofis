@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.hasTestTag
@@ -26,6 +27,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.ChatItem
+import pl.rycerz.apofis.chat.Question
 import pl.rycerz.apofis.chat.UserMessage
 import pl.rycerz.apofis.run.Connection
 import pl.rycerz.apofis.run.LiveReply
@@ -33,7 +35,6 @@ import pl.rycerz.apofis.settings.ThemeMode
 import pl.rycerz.apofis.ui.FIXED_NOW
 import pl.rycerz.apofis.ui.FIXED_TODAY
 import pl.rycerz.apofis.ui.theme.ApofisTheme
-import pl.rycerz.apofis.ui.theme.Motion
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -72,7 +73,9 @@ class FollowTest {
     private fun show(initial: ChatUiState, index: Int = 0, reduceMotion: Boolean = true): (ChatUiState) -> Unit {
         rule.mainClock.autoAdvance = false
         var ui by mutableStateOf(initial)
-        val actions = object : ChatActions {}
+        val actions = object : ChatActions {
+            override fun onSendClick(steerRun: String?, asked: Question?): Boolean = true
+        }
         rule.setContent {
             ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = reduceMotion, blur = false) {
                 list = rememberLazyListState(index)
@@ -121,6 +124,9 @@ class FollowTest {
         set(state(live(text(2000))))
         frames(20)
         assertTrue("${distanceFromBottom()}", atBottom())
+        set(stored(2400)) // the run ends: the stored reply takes the live one's place
+        frames(3)
+        assertTrue("${distanceFromBottom()}", atBottom())
     }
 
     @Test
@@ -132,65 +138,57 @@ class FollowTest {
         set(state(live(text(900))))
         frames(3)
         assertTrue("followed again", atBottom())
-        drag(400f)
+        repeat(5) { drag(600f) } // up into the history, past the live reply
         val held = anchor()
-        for (i in 1..20) {
+        assertTrue("$held", held.first.toString().startsWith("r") || held.first.toString().startsWith("u") || held.first.toString().startsWith("d/"))
+        for (i in 1..10) {
             set(state(live(text(900 + i * 100))))
             frames()
             assertEquals("frame $i", held, anchor())
         }
-    }
-
-    @Test
-    fun theEndStaysInViewWhenTheStoredReplyReplacesTheLiveOne() {
-        val set = show(state(live(text(1200))))
-        set(stored(1600))
-        frames()
-        assertTrue(atBottom())
-        nudge(60f) // the stored rows settle and shift the list without new content
-        frames(Motion.FOLLOW_HOLD / 16)
-        assertTrue("${distanceFromBottom()}", atBottom())
-    }
-
-    @Test
-    fun aNewStoredReplyWhilePollingIsFollowed() {
-        val polling = LiveReply("run_1", "running", "", emptyList(), null, Connection.POLLING)
-        val set = show(state(polling))
-        nudge(60f)
-        set(state(polling, history + AssistantReply("r99", emptyList(), "Done", FIXED_NOW)))
-        frames(3)
-        assertTrue("${distanceFromBottom()}", atBottom())
-    }
-
-    @Test
-    fun aSendShowsTheWorkingDotsAboveTheComposer() {
-        val base = history.dropLast(1)
-        fun idle(items: List<ChatItem>) = ChatUiState("apofis-1", "Follow", StatusLine.IDLE, items, ComposerMode.SEND, "", "hermes.example")
-        val send = UserMessage("new", "My question", steered = false, timestamp = FIXED_NOW, idempotencyKey = "q1", runId = "run_1")
-        val set = show(idle(base), index = 10)
-        set(idle(base + send).copy(storedSends = 1, storedKey = "q1"))
+        val ended = history + AssistantReply("r99", emptyList(), text(1900), FIXED_NOW)
+        set(state(null, ended))
         frames(10)
-        set(state(live(""), base + send).copy(storedSends = 1, storedKey = "q1"))
+        assertEquals("the run ended", held, anchor())
+        set(state(null, ended + UserMessage("u14", "Asked at the desk", steered = false, timestamp = FIXED_NOW)))
+        frames(10)
+        assertEquals("another program wrote", held, anchor())
+    }
+
+    @Test
+    fun aRestoredPositionStays() {
+        val set = show(state(live(text(100))), index = 10)
+        val held = anchor()
+        set(state(live(text(900))))
+        frames(10)
+        assertEquals(held, anchor())
+    }
+
+    @Test
+    fun aSendScrollsDownAndACommandThatStoresNothingDoesNot() {
+        val base = history.dropLast(1)
+        fun idle(draft: String) = ChatUiState("apofis-1", "Follow", StatusLine.IDLE, base, ComposerMode.SEND, draft, "hermes.example")
+        val send = UserMessage("new", "My question", steered = false, timestamp = FIXED_NOW, idempotencyKey = "q1", runId = "run_1")
+        val set = show(idle("/model"), index = 10)
+        val held = anchor()
+        tapSend()
+        set(idle("/model").copy(items = base + UserMessage("u14", "Asked at the desk", steered = false, timestamp = FIXED_NOW)))
+        frames(10)
+        assertEquals(held, anchor())
+        set(idle("My question"))
+        frames(3)
+        tapSend()
+        set(idle("").copy(items = base + send))
+        frames(10)
+        set(state(live(""), base + send))
         frames(10)
         val dots = rule.onNode(hasContentDescription("Hermes is replying"), useUnmergedTree = true).fetchSemanticsNode()
         val composerTop = rule.onNode(hasTestTag("chat.bottom"), useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
         assertTrue(dots.positionInRoot.y + dots.size.height <= composerTop)
     }
 
-    @Test
-    fun anotherProgramsMessagesKeepTheEndButMoveNoReader() {
-        val idle = state(null, history.dropLast(1)).copy(composer = ComposerMode.SEND)
-        val set = show(idle)
-        frames(600)
-        val theirs = UserMessage("u14", "Asked at the desk", steered = false, timestamp = FIXED_NOW)
-        val reply = AssistantReply("r14", emptyList(), (1..12).joinToString("\n\n") { "Paragraph $it of the reply to the desk" }, FIXED_NOW)
-        set(idle.copy(items = idle.items + theirs + reply))
-        frames(10)
-        assertTrue(atBottom())
-        drag(600f)
-        val before = anchor()
-        set(idle.copy(items = idle.items + theirs + reply + UserMessage("u15", "One more", steered = false, timestamp = FIXED_NOW)))
-        frames(10)
-        assertEquals(before, anchor())
+    private fun tapSend() {
+        rule.onNode(hasTestTag(SEND_TAG), useUnmergedTree = true).performClick()
+        frames(3)
     }
 }

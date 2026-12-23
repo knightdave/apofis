@@ -27,7 +27,6 @@ import pl.rycerz.apofis.run.Connection
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -222,8 +221,7 @@ internal fun MessageList(
     modifier: Modifier = Modifier,
     onLink: (String) -> Unit = {},
     liveItem: AssistantReply? = null, // the live reply, under [items]
-    onRevealGrew: () -> Unit = {}, // what the run shows at the bottom grew (see below); called after the change is applied
-    onNewEnd: () -> Unit = {}, // a run became live where none was, or another program wrote (see below); called after the change is applied
+    onApplied: () -> Unit = {}, // after a change of the rows is applied, before the list measures it
 ) {
     val builder = remember(zone) { ChatRows(zone) }
     // One sideways scroll per table, shared by its slices (separate list items), by "<reply>/b<index>".
@@ -244,27 +242,9 @@ internal fun MessageList(
     } else {
         null
     }
-    // Growth at the bottom for the follow rules, per run and per part, so one part shrinking never hides another growing:
-    // a stored item added (polling shows the stored transcript), the newest stored reply's text or steps, the live text
-    // as revealed, its steps, a new pending request. A new run's first values are a baseline, not growth.
-    // A run that becomes live where the last applied composition had none is reported apart, as a new end: the list only
-    // reports it, the follower decides. So is growth with no run at all: another program wrote into the chat. A run already
-    // live in the first composition is a baseline and reports nothing.
     // Once per stored list, never per token or tick.
-    val newest = remember(items) { items.lastOrNull { it is AssistantReply } as AssistantReply? }
     val anyUnsettled = remember(items) { unsettled(items) }
-    val bottom = Bottom(
-        live?.runId, items.size, newest?.key, newest?.text?.length ?: 0, newest?.steps?.size ?: 0, liveText?.length ?: 0, liveItem?.steps?.size ?: 0, live?.pending != null,
-    )
-    val before = remember { arrayOf(bottom) } // at the last applied composition (at first, the first composition's)
-    val grewNow by rememberUpdatedState(onRevealGrew)
-    val newEndNow by rememberUpdatedState(onNewEnd)
-    SideEffect {
-        val previous = before[0]
-        val grew = bottom.grewFrom(previous)
-        if (previous.run == null && (bottom.run != null || grew)) newEndNow() else if (grew) grewNow()
-        before[0] = bottom
-    }
+    SideEffect { onApplied() }
     val stored = remember(builder, items) { builder.rows(items) }
     val streamed = if (liveItem == null) emptyList() else builder.liveRows(liveItem, liveText ?: liveItem.text)
     // No reply has actions while a run is live or unsettled.
@@ -311,23 +291,6 @@ internal fun MessageList(
     }
 }
 
-/** What the bottom shows, part by part, during [run] or with none (see [MessageList]'s growth signal). */
-private data class Bottom(
-    val run: String?,
-    val items: Int,
-    val reply: String?,
-    val replyText: Int,
-    val replySteps: Int,
-    val shown: Int,
-    val steps: Int,
-    val pending: Boolean,
-) {
-    fun grewFrom(b: Bottom) = run == b.run && (
-        items > b.items || (reply == b.reply && (replyText > b.replyText || replySteps > b.replySteps)) ||
-            shown > b.shown || steps > b.steps || (pending && !b.pending)
-        )
-}
-
 /** Whether lazy item key [key] is a row of reply [reply]: its steps, a text row or its footer. */
 private fun isRowOf(key: Any, reply: String): Boolean =
     key is String && (key == reply || key == "$reply/end" || key.startsWith("$reply/b"))
@@ -336,15 +299,8 @@ private fun isRowOf(key: Any, reply: String): Boolean =
 internal const val ANNOUNCE_MS = 1000L
 
 /**
- * One persistent, invisible 1 dp node; the chat screen places it just below the top bar, above the bar and the bottom
- * area (which hide from accessibility what is under them), so it is never covered, the expanded editor included. It
- * draws nothing and takes no touches. A polite live region the whole time; its state description exists only while it
- * says "Reply ended" (one neutral line for finished, stopped and failed), for [ANNOUNCE_MS] after a run ended: idle,
- * an empty description would still make it a screen-reader focus stop. Ended
- * means the live run id was set and is now another one or none, so run A followed directly by run B still announces A.
- * The previous id is remembered, never saved: a first composition (opening, rotation, process recreation) announces
- * nothing. Streamed text is not a live region, so TalkBack hears one line per run, not every token. The node exists the
- * whole time and only its state description changes, so Compose sends the change from this node itself.
+ * One invisible 1 dp node, a polite live region that says "Reply ended" for [ANNOUNCE_MS] when the live run id that was
+ * set changes. It has a state only meanwhile (an empty one would still be a focus stop); opening a chat says nothing.
  */
 @Composable
 internal fun RunEndAnnouncer(runId: String?, modifier: Modifier = Modifier) {
