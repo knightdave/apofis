@@ -26,6 +26,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -89,7 +90,6 @@ import pl.rycerz.apofis.sync.SendWorker
 import pl.rycerz.apofis.sync.quarantineAttemptedSends
 import pl.rycerz.apofis.sync.withRepositoryLock
 import pl.rycerz.apofis.ui.chat.onlineFlow
-import pl.rycerz.apofis.ui.connect.ConnectBack
 import pl.rycerz.apofis.ui.image.ThumbCache
 
 /**
@@ -150,7 +150,7 @@ class Connected internal constructor(
 
     // One refresh at a time per connection; asks made while one runs fold into one more after it.
     private val asks = Channel<Unit>(Channel.CONFLATED)
-    private val collector by lazy { scope.launch { for (ask in asks) refreshQuietly(liveRepo, composer) } }
+    private val collector by lazy { scope.launch { for (ask in asks) refreshQuietly(liveRepo) } }
 
     /** Asks for a quiet session refresh in the connection's scope (on return to the foreground, after a run). */
     internal fun refresh() {
@@ -163,7 +163,7 @@ class Connected internal constructor(
      * list cannot tell), then every new end is told. True while one of them is still being answered.
      */
     internal suspend fun look(): Boolean {
-        if (!liveRepo.refreshNewest()) liveRepo.refreshSessions(onCached = composer::retain)
+        if (!liveRepo.refreshNewest()) liveRepo.refreshSessions()
         return news?.tell() == true
     }
 
@@ -229,9 +229,9 @@ private val CACHED_TABLES = listOf("SessionEntity", "MessageEntity", "PendingSen
 private val ANY_CACHED_ROW = "SELECT " + CACHED_TABLES.joinToString(" OR ") { "EXISTS(SELECT 1 FROM $it)" }
 
 /** Session metadata from the server; a failure changes nothing (no send rolled back, no history evicted). */
-private suspend fun refreshQuietly(repo: ChatRepository, composer: Composer) {
+private suspend fun refreshQuietly(repo: ChatRepository) {
     try {
-        repo.refreshSessions(onCached = composer::retain)
+        repo.refreshSessions()
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
@@ -257,9 +257,6 @@ class AppContainer(
 
     /** Device connectivity, one network callback for the whole app, registered only while someone listens. */
     val online: Flow<Boolean> by lazy { app.onlineFlow().shareIn(scope, SharingStarted.WhileSubscribed(5_000), replay = 1) }
-
-    /** Back during a connect check; here so it outlives rotation. */
-    val connectBack = ConnectBack()
 
     // One database for the app's lifetime; it outlives credential changes.
     private val db by lazy(openDatabase)
@@ -363,10 +360,7 @@ class AppContainer(
     /** Test hook: reads an offered share into memory. */
     internal var readSharedItems: suspend (ShareIntent) -> Share = { readShare(app, it) }
 
-    // The one share slot, in memory only (a process death drops it). Guarded by shareLock: the version, the read job
-    // and every write of the slot.
-    private val shareLock = Any()
-    private var shareVersion = 0L
+    // The one share slot, in memory only (a process death drops it). Its monitor orders offering against the older read.
     private val shareSlot = MutableStateFlow<Share?>(null)
 
     /** The read of the newest offered share; for tests. */
@@ -377,33 +371,29 @@ class AppContainer(
     val pendingShare: StateFlow<Share?> = shareSlot.asStateFlow()
 
     /** A new share: the older read is cancelled and an unaccepted older share goes; this one shows once it is read. */
-    fun offerShare(share: ShareIntent) = synchronized(shareLock) {
-        val version = ++shareVersion
+    fun offerShare(share: ShareIntent) = synchronized(shareSlot) {
         shareJob?.cancel()
         shareSlot.value = null
         shareJob = scope.launch {
             startup.join() // the start-up sweep of decode temps must not take a live one
             val read = readSharedItems(share)
-            synchronized(shareLock) { if (shareVersion == version) shareSlot.value = read.copy(version = version) }
+            synchronized(shareSlot) {
+                ensureActive() // a newer share cancels this one under the same monitor
+                shareSlot.value = read
+            }
         }
     }
 
-    /** Cancel of the sheet that showed [version]: a newer share it did not show stays. */
-    fun cancelShare(version: Long) = synchronized(shareLock) {
-        if (shareSlot.value?.version == version) shareSlot.value = null
+    /** Cancel of the sheet that showed [share]: a newer share it did not show stays. */
+    fun cancelShare(share: Share) {
+        shareSlot.compareAndSet(share, null)
     }
 
     /**
      * One atomic step: true, and the slot emptied, only while the slot holds [token]'s share and the connection that
-     * showed it is still the current, open one. Never throws (the drawer calls it with a fresh row not yet decided).
+     * showed it is still the current, open one.
      */
-    fun claimShare(token: ShareToken): Boolean = try {
-        synchronized(shareLock) {
-            (live(token) && shareSlot.value?.version == token.version).also { if (it) shareSlot.value = null }
-        }
-    } catch (_: Exception) {
-        false
-    }
+    fun claimShare(token: ShareToken): Boolean = live(token) && shareSlot.compareAndSet(token.share, null)
 
     // The checks of tapTarget: the connection that showed the share is open, current and of the current epoch.
     private fun live(token: ShareToken): Boolean {
@@ -412,13 +402,13 @@ class AppContainer(
     }
 
     /**
-     * Accept of what the sheet showed ([token]): stores the images, then [open] (the drawer's openFreshChatIf) creates
-     * and selects a fresh chat only if [claimShare] holds and fills its draft: the text as a user edit, the images ready,
+     * Accept of what the sheet showed ([token]): stores the images, then [open] (the drawer's openFreshChatIf) opens
+     * a blank chat only if [claimShare] holds and fills its draft: the text as a user edit, the images ready,
      * one note. False with nothing changed when the share, the connection or the open chat is no longer the one shown;
      * files already stored are then unreferenced and collected later.
      */
-    suspend fun acceptShare(token: ShareToken, open: suspend (selected: String, claim: () -> Boolean, fill: suspend (String) -> Unit) -> String?): Boolean {
-        val share = shareSlot.value?.takeIf { it.version == token.version } ?: return false
+    suspend fun acceptShare(token: ShareToken, open: suspend (selected: String, claim: () -> Boolean, fill: (String) -> Unit) -> String?): Boolean {
+        val share = token.share.takeIf { shareSlot.value === it } ?: return false
         val notes = share.notes.toHashSet()
         val digests = ArrayList<String>()
         for (jpeg in share.images) {
@@ -430,7 +420,6 @@ class AppContainer(
             }
         }
         return open(token.selectedKey, { claimShare(token) }) { k ->
-            // Nothing suspends here: a cancelled caller cannot leave half a draft.
             composer.edit(k, share.text, composer.current(k).revision)
             composer.addImages(k, digests.size).zip(digests).forEach { (id, digest) -> composer.setImage(id, digest) }
             SHARE_NOTE_ORDER.firstOrNull { it in notes }?.let { composer.setNote(k, ComposerNote(it)) }
@@ -727,7 +716,7 @@ class AppContainer(
 }
 
 /** What a share sheet showed: the share's version, the connection's generation and the open chat. */
-data class ShareToken(val version: Long, val generation: Long, val selectedKey: String)
+data class ShareToken(val share: Share, val generation: Long, val selectedKey: String)
 
 /** The chat key of a notification's tap intent for [generation], or null for anything else (checked by round trip). */
 internal fun chatKey(intent: Intent?, generation: Long): String? {

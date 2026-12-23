@@ -12,10 +12,8 @@ import kotlin.coroutines.CoroutineContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.asCoroutineDispatcher
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.launch
@@ -44,8 +42,6 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.joinAll
 import androidx.lifecycle.viewModelScope
-import androidx.room.RoomDatabase
-import kotlinx.coroutines.Job
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -95,8 +91,6 @@ class DrawerViewModelTest {
     private val store = ViewModelStore()
     private val stores = CopyOnWriteArrayList<ViewModelStore>()
     private val created = CopyOnWriteArrayList<DrawerViewModel>()
-    private val graphJobs = CopyOnWriteArrayList<Job>()
-    private val followers = CopyOnWriteArrayList<RunFollower>()
 
     @Before
     fun setUp() {
@@ -114,12 +108,11 @@ class DrawerViewModelTest {
     }
 
     /** The graph under test; [queryContext], when given, runs Room's queries and invalidation checks. */
-    private fun build(queryContext: CoroutineContext? = null, query: RoomDatabase.QueryCallback? = null) {
+    private fun build(queryContext: CoroutineContext? = null) {
         db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java)
             .allowMainThreadQueries()
             .apply {
                 if (queryContext != null) setQueryCoroutineContext(queryContext)
-                if (query != null) setQueryCallback(java.util.concurrent.Executor { it.run() }.asCoroutineDispatcher(), query)
             }
             .build()
         val api = HermesApi(server.url("/").toString(), "secret-key")
@@ -147,27 +140,12 @@ class DrawerViewModelTest {
         stores.forEach { it.clear() }
         scheduler?.advanceUntilIdle() // after onTestScheduler the view models end only when that scheduler runs
         runBlocking { withTimeout(60_000) { scopes.joinAll() } } // the view models' work ends before Room closes
-        followers.forEach { it.pauseAll() }
-        runBlocking { withTimeout(10_000) { graphJobs.forEach { it.cancelAndJoin() } } }
         follower.pauseAll()
         runBlocking { withTimeout(60_000) { scope.coroutineContext.job.cancelAndJoin() } }
         db.close()
         server.close()
         Dispatchers.resetMain()
         assertFalse("a held response timed out", gaveUp.get())
-    }
-
-    /** A second graph over the same database: another window's drawer. */
-    private fun graph(): Connected {
-        val api = connected.api
-        val owner = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        graphJobs += owner.coroutineContext.job
-        lateinit var f: RunFollower
-        val queue = SendQueue(api, db, { s, r -> f.onRunStarted(s, r) }, clock::get, {})
-        val repo = ChatRepository(api, db, clock::get, queue)
-        f = RunFollower(api, db, repo, owner, delayMs = { delay(minOf(it, 20L)) })
-        followers += f
-        return Connected(connected.credentials, api, db, repo, queue, f, AtomicBoolean(true), owner, connected.composer)
     }
 
     private fun vm(
@@ -250,9 +228,8 @@ class DrawerViewModelTest {
 
     private fun confirm(vm: DrawerViewModel, victim: String) {
         vm.onDeleteRequest(victim)
-        val prompt = requireNotNull(vm.prompt.value)
-        assertEquals(victim, prompt.key)
-        vm.confirmDelete(prompt.token)
+        assertEquals(victim, vm.prompt.value?.key)
+        vm.confirmDelete()
     }
 
     /**
@@ -381,34 +358,15 @@ class DrawerViewModelTest {
     }
 
     @Test
-    fun aShareKeepsTheDraftedChatWhetherItsClaimWinsOrLoses() = runTest {
+    fun aShareLandsOnceInAnEmptyChatAndKeepsADraftedOne() = runTest {
         val vm = vm()
         val e = vm.selected.await { it != null }!!
-        connected.composer.edit(e, "typed")
         assertNull(vm.openFreshChatIf(e, { false }) { error("lost claim filled") })
-        assertEquals("a lost claim leaves no row", setOf(e), keys())
-        val k = vm.openFreshChatIf(e, { true }) { connected.composer.edit(it, "shared") }!!
+        assertEquals(e, vm.openFreshChatIf(e, { true }) { connected.composer.edit(it, "shared") }) // an untouched one is new
+        val k = vm.openFreshChatIf(e, { true }) { connected.composer.edit(it, "more") }!!
         assertEquals(k, vm.selected.value)
-        assertEquals("typed", connected.composer.current(e).draft)
-        assertEquals("shared", connected.composer.current(k).draft)
-    }
-
-    @Test
-    fun aHeldShareFillIsNeverAnotherDrawersBlank() = runTest {
-        val a = "apofis-a"
-        addSession(a, "Trip")
-        val owner = vm(a)
-        owner.selected.await { it == a }
-        val other = vm(a, graph(), ViewModelStore())
-        other.selected.await { it == a }
-        var opened: String? = null
-        val k = owner.openFreshChatIf(a, { true }) { key ->
-            opened = other.onNewChat()
-            connected.composer.edit(key, "shared")
-        }!!
-        assertNotEquals(k, opened)
-        assertEquals(setOf(a, k, opened), keys())
-        assertEquals("shared", connected.composer.current(k).draft)
+        assertEquals("shared", connected.composer.current(e).draft)
+        assertEquals("more", connected.composer.current(k).draft)
     }
 
     @Test
@@ -423,7 +381,7 @@ class DrawerViewModelTest {
         val prompt = vm.prompt.value!!
         assertEquals(PromptKind.DELETE, prompt.kind)
 
-        vm.confirmDelete(prompt.token)
+        vm.confirmDelete()
         val next = vm.selected.await { it != "apofis-a" }!!
         vm.prompt.await { it == null }
         assertNull(db.sessionDao().get("apofis-a"))
@@ -432,61 +390,20 @@ class DrawerViewModelTest {
     }
 
     @Test
-    fun deleteNeedsTheOpenPromptsToken() = runTest {
+    fun aRunThatStartsUnderTheOpenDialogShowsThereAndIsStopped() = runTest {
         addSession("apofis-a", "Trip to Lisbon")
-        addSession("apofis-b", "Bike repair")
         routes["DELETE /api/sessions/apofis-a"] = deleted("apofis-a")
-        routes["DELETE /api/sessions/apofis-b"] = deleted("apofis-b")
-        val vm = vm("apofis-a")
-        vm.rows.await { it.chats().size == 2 }
-        vm.selected.await { it == "apofis-a" }
-
-        vm.onDeleteRequest("apofis-a")
-        val forA = vm.prompt.value!!.token
-        vm.dismiss(forA)
-        assertNull(vm.prompt.value)
-        vm.onDeleteRequest("apofis-b")
-        val forB = vm.prompt.value!!
-        vm.confirmDelete(forA) // a confirmation for A while B is open
-        vm.dismiss(forA) // does not close B's dialog either
-        assertEquals(forB, vm.prompt.value)
-        assertTrue(requests.isEmpty())
-
-        vm.confirmDelete(forB.token)
-        vm.prompt.await { it == null }
-        assertEquals(listOf("DELETE /api/sessions/apofis-b"), calls())
-        assertNotNull(db.sessionDao().get("apofis-a"))
-        assertEquals("deleting another chat keeps the open one", "apofis-a", vm.selected.value)
-    }
-
-    @Test
-    fun runStartedAfterTheDialogOpenedNeedsAnotherConfirm() = runTest {
-        addSession("apofis-a", "Trip to Lisbon")
-        routes["DELETE /api/sessions/apofis-a"] = ok("""{"object":"hermes.session.deleted","id":"apofis-a","deleted":true}""")
         routes["POST /v1/runs/run_a/stop"] = ok("""{"run_id":"run_a","status":"stopping"}""")
-        routes["POST /v1/runs/run_b/stop"] = ok("""{"run_id":"run_b","status":"stopping"}""")
         val vm = vm()
         vm.rows.await { it.chats().isNotEmpty() }
         vm.onDeleteRequest("apofis-a")
-        val prompt = vm.prompt.value!!
-        assertFalse(prompt.running)
+        assertFalse(vm.prompt.value!!.running)
 
         db.activeRunDao().upsert(ActiveRunEntity("run_a", "apofis-a", null, "running", 1L))
-        db.activeRunDao().upsert(ActiveRunEntity("run_b", "apofis-a", null, "queued", 2L))
-        vm.confirmDelete(prompt.token)
-        val shown = vm.prompt.await { it?.running == true && !it.busy }!!
-        assertTrue(requests.isEmpty()) // nothing stopped or deleted before the user saw the warning
-        assertNotEquals(prompt.token, shown.token) // the warning is a new prompt
-        vm.confirmDelete(prompt.token) // the confirmation given before the warning counts for nothing
-        assertEquals(shown, vm.prompt.value)
-        assertTrue(requests.isEmpty())
-
-        vm.confirmDelete(shown.token)
+        vm.prompt.await { it?.running == true }
+        vm.confirmDelete()
         vm.prompt.await { it == null }
-        assertEquals(
-            listOf("POST /v1/runs/run_a/stop", "POST /v1/runs/run_b/stop", "DELETE /api/sessions/apofis-a"),
-            requests.map { "${it.method} ${it.target}" },
-        )
+        assertEquals(listOf("POST /v1/runs/run_a/stop", "DELETE /api/sessions/apofis-a"), calls())
     }
 
     @Test
@@ -499,7 +416,7 @@ class DrawerViewModelTest {
         vm.onDeleteRequest("apofis-a")
         val prompt = vm.prompt.value!!
         assertTrue(prompt.running)
-        vm.confirmDelete(prompt.token)
+        vm.confirmDelete()
         assertEquals(ActionError.FAILED, vm.prompt.await { it?.error != null }!!.error)
         assertTrue(requests.none { it.method == "DELETE" })
         assertTrue(db.sessionDao().get("apofis-a") != null)
@@ -514,7 +431,7 @@ class DrawerViewModelTest {
         val vm = vm()
         vm.rows.await { it.chats().isNotEmpty() }
         vm.onDeleteRequest("apofis-a")
-        vm.confirmDelete(vm.prompt.value!!.token)
+        vm.confirmDelete()
         assertEquals(ActionError.FAILED, vm.prompt.await { it?.error != null }!!.error)
         assertTrue(requests.any { it.method == "DELETE" })
         assertTrue(db.sessionDao().get("apofis-a") != null)
@@ -530,7 +447,7 @@ class DrawerViewModelTest {
         val vm = vm()
         vm.rows.await { it.chats().isNotEmpty() }
         vm.onDeleteRequest("apofis-a")
-        vm.confirmDelete(vm.prompt.value!!.token)
+        vm.confirmDelete()
         withContext(Dispatchers.Default) { withTimeout(60_000) { while (requests.none { it.method == "DELETE" }) delay(5) } }
 
         val drain = launch(Dispatchers.IO) { connected.sendQueue.drain() } // a send attempt racing the delete
@@ -554,7 +471,7 @@ class DrawerViewModelTest {
         val vm = vm()
         vm.rows.await { it.chats().any { c -> c.running } }
         vm.onDeleteRequest("apofis-a")
-        vm.confirmDelete(vm.prompt.value!!.token)
+        vm.confirmDelete()
         withContext(Dispatchers.Default) { withTimeout(60_000) { while (requests.none { it.target == "/v1/runs/run_a/stop" }) delay(5) } }
         assertTrue(isBeingDeleted("apofis-a"))
 
@@ -588,13 +505,12 @@ class DrawerViewModelTest {
         }
         drafted(vm, old)
         vm.onDeleteRequest(old)
-        val token = requireNotNull(vm.prompt.value).token
-        vm.confirmDelete(token)
+        vm.confirmDelete()
         assertEquals(ActionError.FAILED, vm.prompt.await { it?.error != null }!!.error)
         assertNotNull("a refused DELETE keeps the chat", db.sessionDao().get(old))
         assertEquals(old, vm.selected.value)
         assertEquals(listOf("DELETE /api/sessions/$old"), calls())
-        vm.confirmDelete(token)
+        vm.confirmDelete() // again, from the dialog that shows the error
         vm.prompt.await { it == null }
         val next = vm.selected.await { it != old }!!
         assertNull(db.sessionDao().get(old))
@@ -626,41 +542,6 @@ class DrawerViewModelTest {
         }
     }
 
-    /** A refresh reads every chat key and prunes the composer with it: a Delete in between lost the new chat's first keystroke. */
-    @Test
-    fun theLocalDeleteWaitsForTheRefreshThatPrunesTheComposer() = runTest {
-        val entered = CountDownLatch(1)
-        val release = CountDownLatch(1)
-        val keyReads = AtomicInteger()
-        db.close()
-        build(query = RoomDatabase.QueryCallback { sql, _ ->
-            if (sql == "SELECT * FROM SessionEntity" && keyReads.incrementAndGet() == 2) { // the refresh's second read of all rows
-                entered.countDown()
-                release.hold()
-            }
-        })
-        routes["GET /api/sessions"] = listing()
-        val vm = vm()
-        val old = vm.selected.await { it != null }!!
-        drafted(vm, old)
-        vm.onOpen()
-        try {
-            assertTrue("the refresh reached its key read", entered.await(HOLD_MS, TimeUnit.MILLISECONDS))
-            confirm(vm, old)
-            withContext(Dispatchers.Default) { delay(300) } // a named negative wait
-            assertEquals("the Delete did not wait for the refresh", old, vm.selected.value)
-        } finally {
-            release.countDown()
-        }
-        vm.prompt.await { it == null }
-        refreshDone(vm)
-        val next = vm.selected.value!!
-        assertNotEquals(old, next)
-        val drawn = connected.composer.current(next).revision // the new chat's field is drawn now
-        connected.composer.edit(next, "First keystroke", drawn)
-        assertEquals("First keystroke", connected.composer.current(next).draft)
-    }
-
     @Test
     fun archiveKeepsTheDraft() = runTest {
         addSession("apofis-a", "Trip to Lisbon")
@@ -670,13 +551,13 @@ class DrawerViewModelTest {
         vm.selected.await { it == "apofis-a" }
         vm.rows.await { it.chats().isNotEmpty() } // the sheet is built from the loaded list
         vm.onLongPress("apofis-a")
-        vm.archive(vm.prompt.value!!.token, true)
+        vm.archive(true)
         vm.selected.await { it != "apofis-a" }
         assertEquals("pack the charger", connected.composer.current("apofis-a").draft)
     }
 
     @Test
-    fun lateCompletionLeavesANewerPromptAlone() = runTest {
+    fun aBusyPromptTakesNothingElseAndShowsItsOwnFailure() = runTest {
         addSession("apofis-a", "Trip to Lisbon")
         addSession("apofis-b", "Bike repair")
         val gate = CountDownLatch(1)
@@ -685,12 +566,46 @@ class DrawerViewModelTest {
         vm.rows.await { it.chats().size == 2 }
         vm.onPin("apofis-a", true) // an accessibility action: runs at once in its own prompt
         withContext(Dispatchers.Default) { withTimeout(60_000) { while (requests.none { it.method == "PATCH" }) delay(5) } }
+        vm.pin(true)
+        vm.dismiss()
         vm.onDeleteRequest("apofis-b")
-        val forB = vm.prompt.value!!
-        assertEquals(1, vm.busyActions()) // the pin is still waiting for its answer
+        vm.onPin("apofis-b", true)
+        assertEquals("apofis-a", vm.prompt.value?.key)
         gate.countDown()
-        withContext(Dispatchers.Default) { withTimeout(60_000) { while (vm.busyActions() > 0) delay(5) } }
-        assertEquals(forB, vm.prompt.value)
+        assertEquals(PromptKind.ACTIONS, vm.prompt.await { it?.error != null }!!.kind)
+        assertEquals(listOf("PATCH /api/sessions/apofis-a"), calls())
+    }
+
+    @Test
+    fun pinMovesAChatToPinnedAndUnpinAndUnarchiveBringItBack() = runTest {
+        addSession("apofis-a", "Older", active = clock.get() / 1000.0 - 600)
+        addSession("apofis-b", "Newer")
+        var pinned = false
+        var archived = false
+        routes["PATCH /api/sessions/apofis-a"] = { request ->
+            val body = request.body!!.utf8()
+            if ("pinned" in body) pinned = "true" in body else archived = "true" in body
+            ok(
+                """{"object":"hermes.session","session":{"id":"apofis-a","source":"api_server","title":"Older","pinned":$pinned,""" +
+                    """"archived":$archived,"hidden":false,"started_at":1.0,"last_active":1.0,"message_count":2}}""",
+            )(request)
+        }
+        val vm = vm("apofis-b")
+        fun List<DrawerRow>.top() = take(2).map { (it as? DrawerRow.Header)?.label ?: (it as DrawerRow.Chat).key }
+        vm.rows.await { it.chats().size == 2 }
+        vm.onPin("apofis-a", true)
+        vm.rows.await { it.top() == listOf(GroupLabel.Pinned, "apofis-a") }
+        vm.prompt.await { it == null }
+        vm.onPin("apofis-a", false)
+        vm.rows.await { it.top() == listOf(GroupLabel.Today, "apofis-b") }
+        vm.prompt.await { it == null }
+        vm.onArchive("apofis-a", true)
+        vm.rows.await { it.shown() == setOf("apofis-b") }
+        vm.archived.await { it.any { row -> row.key == "apofis-a" } }
+        vm.prompt.await { it == null }
+        vm.onArchive("apofis-a", false) // from the Archived list
+        vm.rows.await { "apofis-a" in it.shown() }
+        vm.archived.await { it.isEmpty() }
     }
 
     @Test
@@ -737,7 +652,7 @@ class DrawerViewModelTest {
         addSession("apofis-a", "Trip to Lisbon")
         val vm = vm()
         advanceUntilIdle()
-        val k = connected.repo.createLocalSession()
+        val k = connected.repo.reuseOrCreate { true }
         connected.composer.edit(k, "Lisbon notes")
         vm.onQuery("Lisbon")
         advanceUntilIdle()

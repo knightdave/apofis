@@ -5,7 +5,6 @@ import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -47,18 +46,6 @@ class MainActivity : ComponentActivity() {
                 }
             },
         )
-        // Each Activity adds its own callback (removed with it) and enables it from the container's state, so Back
-        // cancels a connect check before any frame and after rotation. Enabled at once from the current value.
-        val connectBack = container.connectBack
-        val back = object : OnBackPressedCallback(connectBack.busy.value) {
-            override fun handleOnBackPressed() {
-                if (connectBack.cancel()) moveTaskToBack(true) // while saving: consumed, nothing happens
-            }
-        }
-        onBackPressedDispatcher.addCallback(this, back)
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) { connectBack.busy.collect { back.isEnabled = it } }
-        }
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { container.keepLooking() } }
         setContent {
             val prefs = container.preferences

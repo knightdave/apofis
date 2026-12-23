@@ -90,7 +90,7 @@ class ChoiceBodyTest {
 
     @Test
     fun aNewChatSendsNoModelFields() = runTest {
-        val key = repo.createLocalSession()
+        val key = repo.reuseOrCreate { true }
         queue.enqueue(key, "hi")
         assertEquals(buildRunBody(key, "hi"), db.pendingSendDao().rows(key).single().requestBody) // no choice
     }

@@ -240,12 +240,11 @@ abstract class TemporaryFixture {
     protected fun note(key: String) = connected.composer.current(key).note
 
     /** The bar's button for the open chat, once it shows [state]. */
-    protected suspend fun DrawerViewModel.shown(state: NewChatState): NewChat =
-        newChatButton.await { it.key != null && it.key == selected.value && it.state == state }
+    protected suspend fun DrawerViewModel.shown(state: NewChatState): NewChatState = newChatButton.await { it == state }
 
     /** A tap on the bar's toggle as it shows now for the open chat. */
     protected suspend fun DrawerViewModel.toggle(): String? =
-        toggleTemporary(newChatButton.await { it.key != null && it.key == selected.value && it.state != NewChatState.NEW })
+        toggleTemporary(newChatButton.await { it != NewChatState.NEW })
 
     protected val notDeleted = ComposerNote(NoteKind.TEMPORARY_NOT_DELETED)
 }
@@ -290,7 +289,7 @@ class TemporaryLeaveTest : TemporaryFixture() {
 
         deleted(T) // online again: the drawer's Delete removes it
         vm.onDeleteRequest(T)
-        vm.confirmDelete(vm.prompt.value!!.token)
+        vm.confirmDelete()
         vm.prompt.await { it == null }
         assertNull(db.sessionDao().get(T))
         assertEquals(A, vm.selected.value)

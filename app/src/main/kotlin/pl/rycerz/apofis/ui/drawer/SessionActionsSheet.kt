@@ -28,15 +28,15 @@ import pl.rycerz.apofis.ui.theme.ApofisDialog
 import pl.rycerz.apofis.ui.theme.ApofisSheet
 import pl.rycerz.apofis.ui.theme.SheetRow
 
-/** What the prompts can ask for, each bound to the prompt's token; [DrawerViewModel] implements it. */
+/** What the open prompt can ask for; [DrawerViewModel] implements it. */
 interface PromptActions {
-    fun openRename(token: Long) {}
-    fun openDelete(token: Long) {}
-    fun confirmRename(token: Long, title: String) {}
-    fun pin(token: Long, pinned: Boolean) {}
-    fun archive(token: Long, archived: Boolean) {}
-    fun confirmDelete(token: Long) {}
-    fun dismiss(token: Long) {}
+    fun openRename() {}
+    fun openDelete() {}
+    fun confirmRename(title: String) {}
+    fun pin(pinned: Boolean) {}
+    fun archive(archived: Boolean) {}
+    fun confirmDelete() {}
+    fun dismiss() {}
 }
 
 /** Shows the open [prompt]: the long-press sheet, the rename dialog or the delete confirmation. */
@@ -54,17 +54,15 @@ fun PromptHost(prompt: Prompt, actions: PromptActions) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SessionActionsSheet(prompt: Prompt, actions: PromptActions) {
-    val token = prompt.token
     // Busy: an action is running and its failure shows here, so the sheet cannot be dismissed until it ends.
     // The body scrolls, so the last action stays reachable in a short window.
-    ApofisSheet(onDismiss = { actions.dismiss(token) }, dismissible = !prompt.busy) {
+    ApofisSheet(onDismiss = { actions.dismiss() }, dismissible = !prompt.busy) {
         Column(Modifier.verticalScroll(rememberScrollState())) { SessionActions(prompt, actions) }
     }
 }
 
 @Composable
 private fun SessionActions(prompt: Prompt, actions: PromptActions) {
-    val token = prompt.token
     Text(
         chatTitle(prompt.key, prompt.title, prompt.readOnly),
         Modifier.padding(start = 14.dp, bottom = 8.dp).semantics { heading() },
@@ -73,36 +71,36 @@ private fun SessionActions(prompt: Prompt, actions: PromptActions) {
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
-    val enabled = !prompt.busy && !prompt.gone
+    val enabled = !prompt.busy
     if (prompt.archived) {
-        SheetRow(R.drawable.lucide_archive_arrow_up, stringResource(R.string.drawer_unarchive), { actions.archive(token, false) }, enabled = enabled)
+        SheetRow(R.drawable.lucide_archive_arrow_up, stringResource(R.string.drawer_unarchive), { actions.archive(false) }, enabled = enabled)
     } else {
         if (!prompt.readOnly) {
-            SheetRow(R.drawable.lucide_pencil, stringResource(R.string.drawer_rename), { actions.openRename(token) }, enabled = enabled)
+            SheetRow(R.drawable.lucide_pencil, stringResource(R.string.drawer_rename), { actions.openRename() }, enabled = enabled)
             if (prompt.pinned) {
-                SheetRow(R.drawable.lucide_pin_off, stringResource(R.string.drawer_unpin), { actions.pin(token, false) }, enabled = enabled)
+                SheetRow(R.drawable.lucide_pin_off, stringResource(R.string.drawer_unpin), { actions.pin(false) }, enabled = enabled)
             } else {
-                SheetRow(R.drawable.lucide_pin, stringResource(R.string.drawer_pin), { actions.pin(token, true) }, enabled = enabled)
+                SheetRow(R.drawable.lucide_pin, stringResource(R.string.drawer_pin), { actions.pin(true) }, enabled = enabled)
             }
         }
-        SheetRow(R.drawable.lucide_archive, stringResource(R.string.drawer_archive), { actions.archive(token, true) }, enabled = enabled)
+        SheetRow(R.drawable.lucide_archive, stringResource(R.string.drawer_archive), { actions.archive(true) }, enabled = enabled)
     }
     if (!prompt.readOnly) {
-        SheetRow(R.drawable.lucide_trash, stringResource(R.string.drawer_delete), { actions.openDelete(token) }, enabled = enabled, color = MaterialTheme.colorScheme.error)
+        SheetRow(R.drawable.lucide_trash, stringResource(R.string.drawer_delete), { actions.openDelete() }, enabled = enabled, color = MaterialTheme.colorScheme.error)
     }
     ErrorLine(prompt.error, Modifier.padding(start = 14.dp, top = 8.dp))
 }
 
 @Composable
 private fun RenameDialog(prompt: Prompt, actions: PromptActions) {
-    var title by rememberSaveable(prompt.token) { mutableStateOf(prompt.title) }
+    var title by rememberSaveable(prompt.key) { mutableStateOf(prompt.title) }
     ApofisDialog(
         title = stringResource(R.string.drawer_rename_title),
         confirmLabel = stringResource(R.string.drawer_save),
-        onConfirm = { actions.confirmRename(prompt.token, title) },
+        onConfirm = { actions.confirmRename(title) },
         dismissLabel = stringResource(R.string.cancel),
-        onDismiss = { actions.dismiss(prompt.token) },
-        confirmEnabled = title != prompt.title && cleanTitle(title) != null && !prompt.busy && !prompt.gone,
+        onDismiss = { actions.dismiss() },
+        confirmEnabled = title != prompt.title && cleanTitle(title) != null && !prompt.busy,
     ) {
         Column {
             OutlinedTextField(
@@ -121,11 +119,11 @@ private fun RenameDialog(prompt: Prompt, actions: PromptActions) {
 private fun DeleteDialog(prompt: Prompt, actions: PromptActions) = ApofisDialog(
     title = stringResource(R.string.drawer_delete_title),
     confirmLabel = stringResource(R.string.drawer_delete),
-    onConfirm = { actions.confirmDelete(prompt.token) },
+    onConfirm = { actions.confirmDelete() },
     dismissLabel = stringResource(R.string.cancel),
-    onDismiss = { actions.dismiss(prompt.token) },
+    onDismiss = { actions.dismiss() },
     destructive = true,
-    confirmEnabled = !prompt.busy && !prompt.gone,
+    confirmEnabled = !prompt.busy,
 ) {
     Column {
         Text(stringResource(R.string.drawer_delete_text))

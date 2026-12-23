@@ -107,7 +107,7 @@ class RenameTest {
         runBlocking {
             db.sessionDao().upsert(
                 SessionEntity(
-                    key = KEY, currentId = KEY, lineageIds = "", title = null, pinned = false, archived = false, startedAt = 1.0,
+                    key = KEY, currentId = KEY, lineageIds = "", title = null, pinned = true, archived = false, startedAt = 1.0, // pinned, so listed
                     lastActiveAt = null, messageCount = 0, preview = null, stale = false, existsOnServer = false,
                 ),
             )
@@ -139,7 +139,7 @@ class RenameTest {
     private suspend fun DrawerViewModel.rename(title: String) {
         rows.await { rows -> rows.filterIsInstance<DrawerRow.Chat>().any { it.key == KEY } }
         onRenameRequest(KEY)
-        confirmRename(prompt.value!!.token, title)
+        confirmRename(title)
         prompt.await { it == null }
     }
 
@@ -161,14 +161,14 @@ class RenameTest {
     fun theRenameDialogOffersSaveOnlyForANewTitle() {
         val confirmed = CopyOnWriteArrayList<String>()
         val actions = object : PromptActions {
-            override fun confirmRename(token: Long, title: String) {
+            override fun confirmRename(title: String) {
                 confirmed += title
             }
         }
         val stored = FACE.repeat(100) // valid on the server (100 code points), longer than this app gives
         rule.setContent {
             ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
-                PromptHost(Prompt(PromptKind.RENAME, KEY, stored, pinned = false, archived = false, running = false, token = 1), actions)
+                PromptHost(Prompt(PromptKind.RENAME, KEY, stored, pinned = false, archived = false, running = false), actions)
             }
         }
         rule.onNodeWithText("Save").assertIsNotEnabled() // unchanged
