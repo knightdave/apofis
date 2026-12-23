@@ -16,10 +16,6 @@ interface PushPolicy {
     fun distributors(c: Context): Set<String>
     fun origins(c: Context): Set<String>
     fun loopbackOrigin(c: Context): String?
-    fun recordTitle(c: Context, id: String, opMarker: String): String
-
-    /** Runs on the editor that commits the reservation of [id], so both reach the disk together or not at all. */
-    fun recordIntent(prefs: SharedPreferences, editor: SharedPreferences.Editor, id: String, title: String)
 }
 
 internal fun pushPrefs(c: Context): SharedPreferences = c.getSharedPreferences(PUSH_PREFS, Context.MODE_PRIVATE)

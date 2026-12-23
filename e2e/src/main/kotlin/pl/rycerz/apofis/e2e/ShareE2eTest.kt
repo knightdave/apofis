@@ -9,10 +9,8 @@ import org.junit.rules.TestName
 import org.junit.runner.RunWith
 
 /**
- * Milestone 4: sharing into the app (no model run, run by --m4). Each scenario connects, then runs with airplane mode on
- * (no live transport) and shares generated PNGs from this APK's own provider; it never sends and makes no request of
- * its own. The app's data is cleared before airplane mode goes off. The harness checks that exactly one
- * "ApofisShare image TOO_LARGE" line was logged.
+ * Sharing into the app. Each scenario connects, then runs with airplane mode on (no live transport) and shares generated
+ * PNGs from this APK's own provider; it never sends. The app's data is cleared before airplane mode goes off.
  */
 @RunWith(AndroidJUnit4::class)
 class ShareE2eTest {
@@ -26,15 +24,12 @@ class ShareE2eTest {
 
     @Before
     fun start() {
-        app.log("scenario ${name.methodName} starts")
-        app.scenario = name.methodName
         chat = app.connectThenOffline()
     }
 
     @After
     fun cleanUp() {
         app.clearThenOnline()
-        app.log("scenario ${name.methodName} ends")
     }
 
     /** No tile in the draft strip, whatever its state: no Remove control and no image label of any state. */
@@ -45,10 +40,10 @@ class ShareE2eTest {
 
     @Test
     fun shareTextAndImageOpensNewChat() {
-        val draft = "Draft ${app.nonce} stays"
+        val draft = "Draft stays"
         app.setField(app.composerField() ?: fail("No composer"), draft)
         app.waitFor("the draft in the composer, no tile", 10_000) { draft() == draft && noTile() }
-        val caption = "Shared ${app.nonce} caption"
+        val caption = "Shared caption"
         app.share(SMALL, caption)
         app.awaitShareSheet(caption, images = 1, failed = false, accept = true)
         app.cancelShare()

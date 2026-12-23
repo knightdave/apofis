@@ -1,4 +1,4 @@
-// End-to-end tests (tools/emulator/run-e2e.sh). A separate, self-instrumenting test APK: the tests run in their own
+// End-to-end tests (tools/emulator/run.sh). A separate, self-instrumenting test APK: the tests run in their own
 // process, so they can clear, force-stop and relaunch the app without killing themselves.
 plugins {
     alias(libs.plugins.android.test)
@@ -19,8 +19,7 @@ android {
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // No credentials here: run-e2e.sh builds and installs both APKs without the key and passes it, the URLs and
-        // the run nonce only to `am instrument -e ...` on the device. Gradle never sees the key.
+        // No credentials here: run.sh passes its private server's URLs and key to `am instrument -e ...`.
     }
 
     compileOptions {

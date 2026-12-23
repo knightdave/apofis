@@ -14,7 +14,7 @@ main() {
     [ $# -eq 4 ] || die "usage: tag-release.sh <version> <tested SHA> <expected key fingerprint> <ledger file>"
     version=$1 sha=$2 fpr=$3 ledger=$4 tag=v$1
     case $version in *[!0-9.]*) die "version $version is not X.Y.Z" ;; esac
-    printf '%s\n' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || die "version $version is not X.Y.Z"
+    printf '%s\n' "$version" | grep -Eqx '(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}' || die "version $version is not X.Y.Z"
     printf '%s\n' "$sha" | grep -Eqx '[0-9a-f]{40}' || die "$sha is not a full commit SHA"
     case $fpr in SHA256:*) ;; *) die "expected fingerprint $fpr is not SHA256:..." ;; esac
 
