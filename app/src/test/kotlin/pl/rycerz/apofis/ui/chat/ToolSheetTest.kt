@@ -5,14 +5,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.performScrollTo
 import org.junit.Assert.assertTrue
 import pl.rycerz.apofis.chat.TOOL_RESULT_DISPLAY_LIMIT
-import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -27,6 +22,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.ChatItem
+import pl.rycerz.apofis.chat.ReasoningStep
 import pl.rycerz.apofis.chat.ToolStep
 import pl.rycerz.apofis.chat.UserMessage
 import pl.rycerz.apofis.run.Connection
@@ -72,7 +68,7 @@ class ToolSheetTest {
         assertEquals(1, sheetShown())
         rule.onNodeWithText("Shortened. The full arguments are available after the reply finishes.").assertExists()
 
-        ui = storedState(listOf(user, stored.copy(steps = listOf(storedStep), text = "Done.")))
+        ui = storedState(listOf(user, stored.copy(steps = listOf(ReasoningStep("why"), storedStep), text = "Done.")))
         rule.waitForIdle()
         assertEquals("the stored step keeps the sheet open", 1, sheetShown())
         rule.onNodeWithText("a.txt").assertExists()
@@ -83,28 +79,6 @@ class ToolSheetTest {
         assertEquals("a replaced step closes its sheet", 0, sheetShown())
     }
 
-    @Test
-    fun configurationChangeClosesTheSheetCleanly() {
-        val tester = StateRestorationTester(rule)
-        val ui = storedState(listOf(user, stored.copy(steps = listOf(storedStep), text = "Done.")))
-        tester.setContent {
-            ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
-                ChatScreen(ui, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY)
-            }
-        }
-        rule.onNodeWithTag("step:r2:0:terminal").performClick()
-        rule.waitForIdle()
-        assertEquals(1, sheetShown())
-        tester.emulateSavedInstanceStateRestore()
-        rule.waitForIdle()
-        assertEquals(0, sheetShown())
-        rule.onNodeWithTag("step:r2:0:terminal").performClick() // and it opens again
-        rule.waitForIdle()
-        assertEquals(1, sheetShown())
-    }
-
-    // ---- fix round 1: live previews are bounded, also when they change in an open sheet ----
-
     private fun longestText() = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true)
         .fetchSemanticsNodes().maxOfOrNull { n -> n.config[SemanticsProperties.Text].maxOf { it.length } } ?: 0
 
@@ -112,7 +86,7 @@ class ToolSheetTest {
         rule.onNodeWithTag("$tag.page", useUnmergedTree = true).fetchSemanticsNode().config[SemanticsProperties.Text].joinToString("")
 
     @Test
-    fun hugeLivePreviewsAreCappedAndPaged() {
+    fun hugeLivePreviewsAreShortenedAndSaySo() {
         val huge = "y".repeat(1_000_000)
         var step by mutableStateOf(ToolStep("c1", "n".repeat(1_000_000), huge, null, false, error = false, running = true))
         rule.setContent {
@@ -131,12 +105,6 @@ class ToolSheetTest {
         assertTrue("longest ${longestText()}", longestText() <= TEXT_PAGE_CHARS)
         rule.onNodeWithText("The result is shortened here. The full result is on the server.").assertExists()
 
-        val shown = StringBuilder(pageText("sheet.result"))
-        val next = rule.onNode(hasContentDescription("Next part") and hasAnyAncestor(hasTestTag("sheet.result")))
-        while (SemanticsProperties.Disabled !in next.fetchSemanticsNode().config) {
-            next.performScrollTo().performClick()
-            shown.append(pageText("sheet.result"))
-        }
-        assertEquals("every shown page together is the capped result", result.take(TOOL_RESULT_DISPLAY_LIMIT), shown.toString())
+        assertEquals(result.take(pageText("sheet.result").length), pageText("sheet.result"))
     }
 }

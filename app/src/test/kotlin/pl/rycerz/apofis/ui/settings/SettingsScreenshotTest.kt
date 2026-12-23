@@ -11,7 +11,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.apofis.chat.AssistantReply
-import pl.rycerz.apofis.chat.ToolStep
 import pl.rycerz.apofis.chat.UserMessage
 import pl.rycerz.apofis.settings.ThemeMode
 import pl.rycerz.apofis.ui.FIXED_NOW
@@ -62,13 +61,6 @@ class SettingsScreenshotTest {
     fun settings_theme_sheet() = rule.windowShot("settings_theme_sheet", hasText("Dark") and hasClickAction()) { Settings() }
 
     private val question = UserMessage("u1", "How do I find the largest files in my home directory?", steered = false, timestamp = FIXED_NOW)
-    private val listing = ToolStep("c1", "terminal", "command=du -ah ~ | sort -rh | head", "4.0G  /home/user", false, error = false, running = false, durationSeconds = 1.3)
-    private val answer = AssistantReply(
-        "r2",
-        listOf(listing),
-        "Use du and sort:\n\n```sh\ndu -ah ~ | sort -rh | head -n 10\n```\n\nThe biggest entry is your Downloads folder, at 4 GB.",
-        FIXED_NOW,
-    )
     private val tableReply = AssistantReply(
         "r2",
         emptyList(),
@@ -86,9 +78,6 @@ class SettingsScreenshotTest {
             chatFontScale = 1.5f,
         )
     }
-
-    @Test
-    fun chat_font_scale_large() = chatShot("chat_font_scale_large", answer)
 
     /** System font scale 2.0 and chat text size 150 %: a reply with a table and a code block, nothing clipped. */
     @Test

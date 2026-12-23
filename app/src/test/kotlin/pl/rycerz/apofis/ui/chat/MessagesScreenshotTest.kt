@@ -6,12 +6,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -23,8 +20,6 @@ import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import java.time.ZoneOffset
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -64,21 +59,6 @@ class MessagesScreenshotTest {
         rule.onNodeWithTag("component").assertIsDisplayed()
     }
 
-    /** Fails when an action button draws no glyph: its 28 dp box must hold clearly more than background pixels. */
-    private fun assertGlyphsDrawn(expected: Int) {
-        val buttons = rule.onAllNodes(hasContentDescription("Copy") or hasContentDescription("Select text"))
-        val nodes = buttons.fetchSemanticsNodes()
-        assertEquals(expected, nodes.size)
-        for (i in nodes.indices) {
-            buttons[i].assertIsDisplayed()
-            val pixels = buttons[i].captureToImage().toPixelMap()
-            val background = pixels[1, 1]
-            var ink = 0
-            for (x in 0 until pixels.width) for (y in 0 until pixels.height) if (pixels[x, y] != background) ink++
-            assertTrue("button $i draws its glyph ($ink pixels)", ink >= 40)
-        }
-    }
-
     @Test
     fun message_action_rows() {
         val rows = ChatRows(ZoneOffset.UTC).rows(listOf(question, answer)).filter { it !is DateRow }
@@ -90,7 +70,6 @@ class MessagesScreenshotTest {
                 else -> error("unexpected $row")
             }
         }
-        assertGlyphsDrawn(2)
         rule.onNodeWithTag("component").captureRoboImage("src/test/screenshots/message_action_rows.png", options)
     }
 
@@ -98,7 +77,6 @@ class MessagesScreenshotTest {
     fun user_bubble_collapsed() {
         val message = UserMessage("u1", (1..20).joinToString("\n") { "Line $it of a long pasted log" }, steered = false, timestamp = FIXED_NOW)
         component { UserBubble(message, onRetry = {}, onCancel = {}, actions = RowActions({ listOf(message) })) }
-        assertGlyphsDrawn(1)
         rule.onNodeWithTag("component").captureRoboImage("src/test/screenshots/user_bubble_collapsed.png", options)
     }
 

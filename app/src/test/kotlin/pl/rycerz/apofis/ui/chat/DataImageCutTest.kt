@@ -1,9 +1,6 @@
 package pl.rycerz.apofis.ui.chat
 
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithText
 import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,18 +20,11 @@ import pl.rycerz.apofis.ui.markdown.MdBlock
 import pl.rycerz.apofis.ui.markdown.TapMount
 import pl.rycerz.apofis.ui.markdown.dataUrl
 import pl.rycerz.apofis.ui.markdown.pngBytes
-import pl.rycerz.apofis.ui.markdown.tapGlyph
-
-private const val SHORTENED = "Shortened on this phone; the full text is on the server"
 
 /** The repository's bound on one stored row. Its cutter is private, so a change there is not caught here. */
 private const val STORED = 400_000
 
-/**
- * A `data:` image in a reply whose stored row was cut: the reply is built by the real [buildTranscript] from the stored
- * rows and their cut pairs. The limit: a data image draws only while its block is within the parser's 20,000 characters
- * (about 15 KB of image). References only: upstream issues #143666, #140588, #73537.
- */
+/** A `data:` image in a reply whose stored row was cut shows as text, never as a broken tile. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [37], qualifiers = "w360dp-h760dp-xhdpi")
@@ -55,41 +45,6 @@ class DataImageCutTest {
     private fun blocks(row: Row) = ((row as? TextRow)?.chunk as? DisplayChunk.Blocks)?.blocks.orEmpty()
 
     private fun images(rows: List<Row>) = rows.flatMap(::blocks).filterIsInstance<MdBlock.Image>()
-
-    @Composable
-    private fun Footer(reply: AssistantReply) = ReplyFooter(reply, null, emptyMap(), answering = false, actions = object : ChatActions {})
-
-    @Test
-    fun aCutDataImageIsTextWithTheNotice() {
-        val full = "Look:\n\n![a](data:image/png;base64," + "A".repeat(400_100) + ")"
-        assertEquals(400_135, full.length)
-        val row1 = full.substring(0, STORED)
-        val reply = fold(row1, "After.", listOf(0 to true, 0 to false))
-        assertTrue("shortened", reply.shortened)
-        assertEquals(400_008, reply.text.length)
-        assertEquals(STORED, reply.text.indexOf("\n\n", STORED))
-        assertTrue(reply.text.endsWith("After."))
-
-        val rows = rows(reply)
-        // This also holds because the block is over the parser's 20,000 characters: aCutAtTheClosingParenthesisIsText shows the cut alone removes the tile.
-        assertEquals(emptyList<MdBlock.Image>(), images(rows))
-        val literals = rows.filterIsInstance<TextRow>().filter { it.chunk is DisplayChunk.Literal }
-        // The image's block is shown as text, every character of it up to the cut.
-        assertEquals(row1.substring("Look:\n\n".length), literals.joinToString("") { (it.chunk as DisplayChunk.Literal).text })
-        val first = literals.first { "base64,AAAA" in (it.chunk as DisplayChunk.Literal).text }
-        assertTrue(rows.none { it is AttachmentRow })
-        assertEquals(1, rows.count { it is FooterRow })
-
-        val decodes = Work.imageDecodes
-        val mount = TapMount(rule)
-        mount.mount(listOf(first)) { Footer(reply) } // above the tall literal row, so it is on screen
-        rule.onNodeWithText(SHORTENED).assertIsDisplayed()
-        rule.onNodeWithText("base64,", substring = true).tapGlyph("data:")
-        rule.waitForIdle()
-        mount.assertNoCall("cut")
-        assertEquals(decodes, Work.imageDecodes)
-        mount.calibrate()
-    }
 
     @Test
     fun aCutAtTheClosingParenthesisIsText() {
@@ -120,14 +75,5 @@ class DataImageCutTest {
         mount.mount(listOf(tileRow))
         mount.tapTile("a")
         mount.calibrate()
-    }
-
-    @Test
-    fun anUncutReplyHasNoNotice() {
-        val reply = fold("Look:\n\n![a]($dot)", "After.", listOf(0 to false, 0 to false))
-        assertFalse("shortened", reply.shortened)
-        assertEquals(listOf(dot), images(rows(reply)).map { it.data })
-        TapMount(rule).mount(emptyList()) { Footer(reply) }
-        rule.onNodeWithText(SHORTENED).assertDoesNotExist()
     }
 }

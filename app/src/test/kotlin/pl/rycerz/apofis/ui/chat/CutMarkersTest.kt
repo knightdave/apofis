@@ -20,7 +20,7 @@ import pl.rycerz.apofis.ui.theme.ApofisTheme
 private const val NOT_STORED = "Tool calls not stored on this phone: 3"
 private const val SHORTENED = "Shortened on this phone; the full text is on the server"
 
-/** The marks of a row stored cut to the bound (issue 16 row 4): one line per cut, none on an uncut row. */
+/** The marks of a row stored cut to the bound: one line per cut, none on an uncut row. */
 @RunWith(RobolectricTestRunner::class)
 class CutMarkersTest {
     @get:Rule
