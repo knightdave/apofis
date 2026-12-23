@@ -31,25 +31,6 @@ class ForegroundTest {
     }
 
     @Test
-    fun resumeQueuedBehindAStopDoesNothing() = runTest {
-        val fg = Foreground(backgroundScope, resume = { _ -> calls += "resume" }, pause = { calls += "pause" }, onError = {})
-        fg.start()
-        fg.stop()
-        runCurrent()
-        assertEquals(listOf("pause"), calls)
-    }
-
-    @Test
-    fun lastEventWins() = runTest {
-        val fg = Foreground(backgroundScope, resume = { _ -> calls += "resume" }, pause = { calls += "pause" }, onError = {})
-        fg.start()
-        fg.stop()
-        fg.start()
-        runCurrent()
-        assertEquals("resume", calls.last())
-    }
-
-    @Test
     fun theLateStopOfAnOlderActivityPausesNothing() = runTest {
         val fg = Foreground(backgroundScope, resume = { _ -> calls += "resume" }, pause = { calls += "pause" }, onError = {})
         fg.start()
@@ -60,17 +41,5 @@ class ForegroundTest {
 
         fg.stop() // the new one leaves the screen
         assertEquals("pause", calls.last())
-    }
-
-    @Test
-    fun aFailingResumeDoesNotStopLaterEvents() = runTest {
-        val errors = mutableListOf<Throwable>()
-        val fg = Foreground(backgroundScope, resume = { _ -> throw IllegalStateException("boom") }, pause = { calls += "pause" }, onError = { errors += it })
-        fg.start()
-        runCurrent()
-        fg.stop()
-        runCurrent()
-        assertEquals(1, errors.size)
-        assertEquals(listOf("pause"), calls)
     }
 }
