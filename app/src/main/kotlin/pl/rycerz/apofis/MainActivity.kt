@@ -35,7 +35,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val container = (application as ApofisApp).container
         handle(intent, fresh = savedInstanceState == null) // a recreated activity must not reopen a tapped chat
-        // The activity's own lifecycle: Apofis has one activity, and no foreground service keeps streams alive.
+        // The activity's own lifecycle: Apofis has one activity (two for a moment, see Foreground), and no foreground
+        // service keeps streams alive.
         lifecycle.addObserver(
             LifecycleEventObserver { _, event ->
                 when (event) {
@@ -96,7 +97,7 @@ class MainActivity : ComponentActivity() {
         val share = shareGate(intent, fresh)
         when {
             share != null -> container.offerShare(share) // read now, while the grant lasts; shown in a sheet until accepted
-            gate(intent, fresh, packageName) -> lifecycleScope.launch { container.openChat(intent) } // only a chat of the current connection
+            gate(intent, fresh, packageName) -> container.scope.launch { container.openChat(intent) } // only a chat of the current connection; outlives this activity
             else -> return
         }
         setIntent(Intent(this, MainActivity::class.java)) // handed over once: a later reader sees a plain start

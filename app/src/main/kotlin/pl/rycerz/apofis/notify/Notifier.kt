@@ -128,7 +128,7 @@ class Notifier(
     private val prefs: SharedPreferences,
     private val db: AppDatabase,
     private val generation: () -> Long,
-    private val visibleChat: () -> String?,
+    private val isVisible: (key: String) -> Boolean,
     scope: CoroutineScope,
 ) : NoticeSink {
     private val nm = context.getSystemService(NotificationManager::class.java)
@@ -350,7 +350,7 @@ class Notifier(
         return s to (order == 0)
     }
 
-    private fun showable(e: NoticeStateEntity, title: String?) = title != null && visibleChat() != e.sessionKey && allowed(Notice.valueOf(e.notice))
+    private fun showable(e: NoticeStateEntity, title: String?) = title != null && !isVisible(e.sessionKey) && allowed(Notice.valueOf(e.notice))
 
     /** A finish: posted, then its order written with the removal of its row; a suppressed one is consumed first. */
     private suspend fun finish(e: NoticeStateEntity, replay: Boolean) {

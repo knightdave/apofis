@@ -12,6 +12,7 @@ import androidx.room.withTransaction
 import androidx.work.WorkManager
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
@@ -297,21 +298,22 @@ class AppContainer(
     fun epoch(): Long = connectionEpoch(app)
 
     val notifyPrefs: SharedPreferences = app.getSharedPreferences(NOTIFY_PREFS, Context.MODE_PRIVATE)
-    private val visibleChat = MutableStateFlow<Pair<Long, String>?>(null) // (epoch of its graph, key)
-    val notifier by lazy { Notifier(app, notifyPrefs, db, ::epoch, { visibleChat.value?.takeIf { it.first == epoch() }?.second }, scope) }
+    private val visibleChats = ConcurrentHashMap<Any, Pair<Long, String>>() // by the activity's lifecycle: (epoch of its graph, key)
+    val notifier by lazy { Notifier(app, notifyPrefs, db, ::epoch, { key -> epoch() to key in visibleChats.values }, scope) }
 
     /**
      * From the UI: [key]'s chat screen of the graph built under [generation] is shown in a started activity ([shown])
      * or no longer is. Showing it cancels its notification, in the notifier's lane: nothing here waits for disk or the
-     * notification service. A late callback of an old graph never touches the new one's chat of the same key.
+     * notification service. A late callback of an old graph never touches the new one's chat of the same key. Each activity
+     * has its own entry, [by] its lifecycle: two overlap when the system starts the app again, in any order.
      */
-    fun chatShown(generation: Long, key: String, shown: Boolean) {
+    fun chatShown(generation: Long, key: String, shown: Boolean, by: Any) {
         if (shown) {
             if (generation != epoch()) return // an old graph's chat starting late
-            visibleChat.value = generation to key
+            visibleChats[by] = generation to key
             notifier.cancel(key, generation)
         } else {
-            visibleChat.compareAndSet(generation to key, null)
+            visibleChats.remove(by, generation to key)
         }
     }
 

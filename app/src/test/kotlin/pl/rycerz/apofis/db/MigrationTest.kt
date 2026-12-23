@@ -228,7 +228,7 @@ class MigrationTest {
             shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
             ensureChannels(app)
             val nm = app.getSystemService(NotificationManager::class.java)
-            val notifier = Notifier(app, app.getSharedPreferences("migrate-notify", Context.MODE_PRIVATE), db, { 3L }, { null }, backgroundScope)
+            val notifier = Notifier(app, app.getSharedPreferences("migrate-notify", Context.MODE_PRIVATE), db, { 3L }, { false }, backgroundScope)
             notifier.replayOutbox(3)
             val shown = nm.activeNotifications.single()
             assertEquals("apofis-a", shown.tag)

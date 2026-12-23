@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,12 +25,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import pl.rycerz.apofis.db.AppDatabase
 import pl.rycerz.apofis.db.NoticeOutboxEntity
 import pl.rycerz.apofis.db.SessionEntity
+import pl.rycerz.apofis.db.openAppDatabase
 import pl.rycerz.apofis.notify.Notice
 import pl.rycerz.apofis.notify.chatUri
 import pl.rycerz.apofis.settings.CredentialStore
@@ -97,19 +100,45 @@ class OpenChatIntentTest {
     @Test
     fun shownChatCancelsAndSuppresses() = runTest {
         post("apofis-a")
-        container.chatShown(container.epoch(), "apofis-a", true)
+        container.chatShown(container.epoch(), "apofis-a", true, this@OpenChatIntentTest)
         container.notifier.idle()
         assertTrue(nm.activeNotifications.isEmpty())
         post("apofis-a", "run_2", started = 2)
         assertTrue(nm.activeNotifications.isEmpty())
 
-        container.chatShown(container.epoch(), "apofis-b", false) // another chat's screen going away changes nothing
+        container.chatShown(container.epoch(), "apofis-b", false, this@OpenChatIntentTest) // another chat's screen going away changes nothing
         post("apofis-a", "run_3", started = 3)
         assertTrue(nm.activeNotifications.isEmpty())
 
-        container.chatShown(container.epoch(), "apofis-a", false) // the activity stopped
+        container.chatShown(container.epoch(), "apofis-a", false, this@OpenChatIntentTest) // the activity stopped
         post("apofis-a", "run_4", started = 4)
         assertEquals(1, nm.activeNotifications.size)
+    }
+
+    @Test
+    fun aStoppingActivityLeavesTheChatAnotherOneShows() = runTest {
+        val old = Any()
+        val new = Any()
+        for ((run, order) in listOf(listOf(old, new), listOf(new, old)).withIndex()) { // the old one may load its chat last
+            order.forEach { container.chatShown(container.epoch(), "apofis-a", true, it) }
+            container.chatShown(container.epoch(), "apofis-a", false, old)
+            post("apofis-a", "run_$run", started = run + 1L)
+            assertTrue(nm.activeNotifications.isEmpty())
+            container.chatShown(container.epoch(), "apofis-a", false, new)
+        }
+        post("apofis-a", "run_9", started = 9)
+        assertEquals(1, nm.activeNotifications.size)
+    }
+
+    @Test
+    fun aTapOutlivesTheActivityThatTookIt() {
+        val chats = (app as ApofisApp).container
+        val stored = openAppDatabase(app) // the application's own file
+        runBlocking { stored.sessionDao().upsert(db.sessionDao().get("apofis-a")!!) }
+        stored.close()
+        Robolectric.buildActivity(MainActivity::class.java, view(chatUri(chats.epoch(), "apofis-a"))).create().destroy()
+        repeat(300) { if (chats.chatToOpen.value == null) Thread.sleep(10) }
+        assertEquals(chats.epoch() to "apofis-a", chats.chatToOpen.value)
     }
 
     @Test
@@ -117,13 +146,13 @@ class OpenChatIntentTest {
         val old = container.epoch()
         container.connect(Credentials("https://a.example/", "key-a"))
         session("apofis-a")
-        container.chatShown(container.epoch(), "apofis-a", true)
-        container.chatShown(old, "apofis-a", false) // the old route disposing late
+        container.chatShown(container.epoch(), "apofis-a", true, this@OpenChatIntentTest)
+        container.chatShown(old, "apofis-a", false, this@OpenChatIntentTest) // the old route disposing late
         post("apofis-a", "run_9", started = 9)
         assertTrue(nm.activeNotifications.isEmpty()) // still suppressed: the new graph's chat is on screen
 
-        container.chatShown(container.epoch(), "apofis-a", false)
-        container.chatShown(old, "apofis-a", true) // the old route starting late
+        container.chatShown(container.epoch(), "apofis-a", false, this@OpenChatIntentTest)
+        container.chatShown(old, "apofis-a", true, this@OpenChatIntentTest) // the old route starting late
         post("apofis-a", "run_10", started = 10)
         assertEquals(1, nm.activeNotifications.size)
     }

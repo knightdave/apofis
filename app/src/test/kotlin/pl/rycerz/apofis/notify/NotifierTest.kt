@@ -68,7 +68,7 @@ class NotifierTest {
     @After
     fun tearDown() = db.close()
 
-    private fun TestScope.start(): Notifier = Notifier(app, prefs, db, { gen }, { visible }, backgroundScope).also { notifier = it }
+    private fun TestScope.start(): Notifier = Notifier(app, prefs, db, { gen }, { it == visible }, backgroundScope).also { notifier = it }
 
     private suspend fun chat(key: String, hidden: Boolean = false) = db.sessionDao().upsert(
         SessionEntity(key, key, "", "Chat $key", pinned = false, archived = false, startedAt = 1.0, lastActiveAt = null, messageCount = 0, preview = null, stale = false, existsOnServer = true, hidden = hidden),
@@ -257,7 +257,7 @@ class NotifierTest {
         notifier = Notifier(app, prefs, db, { gen }, {
             accepted.countDown()
             release.await(10, TimeUnit.SECONDS)
-            null
+            false
         }, backgroundScope)
         notifier.notice(A, "run_a", 1, Notice.FINISHED, "run:run_a", gen, replay = false)
         withContext(Dispatchers.IO) { accepted.await(10, TimeUnit.SECONDS) }
@@ -665,7 +665,7 @@ class NotifierTest {
     @Test
     fun stoppedLaneFailsWaitersInsteadOfHanging() = runTest {
         val lane = CoroutineScope(Job())
-        notifier = Notifier(app, prefs, db, { gen }, { visible }, lane)
+        notifier = Notifier(app, prefs, db, { gen }, { it == visible }, lane)
         db.activeRunDao().upsert(ActiveRunEntity("run_a", A, null, "waiting_for_approval", 1))
         val hold = CompletableDeferred<Unit>()
         notifier.beforePost = { hold.await() }
