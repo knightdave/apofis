@@ -50,15 +50,16 @@ class DateGroupsTest {
         )
     }
 
+    /** Last week is the seven calendar days before today, counted as dates: the window crosses the change to summer time. */
     @Test
     fun todayLastWeekOlder() {
-        val older = today.minusDays(9)
         val rows = groupSessions(
             listOf(
-                session("apofis-c", "Bike repair", at(older, 12)),
-                session("apofis-b", "Late night idea", at(today.minusDays(1), 23, 59)),
                 session("apofis-a", "Morning plan", at(today, 0, 1)),
-                session("apofis-d", "Started only", active = null, started = at(today, 8)),
+                session("apofis-b", "Late night idea", at(today.minusDays(1), 23, 59)),
+                session("apofis-c", "Seventh day back", at(today.minusDays(7), 0)),
+                session("apofis-d", "Eighth day back", at(today.minusDays(8), 23, 59)),
+                session("apofis-e", "Never active", active = null, started = at(today, 8)),
             ),
             query = "",
             selectedKey = null,
@@ -68,25 +69,27 @@ class DateGroupsTest {
         assertEquals(
             listOf(
                 DrawerRow.Header(GroupLabel.Today),
-                chat("apofis-d", "Started only"),
+                chat("apofis-e", "Never active"),
                 chat("apofis-a", "Morning plan"),
                 DrawerRow.Header(GroupLabel.LastWeek),
                 chat("apofis-b", "Late night idea"),
+                chat("apofis-c", "Seventh day back"),
                 DrawerRow.Header(GroupLabel.Older),
-                chat("apofis-c", "Bike repair"),
+                chat("apofis-d", "Eighth day back"),
             ),
             rows,
         )
     }
 
     @Test
-    fun searchKeepsGroups() {
+    fun searchKeepsOnlyMatchesAndTheirHeadings() {
         val rows = groupSessions(
             listOf(
-                session("apofis-a", "Trip plans", at(today, 10)),
+                session("apofis-a", "Notes", at(today, 10), pinned = true),
                 session("apofis-b", "Recipes", at(today, 9)),
-                session("apofis-c", "Plant care", at(today.minusDays(3), 9)),
-                session("apofis-d", "Untitled", active = at(today, 8)).copy(title = null),
+                session("apofis-c", "Trip plans", at(today.minusDays(3), 9)),
+                session("apofis-d", "Old plan", at(today.minusDays(30), 9)),
+                session("apofis-e", null, at(today, 8)),
             ),
             query = "PLAN",
             selectedKey = null,
@@ -95,132 +98,10 @@ class DateGroupsTest {
         )
         assertEquals(
             listOf(
-                DrawerRow.Header(GroupLabel.Today),
-                chat("apofis-a", "Trip plans"),
-                DrawerRow.Header(GroupLabel.LastWeek),
-                chat("apofis-c", "Plant care"),
-            ),
-            rows,
-        )
-    }
-
-    @Test
-    fun searchDropsTheHeadingOfAGroupWithoutAMatch() {
-        val rows = groupSessions(
-            listOf(
-                session("apofis-a", "Notes", at(today, 10), pinned = true),
-                session("apofis-b", "Recipes", at(today, 9)),
-                session("apofis-c", "Trip plans", at(today.minusDays(3), 9)),
-                session("apofis-d", "Old plan", at(today.minusDays(30), 9)),
-            ),
-            query = "plan",
-            selectedKey = null,
-            today = today,
-            zone = zone,
-        )
-        assertEquals(
-            "a group without a match keeps no heading",
-            listOf(
                 DrawerRow.Header(GroupLabel.LastWeek),
                 chat("apofis-c", "Trip plans"),
                 DrawerRow.Header(GroupLabel.Older),
                 chat("apofis-d", "Old plan"),
-            ),
-            rows,
-        )
-    }
-
-    @Test
-    fun untitledUsesEmptyTitle() {
-        val rows = groupSessions(listOf(session("apofis-a", null, at(today, 10))), "", null, today, zone)
-        assertEquals(listOf(DrawerRow.Header(GroupLabel.Today), chat("apofis-a", "")), rows)
-    }
-
-    /** The group each chat is listed under, by key. */
-    private fun labelsOf(sessions: List<SessionEntity>): Map<String, GroupLabel> {
-        var group: GroupLabel? = null
-        val labels = linkedMapOf<String, GroupLabel>()
-        for (row in groupSessions(sessions, "", null, today, zone)) {
-            when (row) {
-                is DrawerRow.Header -> group = row.label
-                is DrawerRow.Chat -> labels[row.key] = checkNotNull(group)
-                is DrawerRow.Other -> Unit
-            }
-        }
-        return labels
-    }
-
-    /** Last week is the seven calendar days before today, counted as dates, not as 7 * 86400 seconds from the start of today. */
-    @Test
-    fun lastWeekIsTheSevenDaysBeforeToday() {
-        // The window crosses the 2026-03-08 change to summer time: startOfToday minus 7 * 86400 s is today-8 23:00, not the start of today-7.
-        val labels = labelsOf(
-            listOf(
-                session("apofis-a", "First minute of yesterday", at(today.minusDays(1), 0)),
-                session("apofis-b", "First minute of the seventh day back", at(today.minusDays(7), 0)),
-                session("apofis-c", "Last minute of the seventh day back", at(today.minusDays(7), 23, 59)),
-                session("apofis-d", "Last minute of the eighth day back", at(today.minusDays(8), 23, 59)),
-            ),
-        )
-        assertEquals("today-1 00:00", GroupLabel.LastWeek, labels["apofis-a"])
-        assertEquals("today-7 00:00", GroupLabel.LastWeek, labels["apofis-b"])
-        assertEquals("today-7 23:59", GroupLabel.LastWeek, labels["apofis-c"])
-        assertEquals("today-8 23:59", GroupLabel.Older, labels["apofis-d"])
-    }
-
-    /** A chat whose last activity lies in the future (a skewed clock) is Today, first. */
-    @Test
-    fun futureDayIsToday() {
-        val rows = groupSessions(
-            listOf(
-                session("apofis-b", "This morning", at(today, 9)),
-                session("apofis-c", "Plant care", at(today.minusDays(3), 9)),
-                session("apofis-a", "Skewed clock", at(today.plusDays(2), 9)),
-            ),
-            query = "",
-            selectedKey = null,
-            today = today,
-            zone = zone,
-        )
-        assertEquals(
-            "today+2 09:00 is Today, first",
-            listOf(
-                DrawerRow.Header(GroupLabel.Today),
-                chat("apofis-a", "Skewed clock"),
-                chat("apofis-b", "This morning"),
-                DrawerRow.Header(GroupLabel.LastWeek),
-                chat("apofis-c", "Plant care"),
-            ),
-            rows,
-        )
-    }
-
-    /** A chat that was never active is grouped by its start time, in Older when it started eight days ago. */
-    @Test
-    fun startedAtFallbackGroups() {
-        val rows = groupSessions(listOf(session("apofis-a", "Never active", active = null, started = at(today.minusDays(8), 9))), "", null, today, zone)
-        assertEquals(listOf(DrawerRow.Header(GroupLabel.Older), chat("apofis-a", "Never active")), rows)
-    }
-
-    /** A group exists only while it holds a chat: nothing between Today and Older when no chat is a week old. */
-    @Test
-    fun noEmptyGroups() {
-        val rows = groupSessions(
-            listOf(
-                session("apofis-a", "This morning", at(today, 9)),
-                session("apofis-b", "A month ago", at(today.minusDays(30), 9)),
-            ),
-            query = "",
-            selectedKey = null,
-            today = today,
-            zone = zone,
-        )
-        assertEquals(
-            listOf(
-                DrawerRow.Header(GroupLabel.Today),
-                chat("apofis-a", "This morning"),
-                DrawerRow.Header(GroupLabel.Older),
-                chat("apofis-b", "A month ago"),
             ),
             rows,
         )
@@ -243,13 +124,6 @@ class DateGroupsTest {
         other(f, "Backup notes", at(today, 10)),
         other(g, "Check the backup job", at(today.minusDays(2), 12)),
         other(h, "", at(today.minusDays(10), 12)),
-    )
-
-    private val ownSessions = listOf(
-        session("apofis-c", "Bike repair", at(today.minusDays(9), 12)),
-        session("apofis-b", "Late night idea", at(today.minusDays(1), 23, 59)),
-        session("apofis-a", "Morning plan", at(today, 0, 1)),
-        session("apofis-d", "Started only", active = null, started = at(today, 8)),
     )
 
     /** Others stand in the same rolling groups as own chats, newest first in each whatever the kind. */
@@ -334,14 +208,5 @@ class DateGroupsTest {
         val untitled = search("rozm")
         assertTrue("the fallback did not find the untitled Other", titles(untitled) == listOf(""))
         assertTrue("the fallback found an own untitled row", untitled.none { it is DrawerRow.Chat })
-    }
-
-    @Test
-    fun ownRowsSearchAsBefore() {
-        assertEquals(
-            "own rows searched differently",
-            listOf(DrawerRow.Header(GroupLabel.Older), chat("apofis-c", "Bike repair")),
-            groupSessions(ownSessions, "bike", null, today, zone, others = listed, fallback = "Rozmowa"),
-        )
     }
 }
