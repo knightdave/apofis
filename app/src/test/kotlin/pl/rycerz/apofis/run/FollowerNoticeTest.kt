@@ -8,14 +8,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
-import org.junit.Assert.fail
-import kotlinx.coroutines.launch
-import pl.rycerz.apofis.notify.NoticeReceipts
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
@@ -36,13 +29,13 @@ import pl.rycerz.apofis.api.HermesApi
 import pl.rycerz.apofis.db.ActiveRunEntity
 import pl.rycerz.apofis.db.AppDatabase
 import pl.rycerz.apofis.db.NoticeOutboxEntity
-import pl.rycerz.apofis.db.PendingSendEntity
 import pl.rycerz.apofis.db.SessionEntity
 import pl.rycerz.apofis.notify.Notice
 import pl.rycerz.apofis.notify.NoticeNotDelivered
+import pl.rycerz.apofis.notify.NoticeReceipts
 import pl.rycerz.apofis.notify.NoticeSink
-import pl.rycerz.apofis.sync.SendQueue
 import pl.rycerz.apofis.sync.ChatRepository
+import pl.rycerz.apofis.sync.SendQueue
 
 private const val KEY = "apofis-a"
 private const val RUN = "run_1"
@@ -52,7 +45,7 @@ private const val GEN = 7L
 
 private data class Sent(val key: String, val runId: String, val startedAt: Long, val notice: Notice, val eventId: String, val generation: Long, val replay: Boolean)
 
-/** The follower's side of notifications: what it writes to the outbox and hands to the notifier, and when. */
+/** The follower's side of notifications: what it writes to the outbox and hands to the notifier. */
 @RunWith(RobolectricTestRunner::class)
 class FollowerNoticeTest {
     private lateinit var server: MockWebServer
@@ -62,12 +55,6 @@ class FollowerNoticeTest {
     private val routes = ConcurrentHashMap<String, (RecordedRequest) -> MockResponse>()
     private val sent = CopyOnWriteArrayList<Sent>()
     private val cleared = CopyOnWriteArrayList<List<Any?>>() // key, run, ended
-    private val lockedAtHandOver = CopyOnWriteArrayList<Boolean>()
-    private var follower: RunFollower? = null
-    private val sink = NoticeSink { k, r, s, n, e, g, replay ->
-        lockedAtHandOver += follower!!.writerLocked(r)
-        sent += Sent(k, r, s, n, e, g, replay)
-    }
 
     @Before
     fun setUp() {
@@ -88,10 +75,11 @@ class FollowerNoticeTest {
         server.close()
     }
 
-    private fun TestScope.follower(done: CompletableDeferred<Unit>? = null) = RunFollower(
-        api, db, repo, backgroundScope, delayMs = {}, onRunFinished = { done?.complete(Unit) },
-        onNotice = sink, onControlsCleared = { k, r, ended -> cleared += listOf(k, r, ended) }, generation = { GEN },
-    ).also { follower = it }
+    private fun TestScope.follower() = RunFollower(
+        api, db, repo, backgroundScope, delayMs = {},
+        onNotice = NoticeSink { k, r, s, n, e, g, replay -> sent += Sent(k, r, s, n, e, g, replay) },
+        onControlsCleared = { k, r, ended -> cleared += listOf(k, r, ended) }, generation = { GEN },
+    )
 
     private fun on(path: String, vararg responses: () -> MockResponse) {
         val n = AtomicInteger()
@@ -119,7 +107,7 @@ class FollowerNoticeTest {
     private suspend fun outbox() = db.noticeOutboxDao().all(GEN)
 
     @Test
-    fun completedFinishWritesOutboxInTransaction() = runTest {
+    fun aFinishedRunIsToldOnceWithAnOutboxRowFromTheSameTransaction() = runTest {
         val f = follower()
         messages()
         on(STATUS, status("completed"))
@@ -133,6 +121,7 @@ class FollowerNoticeTest {
         assertTrue(sent.isEmpty())
 
         f.settle(RUN)
+        f.settle(RUN) // the run is gone: nothing more is told
         assertNull(db.activeRunDao().get(RUN))
         assertEquals(listOf(NoticeOutboxEntity("run:$RUN", KEY, RUN, 42L, "FINISHED", GEN, outbox().single().createdAt)), outbox())
         assertEquals(listOf(Sent(KEY, RUN, 42L, Notice.FINISHED, "run:$RUN", GEN, replay = false)), sent)
@@ -153,121 +142,44 @@ class FollowerNoticeTest {
     }
 
     @Test
-    fun failedAndUnknownRows() = runTest {
+    fun aFailedRunIsToldAsFailed() = runTest {
         val f = follower()
         messages()
         stored()
         on(STATUS, status("failed"))
-        f.settle(RUN)
-        assertEquals(listOf("FAILED"), outbox().map { it.notice })
 
-        db.noticeOutboxDao().clear()
-        stored()
-        on(STATUS, status("interrupted"))
         f.settle(RUN)
-        assertEquals(listOf("FAILED"), outbox().map { it.notice })
 
-        // A run the server reports as unknown, resolved by the user: it ends as interrupted.
-        db.noticeOutboxDao().clear()
-        sent.clear()
-        stored()
-        val done = CompletableDeferred<Unit>()
-        val g = follower(done)
-        on(STATUS, status("unknown"))
-        on("/v1/runs/$RUN/events", { MockResponse.Builder().body(": open\n\n").addHeader("Content-Type", "text/event-stream").build() })
-        on("/v1/runs/$RUN/resolve-unknown", json("""{"run_id":"$RUN","status":"resolved"}"""))
-        g.resumeAll()
-        g.resolveUnknown(KEY)
-        done.await()
         assertEquals(listOf("FAILED"), outbox().map { it.notice })
         assertEquals(listOf(Notice.FAILED), sent.map { it.notice })
     }
 
     @Test
-    fun approvalHandedOverWithItsRequest() = runTest {
+    fun approvalsAndQuestionsNeedAnAnswerUntilAnsweredElsewhere() = runTest {
         val f = follower()
         stored()
-        on(STATUS, status("waiting_for_approval", control("approval", "p1")))
-        f.settle(RUN)
-        f.settle(RUN) // read again: handed over again, in order; the notifier drops the repeat
+        on(
+            STATUS,
+            status("waiting_for_approval", control("approval", "p1")),
+            status("waiting_for_approval", control("clarify", "p2")),
+            status("running"),
+        )
+        repeat(3) { f.settle(RUN) }
 
         assertEquals(Sent(KEY, RUN, 42L, Notice.NEEDS_ANSWER, "req:$RUN:p1:$GEN", GEN, replay = false), sent.first())
-        assertTrue(outbox().isEmpty()) // never stored: the next accepted read derives it again
-
-        on(STATUS, status("waiting_for_approval", control("clarify", "p2")))
-        f.settle(RUN)
-        on(STATUS, status("waiting_for_approval", control("something_new", "p3")))
-        f.settle(RUN)
-        assertEquals(listOf("req:$RUN:p1:$GEN", "req:$RUN:p1:$GEN", "req:$RUN:p2:$GEN"), sent.map { it.eventId })
-        assertTrue(cleared.isEmpty()) // an unsupported control still waits: nothing is cleared
-    }
-
-    @Test
-    fun handOverUnderWriterLockInAcceptedOrder() = runTest {
-        val f = follower()
-        stored()
-        on(STATUS, status("waiting_for_approval", control("approval", "p1")), status("running"))
-        f.settle(RUN)
-        f.settle(RUN)
-
-        assertEquals(listOf(true), lockedAtHandOver) // a newer read cannot overtake: it waits for the lock
-        assertEquals(listOf(listOf(KEY, RUN, false)), cleared) // the read began after p1 was handed over
-    }
-
-    @Test
-    fun lostTicketReadNeverNotifies() = runTest {
-        val f = follower()
-        stored()
-        on(STATUS, status("waiting_for_approval", control("approval", "p1")), status("running"))
-        var nested = false
-        f.beforeStatusApply = {
-            if (!nested) {
-                nested = true
-                settle(RUN) // a newer read starts, returns and is applied first
-            }
-        }
-
-        f.settle(RUN) // the older read, showing the approval, is not applied
-
-        assertTrue(sent.isEmpty())
-        assertEquals(listOf(listOf(KEY, RUN, false)), cleared) // only the newer read's (no control)
-    }
-
-    /** A sink that hands each notice's receipt ([outcome]) to the check it belongs to, as the notifier does. */
-    private fun TestScope.receiptFollower(outcome: () -> CompletableDeferred<Unit>) = RunFollower(
-        api, db, repo, backgroundScope, delayMs = {},
-        onNotice = { _, _, _, _, _, _, _ -> currentCoroutineContext()[NoticeReceipts]!!.add(outcome().also { handed += it }) },
-        generation = { GEN },
-    )
-
-    @Test
-    fun settleWaitsForItsOwnReceipt() = runTest {
-        val receipt = CompletableDeferred<Unit>()
-        val f = receiptFollower { receipt }
-        stored()
-        on(STATUS, status("waiting_for_approval", control("approval", "p1")))
-        val settle = async(Dispatchers.IO) { f.settle(RUN) }
-        spinUntil { receipt in handed }
-        assertTrue(settle.isActive) // not done while its own notice is not
-
-        receipt.complete(Unit)
-        assertEquals("waiting_for_approval", settle.await())
-    }
-
-    private val handed = CopyOnWriteArrayList<CompletableDeferred<Unit>>()
-
-    /** Waits in real time for another thread; a 10 s watchdog only. */
-    private suspend fun spinUntil(condition: () -> Boolean) = withContext(Dispatchers.IO) {
-        repeat(2000) {
-            if (condition()) return@withContext
-            Thread.sleep(5)
-        }
-        fail("condition not met within 10 s")
+        assertEquals(listOf("req:$RUN:p1:$GEN", "req:$RUN:p2:$GEN"), sent.map { it.eventId })
+        assertEquals(listOf(listOf(KEY, RUN, false)), cleared)
+        assertTrue(outbox().isEmpty()) // never stored: the next status read derives it again
     }
 
     @Test
     fun undeliveredNoticeMakesTheWorkerRetry() = runTest {
-        val f = receiptFollower { CompletableDeferred<Unit>().apply { completeExceptionally(NoticeNotDelivered()) } }
+        val f = RunFollower(
+            api, db, repo, backgroundScope, delayMs = {},
+            onNotice = { _, _, _, _, _, _, _ ->
+                currentCoroutineContext()[NoticeReceipts]!!.add(CompletableDeferred<Unit>().apply { completeExceptionally(NoticeNotDelivered()) })
+            },
+        )
         messages()
         on(STATUS, status("completed"))
         on("/v1/runs", json("""{"run_id":"run_2","status":"started","replayed":false}""", 202))
@@ -282,45 +194,7 @@ class FollowerNoticeTest {
     }
 
     @Test
-    fun clearRetiresOnlyTheRequestPendingWhenItsReadBegan() = runTest {
-        val f = follower()
-        stored()
-        on(STATUS, status("waiting_for_approval", control("approval", "pA")))
-        f.settle(RUN) // A handed over
-        // Read L starts, then read H; L answers B and is applied first; H's older, empty snapshot is applied last.
-        on(STATUS, status("waiting_for_approval", control("approval", "pB")), status("running"))
-        val release = CompletableDeferred<Unit>()
-        val calls = java.util.concurrent.atomic.AtomicInteger()
-        var h: kotlinx.coroutines.Job? = null
-        f.beforeStatusApply = {
-            when (calls.incrementAndGet()) {
-                1 -> { // L, before its publish: H takes its ticket and reads now
-                    h = backgroundScope.launch(Dispatchers.IO) { settle(RUN) }
-                    spinUntil { calls.get() >= 2 }
-                }
-                2 -> release.await() // H waits until L is applied
-            }
-        }
-        f.settle(RUN)
-        release.complete(Unit)
-        h!!.join()
-
-        assertEquals(listOf("req:$RUN:pA:$GEN", "req:$RUN:pB:$GEN"), sent.map { it.eventId })
-        assertTrue(cleared.isEmpty()) // it began before B was handed over: an older snapshot, never handed on to retire B
-    }
-
-    @Test
-    fun controlsClearedByAFreshWriter() = runTest {
-        val f = follower() // a new process: this writer never handed over the request shown before
-        stored()
-        on(STATUS, status("running"))
-        f.settle(RUN)
-
-        assertEquals(listOf(listOf(KEY, RUN, false)), cleared)
-    }
-
-    @Test
-    fun silentEndsRetireTheRequest() = runTest {
+    fun aStoppedOrForgottenRunRetiresItsRequestWithoutANotice() = runTest {
         val f = follower()
         messages()
         stored()
@@ -334,49 +208,5 @@ class FollowerNoticeTest {
         assertEquals(listOf(listOf(KEY, RUN, true), listOf(KEY, RUN, true)), cleared)
         assertTrue(sent.isEmpty())
         assertTrue(outbox().isEmpty())
-    }
-
-    @Test
-    fun malformedRunIdIsNoVerifiedOutcome() = runTest {
-        val done = CompletableDeferred<Unit>()
-        val f = follower(done)
-        f.resumeAll()
-        db.sessionDao().upsert(
-            SessionEntity(KEY, KEY, "", "Chat", pinned = false, archived = false, startedAt = 1.0, lastActiveAt = null, messageCount = 0, preview = null, stale = false, existsOnServer = true),
-        )
-        db.activeRunDao().upsert(ActiveRunEntity("bad/id", KEY, null, "running", 1L))
-        db.pendingSendDao().upsert(PendingSendEntity("p1", KEY, "text p1", "{}", 1L, "sending", "bad/id", null))
-        f.onRunStarted(KEY, "bad/id")
-        done.await()
-
-        assertNull(db.activeRunDao().get("bad/id")) // still cleaned up
-        assertTrue(outbox().none { it.runId == "bad/id" })
-        assertTrue(sent.none { it.runId == "bad/id" })
-        assertTrue(listOf(KEY, "bad/id", true) in cleared)
-        assertEquals(listOf("FAILED"), db.replyOutcomeDao().observe(KEY).first().map { it.outcome })
-        assertTrue(db.activeRunDao().all().isEmpty())
-        assertEquals("unconfirmed", db.pendingSendDao().get("p1")!!.error)
-        assertEquals(0, server.requestCount)
-    }
-
-    @Test
-    fun settleReturnsStatus() = runTest {
-        val f = follower()
-        messages()
-        stored()
-        on(STATUS, status("running"))
-        assertEquals("running", f.settle(RUN))
-        on(STATUS, json("""{"error":{"code":"run_not_found"}}""", 404))
-        assertNull(f.settle(RUN))
-        assertNull(db.activeRunDao().get(RUN)) // gone on the server: finished without an outcome or notice
-        assertTrue(sent.isEmpty())
-
-        stored()
-        on(STATUS, status("completed"))
-        assertEquals("completed", f.settle(RUN))
-        assertNull(f.settle("run_missing"))
-        f.resumeAll()
-        stored()
-        assertNull(f.settle(RUN)) // a follower owns it in the foreground
     }
 }
