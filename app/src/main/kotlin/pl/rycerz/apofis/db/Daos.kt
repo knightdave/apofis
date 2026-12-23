@@ -85,6 +85,13 @@ interface SessionDao {
     @Query("UPDATE SessionEntity SET startedAt = :at WHERE `key` = :key AND " + PRISTINE)
     suspend fun restamp(key: String, at: Double): Int
 
+    /** The send queue's marks around creating a chat on the server: each changes only what it names, so a choice made meanwhile stays. */
+    @Query("UPDATE SessionEntity SET createStarted = 1 WHERE `key` = :key")
+    suspend fun setCreateStarted(key: String)
+
+    @Query("UPDATE SessionEntity SET existsOnServer = 1, title = :title WHERE `key` = :key")
+    suspend fun setCreated(key: String, title: String?)
+
     /** The models this phone's chats were set to, each once, by the latest activity of a chat that has it. */
     @Query(
         "SELECT model, provider FROM SessionEntity WHERE model IS NOT NULL AND provider IS NOT NULL" +

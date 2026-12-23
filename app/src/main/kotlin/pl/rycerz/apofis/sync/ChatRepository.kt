@@ -104,7 +104,7 @@ data class ListRead(val stamp: Long, val rows: List<SessionListing>)
  * The only data source of the UI. The server transcript is the truth; Room caches it next to the user's unsent
  * messages. Sync calls fetch everything first and write once, so an [ApiError] leaves the cache untouched.
  * Every mutating call holds one lock across its fetch and write, so a slow call never undoes a later one. What needs no
- * server (a new chat, the temporary toggle, the delete of a never-sent chat) takes none: one transaction each.
+ * server (a new chat, the temporary toggle, a chat's choice, the delete of a never-sent chat) takes none: one transaction each.
  * [sendQueue] is needed only by [send], [cancelSend] and [retrySend].
  * [active] turns false when the app switches servers: mutating calls then throw IllegalStateException("closed") and
  * sync calls return without touching rows, each checked inside the lock before every request and first write.
@@ -264,12 +264,14 @@ class ChatRepository(
                     }
                     db.withTransaction {
                         if (!active()) return@withTransaction
-                        val rows = visible.distinctBy { it.key }
+                        val chosen = sessionDao.all().associate { it.key to it.choice() } // [changeChoice] can be newer than [cached]
+                        fun SessionEntity.asChosen() = chosen[key]?.let(::with) ?: this
+                        val rows = visible.distinctBy { it.key }.map { it.asChosen() }
                         if (evict) sessionDao.replaceServerSessions(rows) else sessionDao.upsertAll(rows)
                         // A hidden chat survives only while the DAO keeps it for unsent work; its transcript goes at once.
                         for (row in hidden) {
                             if (sessionDao.get(row.key) == null) continue
-                            sessionDao.upsert(row)
+                            sessionDao.upsert(row.asChosen())
                             sessionDao.deleteMessages(row.key)
                             sessionDao.deleteReplyOutcomes(row.key)
                         }
@@ -659,23 +661,22 @@ class ChatRepository(
 
     /**
      * Applies [change] to the chat's stored model choice on this phone only (no server call); sends stored from now on
-     * carry it, and a [send] started after this call waits for it. The read and the write are one critical section
-     * (under the choice lock, then the repository lock), so two changes never undo each other, whoever makes them, and
-     * one Room transaction, so a chat deleted meanwhile (the local [deleteNeverSent] takes no lock) is not written back.
+     * carry it, and a [send] started after this call waits for it. The read and the write are one Room transaction, so two
+     * changes never undo each other, whoever makes them, and a chat deleted meanwhile is not written back. It waits for no
+     * request: what writes a chat's row after one ([refreshSessions], the send that creates the chat) keeps the choice of then.
      * A name over [MAX_CHOICE_CHARS] is refused (IllegalArgumentException): the size margins of a send assume it. A
      * missing chat is left alone.
      */
     suspend fun changeChoice(sessionKey: String, change: (ChatModel) -> ChatModel) {
         requireAppKey(sessionKey)
         choiceChanges.withLock {
-            lock.withLock {
+            db.withTransaction {
                 ensureOpen()
-                db.withTransaction {
-                    val session = sessionDao.get(sessionKey) ?: return@withTransaction
-                    val choice = change(session.choice())
-                    requireShortNames(choice)
-                    sessionDao.upsert(session.copy(model = choice.model, provider = choice.provider, reasoning = choice.reasoning, fast = choice.fast))
-                }
+                val session = sessionDao.get(sessionKey) ?: return@withTransaction
+                val choice = change(session.choice())
+                requireShortNames(choice)
+                sessionDao.upsert(session.with(choice))
+                ensureOpen()
             }
         }
     }
@@ -784,6 +785,9 @@ private fun delivers(p: PendingSendEntity, m: UserMessage): Boolean {
 private fun String.digestList(): List<String> = split(',').filter { it.isNotEmpty() }
 
 private fun requireAppKey(sessionKey: String) = require(!isReservedId(sessionKey)) { "reserved session id" }
+
+private fun SessionEntity.with(choice: ChatModel): SessionEntity =
+    copy(model = choice.model, provider = choice.provider, reasoning = choice.reasoning, fast = choice.fast)
 
 private fun SessionEntity.lineage(): List<String> = lineageIds.split(',').filter { it.isNotEmpty() }
 
