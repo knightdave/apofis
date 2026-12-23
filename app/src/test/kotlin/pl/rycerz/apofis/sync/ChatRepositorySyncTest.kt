@@ -129,7 +129,7 @@ class ChatRepositorySyncTest {
     }
 
     @Test
-    fun filtersToAppSessions() = runTest {
+    fun listsWhatCanBeOpened() = runTest {
         respond(
             page(
                 sessionJson("apofis-m", source = "matrix"),
@@ -143,7 +143,7 @@ class ChatRepositorySyncTest {
             ),
         )
         repo.refreshSessions()
-        assertEquals(setOf("api_1_x", "apofis-a"), repo.sessions().first().map { it.key }.toSet())
+        assertEquals(setOf("apofis-m", "apofis-c", "api_1_x", "apofis-a"), repo.sessions().first().map { it.key }.toSet())
     }
 
     @Test
