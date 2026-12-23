@@ -1,6 +1,8 @@
 package pl.rycerz.apofis.ui.settings
 
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -31,36 +33,16 @@ class NotificationsScreenshotTest {
     val rule = createComposeRule()
 
     @Composable
-    private fun Settings(push: PushState) = SettingsScreen(
-        serverUrl = "https://hermes.example:8642/",
-        themeMode = ThemeMode.SYSTEM,
-        dynamicColor = true,
-        pureBlack = false,
-        blur = false,
-        chatFontScale = 1f,
-        enterToSend = false,
-        haptics = true,
-        versionName = "0.1.0",
-        notifications = { NotificationsRow(NotificationsUi(ALLOWED, push, null)) {} },
-        onConnection = {},
-        onThemeMode = {},
-        onDynamicColor = {},
-        onPureBlack = {},
-        onBlur = {},
-        onChatFontScale = {},
-        onEnterToSend = {},
-        onHaptics = {},
-        onLicenses = {},
-        onBack = {},
-        scrollState = rememberScrollState(Int.MAX_VALUE), // scrolled to the end: the Notifications and About cards
-    )
-
-    @Composable
     private fun OnSheet(test: TestPushResult) =
         NotificationsSheet(NotificationsUi(ALLOWED, ON, test), onTest = {}, onRetry = {}, onTurnOff = {}, onSystemSettings = {}, onDismiss = {})
 
     @Test
-    fun settings_notifications_off_light() = rule.shot("settings_notifications_off_light", ThemeMode.LIGHT) { Settings(PushState.Off) }
+    fun settings_notifications_off_light() = rule.shot(
+        "settings_notifications_off_light",
+        ThemeMode.LIGHT,
+        // Scrolled to the end: the Notifications and About cards.
+        act = { rule.onNode(hasScrollAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 100_000f) } },
+    ) { StoredSettings({ NotificationsRow(NotificationsUi(ALLOWED, PushState.Off, null)) {} }) }
 
     @Test
     fun settings_notifications_sheet() =

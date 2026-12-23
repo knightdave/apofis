@@ -24,16 +24,13 @@ data class ApofisColors(
     val success: Color,
     val warning: Color,
     val muted: Color, // the faintest text tone on the page
-    val subtitle: Color, // app bar status line when idle
     val sectionTitle: Color,
     val selectedRow: Color,
     val bubbleFill: Color,
     val timelineFill: Color,
     val timelineStrong: Color,
     val timelineBody: Color,
-    val timelineMuted: Color,
     val timelineConnector: Color,
-    val timelineOutline: Color, // a field's idle border on the timeline fill (the clarify answer)
     val codeFill: Color,
     val codeHeaderFill: Color,
     val codeLabel: Color,
@@ -170,16 +167,13 @@ internal fun apofisColors(scheme: ColorScheme, dark: Boolean): ApofisColors {
         success = if (dark) Color(0xFF81C784) else Color(0xFF2E7D32),
         warning = readableOn(readableOn(readableOn(warning, page, on, 3.0), cardFill, on, 3.0), timelineFill, on, 3.0),
         muted = muted,
-        subtitle = muted,
         sectionTitle = on.at(0.8f, page),
         selectedRow = scheme.primary.at(0.12f, page),
         bubbleFill = scheme.primary.at(if (dark) 0.15f else 0.08f, page),
         timelineFill = timelineFill,
         timelineStrong = scheme.secondary.at(0.9f, timelineFill),
         timelineBody = timelineBody,
-        timelineMuted = timelineBody,
         timelineConnector = scheme.secondary.at(0.35f, timelineFill),
-        timelineOutline = readableOn(scheme.outline, timelineFill, on, 3.0), // the page's outline, raised to 3:1 here
         codeFill = scheme.surfaceContainer.at(0.8f, page),
         codeHeaderFill = codeHeaderFill,
         codeLabel = on.at(0.7f, codeHeaderFill),

@@ -1,11 +1,11 @@
 package pl.rycerz.apofis.ui.connect
 
+import pl.rycerz.apofis.ui.theme.BackBar
 import androidx.compose.runtime.remember
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import pl.rycerz.apofis.ui.theme.wash
 import pl.rycerz.apofis.ui.theme.ApofisDialog
-import pl.rycerz.apofis.ui.theme.ApofisIconButton
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -34,8 +34,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -92,19 +90,7 @@ fun ConnectScreen(vm: ConnectViewModel, onBack: (() -> Unit)?) {
     }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {},
-                navigationIcon = {
-                    if (onBack != null) {
-                        ApofisIconButton(onClick = onBack, contentDescription = stringResource(R.string.back)) {
-                            Icon(painterResource(R.drawable.lucide_arrow_left), contentDescription = null, Modifier.size(20.dp))
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-            )
-        },
+        topBar = { BackBar("", onBack) },
     ) { padding ->
         Column(
             Modifier

@@ -1,6 +1,7 @@
 package pl.rycerz.apofis.ui.settings
 
-import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -12,7 +13,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.UserMessage
-import pl.rycerz.apofis.settings.ThemeMode
 import pl.rycerz.apofis.ui.FIXED_NOW
 import pl.rycerz.apofis.ui.FIXED_TODAY
 import pl.rycerz.apofis.ui.chat.ChatActions
@@ -32,33 +32,9 @@ class SettingsScreenshotTest {
     @get:Rule
     val rule = createComposeRule()
 
-    @Composable
-    private fun Settings() = SettingsScreen(
-        serverUrl = "https://hermes.example:8642/",
-        themeMode = ThemeMode.SYSTEM,
-        dynamicColor = true,
-        pureBlack = false,
-        blur = false,
-        chatFontScale = 1f,
-        enterToSend = false,
-        haptics = true,
-        versionName = "0.1.0",
-        notifications = {},
-        onConnection = {},
-        onThemeMode = {},
-        onDynamicColor = {},
-        onPureBlack = {},
-        onBlur = {},
-        onChatFontScale = {},
-        onEnterToSend = {},
-        onHaptics = {},
-        onLicenses = {},
-        onBack = {},
-        themeSheetOpen = true,
-    )
-
     @Test
-    fun settings_theme_sheet() = rule.windowShot("settings_theme_sheet", hasText("Dark") and hasClickAction()) { Settings() }
+    fun settings_theme_sheet() =
+        rule.windowShot("settings_theme_sheet", hasText("Dark") and hasClickAction(), act = { rule.onNodeWithText("Theme").performClick() }) { StoredSettings() }
 
     private val question = UserMessage("u1", "How do I find the largest files in my home directory?", steered = false, timestamp = FIXED_NOW)
     private val tableReply = AssistantReply(

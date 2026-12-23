@@ -145,7 +145,7 @@ private fun Title(state: ChatUiState, onOpenConnection: () -> Unit, onRetryLoad:
             )
         }
         val (icon, text, color) = when (state.status) {
-            StatusLine.IDLE -> if (state.readOnly) Triple(R.drawable.lucide_lock, stringResource(R.string.chat_read_only), ApofisTheme.colors.subtitle) else Triple(null, state.host, ApofisTheme.colors.subtitle)
+            StatusLine.IDLE -> if (state.readOnly) Triple(R.drawable.lucide_lock, stringResource(R.string.chat_read_only), ApofisTheme.colors.muted) else Triple(null, state.host, ApofisTheme.colors.muted)
             StatusLine.WORKING -> Triple(null, stringResource(R.string.chat_status_working), scheme.primary)
             StatusLine.QUEUED -> Triple(null, stringResource(R.string.chat_status_queued), scheme.primary)
             StatusLine.OFFLINE -> Triple(R.drawable.lucide_wifi_off, stringResource(R.string.chat_status_offline), scheme.error)

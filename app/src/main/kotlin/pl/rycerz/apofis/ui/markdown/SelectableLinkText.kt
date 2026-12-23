@@ -1,5 +1,6 @@
 package pl.rycerz.apofis.ui.markdown
 
+import pl.rycerz.apofis.ui.theme.shortTapUp
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -24,8 +25,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.AwaitPointerEventScope
-import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -54,22 +53,6 @@ private fun TextLayoutResult.linkAt(point: Offset, links: List<MdSpan>): MdSpan?
     val end = minOf(getLineEnd(line, visibleEnd = true), length)
     return links.firstOrNull { link ->
         (maxOf(link.start, start) until minOf(link.end, end)).any { getBoundingBox(it).contains(point) }
-    }
-}
-
-// The stock text detector sees Main before this modifier and consumes a repeat-tap up.
-// Leave the down and all movement available to selection and scrolling. Check each press
-// after Main, then arbitrate the release before the text resolves it as a double tap.
-private suspend fun AwaitPointerEventScope.linkRelease(down: PointerInputChange): PointerInputChange? {
-    while (true) {
-        val pressed = awaitPointerEvent(PointerEventPass.Final).changes.singleOrNull() ?: return null
-        if (pressed.isConsumed || pressed.id != down.id) return null
-        val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: return null
-        if (change.isConsumed || change.id != down.id ||
-            change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis ||
-            (change.position - down.position).getDistance() > viewConfiguration.touchSlop
-        ) return null
-        if (!change.pressed) return change
     }
 }
 
@@ -103,9 +86,11 @@ internal fun SelectableLinkText(
                 val down = awaitFirstDown()
                 val link = laidOut()?.linkAt(down.position, links) ?: return@awaitEachGesture
                 pressed = link
+                // The stock text detector sees Main before this modifier and consumes a repeat-tap up: check each press
+                // after Main, then take the release before the text resolves it as a double tap.
                 try {
                     val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                        linkRelease(down)
+                        shortTapUp(down, PointerEventPass.Initial, watchFinal = true)
                     }
                     if (up != null && laidOut()?.linkAt(up.position, links) == link) {
                         up.consume()
