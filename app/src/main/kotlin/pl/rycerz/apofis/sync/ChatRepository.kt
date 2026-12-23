@@ -88,10 +88,9 @@ internal fun isProvisional(key: String): Boolean = key in holds.keys
 /** The holds now: a lookup takes them before its authoritative read and compares the generation after it. */
 internal fun provisionalHolds(): Holds = holds
 
-private val destinations = Mutex()
-// A local landing can commit while an ordinary chooser is waiting for the repository lock.
+// Orders everything that decides about blank chats, across every drawer of this cache: choosing or making one, the toggle to a
+// temporary one, local deletes and the delete marks. Never held across a request, unlike [lock]: a new chat waits for no server.
 private val decision = Mutex()
-@Volatile private var landingGeneration = 0L
 private val MINTED_KEY = Regex("apofis-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 private class Ineligible : Exception()
 
@@ -104,7 +103,8 @@ data class ListRead(val stamp: Long, val rows: List<SessionListing>)
 /**
  * The only data source of the UI. The server transcript is the truth; Room caches it next to the user's unsent
  * messages. Sync calls fetch everything first and write once, so an [ApiError] leaves the cache untouched.
- * Every mutating call holds one lock across its fetch and write, so a slow call never undoes a later one.
+ * Every mutating call holds one lock across its fetch and write, so a slow call never undoes a later one. What needs no
+ * server (a new chat, the temporary toggle, the delete of a never-sent chat) takes none: one transaction each.
  * [sendQueue] is needed only by [send], [cancelSend] and [retrySend].
  * [active] turns false when the app switches servers: mutating calls then throw IllegalStateException("closed") and
  * sync calls return without touching rows, each checked inside the lock before every request and first write.
@@ -424,34 +424,29 @@ class ChatRepository(
 
     suspend fun createLocalSession(): String = createLocalSession(newSessionId())
 
-    internal suspend fun createLocalSession(id: String): String = lock.withLock {
+    /** On this phone alone, in one transaction, so it waits for no request; closed before its commit, it leaves nothing. */
+    internal suspend fun createLocalSession(id: String): String = db.withTransaction {
         ensureOpen()
         require(MINTED_KEY.matches(id)) { "not a minted chat key" }
         sessionDao.insertNew(freshSession(id))
+        ensureOpen()
         id
     }
 
-    /** Serialize ordinary choosers across graphs. A concurrent local landing invalidates even an empty scan. */
-    suspend fun reuseOrCreate(skip: (String) -> Boolean): String = destinations.withLock {
-        var chosen: String?
-        do {
-            ensureOpen()
-            val generation = landingGeneration
-            val held = provisionalHolds().keys
-            val candidates = sessionDao.pristineKeys().filter { k ->
-                k !in held && !isProvisional(k) && !isBeingDeleted(k) && !skip(k)
+    /**
+     * The blank chat a drawer opens: the newest one that nothing holds and [skip] lets through, else a new one. On this phone
+     * alone: it takes [decision] and never the repository lock, which a slow or silent server can hold for minutes. Every
+     * other writer of these rows reads them inside its own transaction, and a refresh writes server rows only.
+     */
+    suspend fun reuseOrCreate(skip: (String) -> Boolean): String = decision.withLock {
+        ensureOpen()
+        val held = provisionalHolds().keys // before the read: a key held when it began is never taken from it
+        sessionDao.pristineKeys().filter { k -> k !in held && !isProvisional(k) && !isBeingDeleted(k) && !skip(k) }
+            .firstOrNull { reuse(it, skip) }
+            ?: db.withTransaction {
+                ensureOpen()
+                mintBlank(skip).also { ensureOpen() }
             }
-            chosen = lock.withLock {
-                decision.withLock {
-                    if (generation != landingGeneration) null
-                    else candidates.firstOrNull { reuse(it, skip) } ?: db.withTransaction {
-                        ensureOpen()
-                        mintBlank(skip).also { ensureOpen() }
-                    }
-                }
-            }
-        } while (chosen == null)
-        chosen
     }
 
     private suspend fun reuse(k: String, skip: (String) -> Boolean): Boolean = try {
@@ -482,12 +477,12 @@ class ChatRepository(
 
     /**
      * Replaces the never-created, empty local chat [key] by the same row under [newKey] (its model choice, title, pin and
-     * start kept), in one transaction under the lock: a pending send is stored in a transaction under another lock. False,
+     * start kept), in one transaction, so it waits for no request; a pending send is stored in a transaction too. False,
      * with nothing changed, when [key] may exist on the server or holds messages, pending sends or a delete in progress.
      */
     suspend fun replaceEmptyLocal(key: String, newKey: String): Boolean {
         requireAppKey(key)
-        return lock.withLock {
+        return decision.withLock {
             db.withTransaction {
                 ensureOpen()
                 val row = sessionDao.get(key)
@@ -498,6 +493,7 @@ class ChatRepository(
                 }
                 sessionDao.delete(key)
                 sessionDao.upsert(row.copy(key = newKey, currentId = newKey))
+                ensureOpen()
                 true
             }
         }
@@ -543,8 +539,7 @@ class ChatRepository(
      * false, with nothing changed, when its row is gone or is not such a chat: the caller then takes the server-first
      * [delete].
      *
-     * The decision mutex guards blank selection and the generation update after a committed replacement.
-     * The Room transaction orders deletion against the other writers
+     * The decision mutex orders it with the choice of a blank chat. The Room transaction orders deletion against the other writers
      * of the row and of its pending sends, each of which reads inside a transaction or writes one row (SQLite runs one
      * writer at a time). A send being stored ([SendQueue.store]) is committed before and is a pending row seen here, or
      * its transaction finds the chat gone and stores nothing. A chat being created on the server has
@@ -583,7 +578,6 @@ class ChatRepository(
                         ensureOpen()
                         destination
                     }
-                    if (committed != null && (replacement != null || skip != null)) landingGeneration++
                 }
             }
         } finally {

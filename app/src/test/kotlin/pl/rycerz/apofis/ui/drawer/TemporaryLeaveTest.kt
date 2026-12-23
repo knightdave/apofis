@@ -547,14 +547,10 @@ class TemporaryLeaveTest : TemporaryFixture() {
         assertFalse("selected only after the held DELETE gave up", gaveUp.get())
         assertEquals(1L, gate.count)
 
-        // A new chat needs the repository lock, which the held DELETE keeps: it completes once that answers.
-        val fresh = vm.startAlone { vm.onNewChat() } // runs until its first Room read, the selection lock taken
-        settled() // that read has answered, and its continuation, queued first, has reached the repository lock
-        assertFalse(fresh.isCompleted)
-        assertEquals(setOf(T, A, B), db.sessionDao().all().map { it.key }.toSet()) // no new row yet
-        gate.countDown()
-        val key = withTimeout(60_000) { fresh.await() }
+        val key = vm.onNewChat() // nor does a new chat wait for it
         assertEquals(key, vm.selected.value)
+        assertFalse("opened only after the held DELETE gave up", gaveUp.get())
+        gate.countDown()
         until { db.sessionDao().get(T) == null }
     }
 

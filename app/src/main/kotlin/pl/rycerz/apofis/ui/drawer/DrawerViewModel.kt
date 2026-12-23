@@ -444,8 +444,8 @@ class DrawerViewModel(
     /**
      * The bar's toggle, for what the button showed ([shown]): the open never-created empty chat under a new key,
      * temporary or ordinary again, its draft moved with it. Dropped when [shown] is no longer the button's state for the
-     * open chat. The row is replaced first, with the draft still under the old key, so text typed while the repository
-     * lock is busy stays; once replaced, the outcome is completed even if the caller is cancelled. The new key, or null
+     * open chat. The row is replaced first, with the draft still under the old key, so text typed while
+     * that waits stays; once replaced, the outcome is completed even if the caller is cancelled. The new key, or null
      * when nothing changed.
      */
     suspend fun toggleTemporary(shown: NewChat): String? = ops.withLock {
