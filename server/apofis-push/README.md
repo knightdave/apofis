@@ -2,9 +2,9 @@
 
 ## What it does
 
-When a reply in a chat of the API server finishes, whichever client started it, or Hermes asks for an
-approval, Hermes runs this script from its `hooks:` block. The script POSTs a contentless wake to the
-phone's ntfy endpoint:
+When a reply in a chat of the API server finishes, whichever client started it, when a scheduled job
+posts its result as a new chat there, or when Hermes asks for an approval, Hermes runs this script from
+its `hooks:` block. The script POSTs a contentless wake to the phone's ntfy endpoint:
 
 ```
 POST https://ntfy.sh/up<12 characters>?up=1
@@ -14,8 +14,8 @@ X-UnifiedPush: 1
 {"kind":"finished"}
 ```
 
-`kind` is `finished` or `needs_input`. The app never reads this body: any message only makes it run
-its own check of the replies it started.
+`kind` is `finished`, `posted` or `needs_input`. The app never reads this body: any message only makes
+it check the replies it started and look at the newest chats of the server.
 
 - **No Firebase.** `X-UnifiedPush: 1` makes ntfy treat the message as UnifiedPush, which skips its
   Firebase relay. ntfy hands it only to the ntfy app on the phone, over the app's own connection.
@@ -44,7 +44,9 @@ its own check of the replies it started.
 ## Requirements
 
 - `python3` 3.9 or newer on the gateway's `PATH` (standard library only), Linux.
-- Tested against Hermes Agent `a8fed44bbe`.
+- Tested against Hermes Agent `a8fed44bbe`. `posted` needs a Hermes whose scheduler can deliver a
+  result as a new API chat; it announces one with `on_session_open` and the reason `cron_delivery`.
+  Elsewhere that entry does nothing.
 
 ## Install (owner only)
 
@@ -90,7 +92,7 @@ step that failed converges. Each `Verify:` command prints `ok` exactly when the 
 
    Verify: `cmp server/apofis-push/apofis_push.py ~/.hermes/agent-hooks/apofis_push.py && echo ok`
 
-4. Add to `~/.hermes/config.yaml` whichever of these two entries is not there yet (keep every other
+4. Add to `~/.hermes/config.yaml` whichever of these three entries is not there yet (keep every other
    `hooks:` entry):
 
    ```yaml
@@ -101,22 +103,26 @@ step that failed converges. Each `Verify:` command prints `ok` exactly when the 
      on_human_input_request:
        - command: "python3 -I /path/to/hermes-home/agent-hooks/apofis_push.py hook --allow-origin https://ntfy.sh"
          timeout: 5
+     on_session_open:
+       - command: "python3 -I /path/to/hermes-home/agent-hooks/apofis_push.py hook --allow-origin https://ntfy.sh"
+         timeout: 5
    ```
 
    Use the same absolute path in both files: Hermes expands `~` only at the very start of a command,
    so `python3 -I ~/.hermes/...` would not find the script.
 
-   Verify: `x=$(cfg ~/.hermes/config.yaml) && [ "$(echo "$x" | grep -cE '^ *(on_session_end|on_human_input_request):$')" = 2 ] && echo ok`
+   Verify: `x=$(cfg ~/.hermes/config.yaml) && [ "$(echo "$x" | grep -cE '^ *(on_session_end|on_human_input_request|on_session_open):$')" = 3 ] && echo ok`
 
-5. Approve both hooks in `~/.hermes/shell-hooks-allowlist.json` (mode 0600). Create the file if it
-   does not exist; otherwise add whichever of the two entries is missing to `approvals` and keep the
+5. Approve the three hooks in `~/.hermes/shell-hooks-allowlist.json` (mode 0600). Create the file if it
+   does not exist; otherwise add whichever of the three entries is missing to `approvals` and keep the
    others. The command must be byte-identical to the one in `config.yaml`:
 
    ```json
    {
      "approvals": [
        {"event": "on_session_end", "command": "python3 -I /path/to/hermes-home/agent-hooks/apofis_push.py hook --allow-origin https://ntfy.sh"},
-       {"event": "on_human_input_request", "command": "python3 -I /path/to/hermes-home/agent-hooks/apofis_push.py hook --allow-origin https://ntfy.sh"}
+       {"event": "on_human_input_request", "command": "python3 -I /path/to/hermes-home/agent-hooks/apofis_push.py hook --allow-origin https://ntfy.sh"},
+       {"event": "on_session_open", "command": "python3 -I /path/to/hermes-home/agent-hooks/apofis_push.py hook --allow-origin https://ntfy.sh"}
      ]
    }
    ```
@@ -125,13 +131,13 @@ step that failed converges. Each `Verify:` command prints `ok` exactly when the 
    chmod 600 ~/.hermes/shell-hooks-allowlist.json
    ```
 
-   Verify: `x=$(apr ~/.hermes/shell-hooks-allowlist.json) && [ "$x" = "$(printf 'on_human_input_request\non_session_end')" ] && echo ok`
+   Verify: `x=$(apr ~/.hermes/shell-hooks-allowlist.json) && [ "$x" = "$(printf 'on_human_input_request\non_session_end\non_session_open')" ] && echo ok`
 
 The gateway picks up hook changes within about 30 seconds.
 
 ## Verify
 
-- `hermes hooks list` shows both hooks as allowed (it only reads the configuration).
+- `hermes hooks list` shows the three hooks as allowed (it only reads the configuration).
 - After the phone has registered (Apofis, Settings, Notifications shows "ntfy"):
 
   ```sh
