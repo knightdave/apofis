@@ -104,7 +104,7 @@ data class ListRead(val stamp: Long, val rows: List<SessionListing>)
  * The only data source of the UI. The server transcript is the truth; Room caches it next to the user's unsent
  * messages. Sync calls fetch everything first and write once, so an [ApiError] leaves the cache untouched.
  * Every mutating call holds one lock across its fetch and write, so a slow call never undoes a later one. What needs no
- * server (a new chat, the temporary toggle, a chat's choice, the delete of a never-sent chat) takes none: one transaction each.
+ * server (a new chat, a chat's choice, any change of a never-sent chat) does not take it: one transaction each.
  * [sendQueue] is needed only by [send], [cancelSend] and [retrySend].
  * [active] turns false when the app switches servers: mutating calls then throw IllegalStateException("closed") and
  * sync calls return without touching rows, each checked inside the lock before every request and first write.
@@ -426,13 +426,15 @@ class ChatRepository(
 
     suspend fun createLocalSession(): String = createLocalSession(newSessionId())
 
-    /** On this phone alone, in one transaction, so it waits for no request; closed before its commit, it leaves nothing. */
-    internal suspend fun createLocalSession(id: String): String = db.withTransaction {
-        ensureOpen()
-        require(MINTED_KEY.matches(id)) { "not a minted chat key" }
-        sessionDao.insertNew(freshSession(id))
-        ensureOpen()
-        id
+    /** On this phone alone, like [reuseOrCreate], so it waits for no request; closed before its commit, it leaves nothing. */
+    internal suspend fun createLocalSession(id: String): String = decision.withLock {
+        db.withTransaction {
+            ensureOpen()
+            require(MINTED_KEY.matches(id)) { "not a minted chat key" }
+            sessionDao.insertNew(freshSession(id))
+            ensureOpen()
+            id
+        }
     }
 
     /**
@@ -541,9 +543,9 @@ class ChatRepository(
      * false, with nothing changed, when its row is gone or is not such a chat: the caller then takes the server-first
      * [delete].
      *
-     * The decision mutex orders it with the choice of a blank chat. The Room transaction orders deletion against the other writers
-     * of the row and of its pending sends, each of which reads inside a transaction or writes one row (SQLite runs one
-     * writer at a time). A send being stored ([SendQueue.store]) is committed before and is a pending row seen here, or
+     * The decision mutex orders it with the choice of a blank chat. The Room transaction orders deletion against the
+     * other writers of the row and of its pending sends, each of which reads inside a transaction or writes one row
+     * (SQLite runs one writer at a time). A send being stored ([SendQueue.store]) is committed before and is a pending row seen here, or
      * its transaction finds the chat gone and stores nothing. A chat being created on the server has
      * [SessionEntity.createStarted] written first, under the lock and before its request, so it is never taken for one
      * that was never sent, after a restart as before. [update], [changeChoice] and [replaceEmptyLocal] read the row
@@ -725,10 +727,20 @@ class ChatRepository(
     /**
      * Patches the server (only for server-backed chats), then applies [change] to the freshly read local row, reading
      * it and writing it in one Room transaction: a chat deleted meanwhile (the local [deleteNeverSent] takes no lock)
-     * is not written back.
+     * is not written back. A chat the server does not know, with no message on its way there, waits for no request.
      */
     private suspend fun update(sessionKey: String, patch: suspend (String) -> Unit, change: (SessionEntity) -> SessionEntity) {
         requireAppKey(sessionKey)
+        val done = db.withTransaction {
+            ensureOpen()
+            val session = sessionDao.get(sessionKey) ?: return@withTransaction true
+            // A pending message can be creating the chat right now, with the title and flags read before.
+            if (session.existsOnServer || session.createStarted || db.pendingSendDao().rows(sessionKey).isNotEmpty()) return@withTransaction false
+            sessionDao.upsert(change(session))
+            ensureOpen()
+            true
+        }
+        if (done) return
         lock.withLock {
             ensureOpen()
             val session = sessionDao.get(sessionKey) ?: return

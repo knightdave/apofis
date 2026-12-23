@@ -730,6 +730,32 @@ class CommandDispatchTest {
         assertEquals(StatusLine.IDLE, vm.state.value.status) // not a server error
     }
 
+    /** The chat is left while its new title waits behind another request: the title is stored all the same. */
+    @Test
+    fun aTitleSurvivesLeavingItsChat() = runBlocking<Unit> {
+        session(onServer = true)
+        val list = latch()
+        routes["GET /api/sessions"] = {
+            list.hold()
+            json(200, """{"object":"list","data":[{"id":"$KEY","source":"api_server","title":"Plans","pinned":false,"archived":false,"hidden":false,""" +
+                """"started_at":1.0,"last_active":1.0,"message_count":0,"preview":null}],"has_more":false}""")(it)
+        }
+        routes["PATCH /api/sessions/$KEY"] = titled("Hello")
+        val vm = vm()
+        vm.opened()
+        val refresh = scope.launch { connected.repo.refreshSessions() }
+        until { lines().any { it.startsWith("GET /api/sessions?") } }
+        vm.type("/title Hello")
+        assertTrue(vm.onSendClick())
+        stores.last().clear() // New chat, or another row
+        assertTrue(writes().isEmpty())
+        list.countDown()
+        withContext(Dispatchers.Default) { withTimeout(60_000) { refresh.join() } }
+        assertNotNull("the title went with its screen", withTimeoutOrNull(5_000) { until { composer().draft.isEmpty() } })
+        assertEquals("Hello", db.sessionDao().get(KEY)!!.title)
+        assertEquals(1, requests.count { it.method == "PATCH" })
+    }
+
     @Test
     fun titleSuccessAfterEditKeepsNewText() = runBlocking<Unit> {
         session(onServer = true)

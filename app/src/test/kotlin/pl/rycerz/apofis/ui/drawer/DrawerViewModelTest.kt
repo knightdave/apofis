@@ -1351,8 +1351,10 @@ class DrawerViewModelTest {
             }
             val made = opened("a new chat") { vm.newChat() }
             vm.newChatButton.await { it.key == made && it.state == NewChatState.TEMPORARY_OFF }
+            assertNotNull("the title of a chat on this phone alone waited for the list", withContext(Dispatchers.Default) { withTimeoutOrNull(3_000) { connected.repo.rename(made, "Plans") } })
             val temporary = opened("the switch to a temporary chat") { vm.newChat(vm.newChatButton.value) }
             assertTrue(isTemporaryKey(temporary))
+            assertEquals("Plans", db.sessionDao().get(temporary)!!.title)
             vm.onSelect("apofis-a")
             vm.selected.await { it == "apofis-a" }
             assertNotNull("a shared text's chat waited for the list", withContext(Dispatchers.Default) { withTimeoutOrNull(3_000) { vm.openFreshChatIf("apofis-a", { true }) {} } })

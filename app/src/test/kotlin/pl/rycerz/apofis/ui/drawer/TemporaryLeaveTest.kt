@@ -50,6 +50,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -662,6 +663,39 @@ class TemporaryLeaveTest : TemporaryFixture() {
         assertTrue(requests.isEmpty())
         withTimeout(60_000) { vm.leavesEnded() } // the note decision is made
         assertNull(note(A))
+    }
+
+    /** A leave's ten seconds are for its own requests, not for the wait behind another one; one never sent waits for none. */
+    @Test
+    fun newChatLeavesWhileTheListIsHeld() = runBlocking<Unit> {
+        session(T)
+        deleted(T)
+        val list = gate()
+        routes["GET /api/sessions"] = {
+            list.hold()
+            json(200, """{"object":"list","data":[{"id":"$T","source":"api_server","title":"Temporary","pinned":false,"archived":false,"hidden":false,""" +
+                """"started_at":1.0,"last_active":1.0,"message_count":1,"preview":null,"_lineage_root_id":null}],"has_more":false}""")
+        }
+        val vm = vm(lastChat = T)
+        vm.selected.await { it == T }
+        vm.onOpen() // the drawer's list request holds the repository lock
+        until { lines().any { it.startsWith("GET /api/sessions?") } }
+
+        vm.onNewChat()
+        repeat(4) { settled() } // the leave has read the chat and waits for its delete mark, behind the list
+        leaveClock.advanceTimeBy(60_000) // a minute passes
+        leaveClock.runCurrent()
+        val local = vm.toggle()!! // a temporary chat that was never sent
+        val last = vm.onNewChat()
+        assertNotNull("a chat that was never sent waited for the list", withTimeoutOrNull(3_000) { until { db.sessionDao().get(local) == null } })
+        assertTrue(deletes().isEmpty())
+
+        list.countDown()
+        withTimeout(60_000) { vm.leavesEnded() } // the note decisions are made
+        assertNull("the leave gave up before its deletion began", db.sessionDao().get(T))
+        assertEquals(listOf("DELETE /api/sessions/$T"), deletes())
+        assertNull(note(last))
+        withTimeout(60_000) { vm.refreshJob!!.join() }
     }
 
     @Test
