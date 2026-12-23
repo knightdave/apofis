@@ -93,8 +93,8 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
 val MIGRATION_5_6 = object : Migration(5, 6) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL(
-            "CREATE TABLE IF NOT EXISTS `ArchivedOtherEntity` (`id` TEXT NOT NULL, `root` TEXT, `source` TEXT NOT NULL, `label` TEXT NOT NULL, " +
-                "`startedAt` REAL NOT NULL, `lastActive` REAL, PRIMARY KEY(`id`))",
+            "CREATE TABLE IF NOT EXISTS `ArchivedOtherEntity` (`root` TEXT NOT NULL, `id` TEXT NOT NULL, `source` TEXT NOT NULL, `label` TEXT NOT NULL, " +
+                "`startedAt` REAL NOT NULL, `lastActive` REAL, PRIMARY KEY(`root`))",
         )
     }
 }

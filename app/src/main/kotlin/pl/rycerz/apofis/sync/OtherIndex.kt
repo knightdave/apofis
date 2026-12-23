@@ -432,7 +432,7 @@ class OtherAdmission internal constructor(private val publication: StateFlow<Oth
 /** The list row of an archived chat as [OtherIndex.recall] gives it to the partition. */
 private fun ArchivedOtherEntity.toDto() = SessionDto(
     id = id, source = source, title = label, pinned = false, archived = true, hidden = false, startedAt = startedAt,
-    lastActive = lastActive, messageCount = 1, preview = null, lineageRootId = root,
+    lastActive = lastActive, messageCount = 1, preview = null, lineageRootId = root.takeIf { it != id },
 )
 
 /** The maximum number of passes over the ids in one decision; a decision whose offer is republished during every one of them is denied. */
@@ -535,9 +535,9 @@ class OtherIndex(private val db: AppDatabase) {
     }
 
     /**
-     * Under the repository lock, before [publish]: the server lists no archived chat, so one archived here ([setArchived])
-     * is added to [seen] from its record while the server lists nothing of it. Once the server lists it as not archived,
-     * under any id of its lineage, its record goes.
+     * Under the repository lock, before [publish]: the server's list leaves out an archived chat that is not pinned, so one
+     * archived here ([setArchived]) is added to [seen] from its record while nothing of it is listed. Once it is listed as
+     * not archived, under any id of its lineage, its record goes.
      */
     internal suspend fun recall(listed: Collection<SessionDto>, seen: Sightings) {
         val records = db.archivedOtherDao().all().ifEmpty { return }
@@ -545,8 +545,8 @@ class OtherIndex(private val db: AppDatabase) {
         val any = idsOf(listed)
         val back = idsOf(listed.filter { !it.archived })
         for (r in records) {
-            fun within(ids: Set<String>) = r.id in ids || (r.root ?: r.id) in ids
-            if (within(back)) db.archivedOtherDao().delete(r.id) else if (!within(any)) seen.observe(listOf(r.toDto()))
+            fun within(ids: Set<String>) = r.id in ids || r.root in ids
+            if (within(back)) db.archivedOtherDao().delete(r.root) else if (!within(any)) seen.observe(listOf(r.toDto()))
         }
     }
 
@@ -561,16 +561,17 @@ class OtherIndex(private val db: AppDatabase) {
             withRepositoryLock {
                 val claim = synchronized(lock) { claimed[ref.lease] } ?: throw ApiError.NotFound
                 val s = claim.shown.copy(archived = archived) // as the next refresh sees it, so the new handle outlives that
+                val root = s.root ?: s.id
                 // Kept before the request: if its answer is lost, the next refresh drops the record of a chat still listed.
-                if (archived) db.archivedOtherDao().upsert(ArchivedOtherEntity(s.id, s.root, s.source, s.label, s.startedAt, s.lastActive))
+                if (archived) db.archivedOtherDao().upsert(ArchivedOtherEntity(root, s.id, s.source, s.label, s.startedAt, s.lastActive))
                 try {
                     patch(s.id)
                 } catch (e: ApiError.NotFound) {
-                    db.archivedOtherDao().delete(s.id)
+                    db.archivedOtherDao().delete(root)
                     synchronized(lock) { withdraw(setOf(ref.lease), retired) }
                     throw e
                 }
-                if (!archived) db.archivedOtherDao().delete(s.id)
+                if (!archived) db.archivedOtherDao().delete(root)
                 val moved = claim.entry.copy(ref = OtherRef(s.id, OtherLease(token), ref.key), archived = archived)
                 synchronized(lock) {
                     if (ref.lease in claimed) replace(claimed - ref.lease + (moved.ref.lease to ClaimedEntry(moved, s, claim.ids)), retired)

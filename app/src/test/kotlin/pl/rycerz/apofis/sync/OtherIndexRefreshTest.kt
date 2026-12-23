@@ -1053,6 +1053,10 @@ class OtherIndexRefreshTest {
         assertEquals("compressed again", mapOf("tip_2" to false), g.offered(listRow("tip_2", root = "o_1")))
         idx.setArchived(entry(idx, "tip_2").ref, true) { }
         assertEquals("a pinned one the server lists as archived", mapOf("tip_3" to true), g.offered(listRow("tip_3", root = "o_1", pinned = true, archived = true)))
+        idx.setArchived(entry(idx, "tip_3").ref, false) { }
+        assertEquals("a record outlived Unarchive", 0, g.db.archivedOtherDao().all().size)
+        idx.setArchived(entry(idx, "tip_3").ref, true) { }
+        assertEquals("archived again here, then unpinned elsewhere", mapOf("tip_3" to true), g.offered())
     }
 
     @Test

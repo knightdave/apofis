@@ -14,8 +14,9 @@ val RESERVED_PREFIXES = listOf("apofis-push-", "apofis-probe-")
 fun isReservedId(id: String): Boolean = RESERVED_PREFIXES.any { id.startsWith(it) }
 
 /**
- * A chat of the server's API, whichever client started it: the server accepts a run there from any client with the key
- * and refuses one in a session of any other source, which stays read-only here ([OtherIndex]). After compression the
+ * A chat of the server's API, whichever client started it: the app continues it like its own, since the server accepts a
+ * run there from any client with the key. A session of any other source, where the server refuses one, stays read-only here
+ * ([OtherIndex]). Exceptions of the server on both sides are in docs/hermes-api-notes.md. After compression the
  * list shows a chat under a new tip id, so [sessionKeyOf], its lineage root, is checked with it: another client chose
  * those ids, so both must be [isRequestable], and none of the lineage may be reserved. Left out are a sub-agent's
  * session and an empty one of another client that nothing names.

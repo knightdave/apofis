@@ -389,6 +389,7 @@ class TemporaryLeaveTest : TemporaryFixture() {
         session(A)
         val vm = vm(lastChat = T)
         vm.selected.await { it == T }
+        vm.leaveDeletes.await { !it } // so a share over it does not announce a Delete
 
         vm.onSelect(A)
         vm.selected.await { it == A }

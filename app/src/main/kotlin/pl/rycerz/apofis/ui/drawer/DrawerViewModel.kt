@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,10 +20,12 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -215,6 +218,12 @@ class DrawerViewModel(
         val other = o.filter { it.archived }.map { (it.lastActive ?: it.startedAt) to DrawerRow.Other(it.ref, it.label) }
         (own + other).sortedByDescending { it.first }.map { it.second }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Leaving the open chat deletes it ([leaveIf]): it is a temporary chat this phone made. True for one not read yet. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val leaveDeletes: StateFlow<Boolean> = selectedFlow.flatMapLatest { key ->
+        if (key == null || !isTemporaryKey(key)) flowOf(false) else repo.session(key).map { it == null || it.madeHere() }.onStart { emit(true) }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val newChatFlow = MutableStateFlow(NewChat(null, NewChatState.NEW))
     val newChatButton: StateFlow<NewChat> = newChatFlow.asStateFlow()
@@ -643,7 +652,7 @@ class DrawerViewModel(
             try {
                 withTimeoutOrNull(LEAVE_TIMEOUT_MS) {
                     val row = db.sessionDao().get(previous)
-                    madeHere = row == null || row.createStarted || !row.existsOnServer
+                    madeHere = row == null || row.madeHere()
                     if (row != null && madeHere) deleteChat(previous, runsMentioned = true, awaitRuns = true)
                 }
             } catch (e: CancellationException) {
@@ -794,6 +803,9 @@ class DrawerViewModel(
         action.start()
     }
 }
+
+/** This phone started the chat: it asked the server to create it, or has not yet. */
+private fun SessionEntity.madeHere() = createStarted || !existsOnServer
 
 private fun Exception.toActionError() = when (this) {
     is ApiError.Network -> ActionError.NETWORK

@@ -414,6 +414,6 @@ interface ArchivedOtherDao {
     @Upsert
     suspend fun upsert(row: ArchivedOtherEntity)
 
-    @Query("DELETE FROM ArchivedOtherEntity WHERE id = :id")
-    suspend fun delete(id: String)
+    @Query("DELETE FROM ArchivedOtherEntity WHERE root = :root")
+    suspend fun delete(root: String)
 }

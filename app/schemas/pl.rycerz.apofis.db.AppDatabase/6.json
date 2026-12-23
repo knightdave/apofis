@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 6,
-    "identityHash": "2de1b1027831066118a293893945875d",
+    "identityHash": "cd2e4ea39bc9e2b4c6509ee28b95ef20",
     "entities": [
       {
         "tableName": "SessionEntity",
@@ -558,18 +558,19 @@
       },
       {
         "tableName": "ArchivedOtherEntity",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `root` TEXT, `source` TEXT NOT NULL, `label` TEXT NOT NULL, `startedAt` REAL NOT NULL, `lastActive` REAL, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`root` TEXT NOT NULL, `id` TEXT NOT NULL, `source` TEXT NOT NULL, `label` TEXT NOT NULL, `startedAt` REAL NOT NULL, `lastActive` REAL, PRIMARY KEY(`root`))",
         "fields": [
+          {
+            "fieldPath": "root",
+            "columnName": "root",
+            "affinity": "TEXT",
+            "notNull": true
+          },
           {
             "fieldPath": "id",
             "columnName": "id",
             "affinity": "TEXT",
             "notNull": true
-          },
-          {
-            "fieldPath": "root",
-            "columnName": "root",
-            "affinity": "TEXT"
           },
           {
             "fieldPath": "source",
@@ -598,14 +599,14 @@
         "primaryKey": {
           "autoGenerate": false,
           "columnNames": [
-            "id"
+            "root"
           ]
         }
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '2de1b1027831066118a293893945875d')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'cd2e4ea39bc9e2b4c6509ee28b95ef20')"
     ]
   }
 }
