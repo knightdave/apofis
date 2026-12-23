@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -18,7 +17,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -32,12 +30,12 @@ import androidx.compose.ui.unit.dp
 import pl.rycerz.apofis.R
 import pl.rycerz.apofis.ui.theme.claimSideways
 
-/** The one-line search field of the chat list and of the model list. [transient]: the text is not saved with the screen. */
+/** The one-line search field of the chat list and of the model list. */
 @Composable
-internal fun SearchField(query: String, onQuery: (String) -> Unit, hint: String, transient: Boolean = false) {
+internal fun SearchField(query: String, onQuery: (String) -> Unit, hint: String) {
     val scheme = MaterialTheme.colorScheme
     val style = MaterialTheme.typography.bodyMedium.copy(color = scheme.onSurface)
-    val state = if (transient) remember { TextFieldState(query) } else rememberTextFieldState(query)
+    val state = rememberTextFieldState(query)
     val latest by rememberUpdatedState(onQuery)
     LaunchedEffect(state) { snapshotFlow { state.text.toString() }.collect { latest(it) } }
     BasicTextField(

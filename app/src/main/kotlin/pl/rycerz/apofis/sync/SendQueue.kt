@@ -347,6 +347,7 @@ class SendQueue(
     ): PendingSendEntity? {
         require(!isReservedId(sessionKey)) { "reserved session id" }
         val session = requireNotNull(db.sessionDao().get(sessionKey)) { "unknown session" }
+        require(!session.readOnly) { "read only" }
         val runs = db.activeRunDao()
         // A message with images never steers: it waits behind the running reply. A named run that ended
         // falls back to the queue, not to another run of the chat.

@@ -39,9 +39,6 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.layout.offset
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -194,14 +191,14 @@ fun ChatScreen(
     // The slots read their inputs through these holders, so each recomposes only when its own inputs change: a streamed
     // token changes the transcript, never the header's or the composer's inputs (equal values notify nothing).
     val latest = rememberUpdatedState(state.forTranscript()) // typing changes nothing the transcript reads
-    val barInput = rememberUpdatedState(ChatUiState(state.sessionKey, state.title, state.status, emptyList(), ComposerMode.SEND_DISABLED, "", state.host))
+    val barInput = rememberUpdatedState(ChatUiState(state.sessionKey, state.title, state.status, emptyList(), ComposerMode.SEND_DISABLED, "", state.host, readOnly = state.readOnly))
     val matches = remember(state.draft) { scanPalette(state.draft) } // once per draft, never per streamed update
     val bottomInput = rememberUpdatedState(
         BottomInput(
             state.draft, state.draftRevision, if (state.status == StatusLine.LOAD_FAILED) ComposerMode.SEND_DISABLED else state.composer,
             state.sending, state.composerNote, state.unsent, state.live?.runId, linkFailed, enterToSend, expanded, state.sessionKey,
             state.status == StatusLine.LOAD_FAILED, state.images, remember(state.choice, state.models) { modelLabel(state.choice, state.models) }, matches,
-            state.answer,
+            state.answer, state.readOnly,
         ),
     )
     // One gate for everything the chat can do: while the drawer covers it, a press that was already down (another
@@ -282,9 +279,13 @@ fun ChatScreen(
     val bottoms = remember { BodyCache() }
     val bottomFor = { barHeight: Int, statusTop: Int ->
         bottoms.get(barHeight, statusTop) {
-        @Composable {
+        @Composable slot@{
             if (BuildConfig.DEBUG) SideEffect { ChromeProbe.bottomCompositions++ }
             val input = bottomInput.value
+            if (input.readOnly) { // no message field: the list ends above the navigation bar
+                Box(Modifier.testTag("chat.bottom").navigationBarsPadding()) { if (input.linkFailed) NoteLine(R.string.settings_link_no_app, oneLine = true) }
+                return@slot
+            }
             val actions = callbacks.value.actions
             val matches = if (input.expanded || input.sending || input.loadFailed) emptyList() else input.matches
             val paletteRoom = remember { ExpandRoom() } // like the strip: composed only while the allocation gives it a share
@@ -467,6 +468,7 @@ fun ChatScreen(
                                         .backdropSource(backdrop, surface)
                                         .drawWithContent {
                                             drawContent()
+                                            if (state.readOnly) return@drawWithContent // no composer to fade behind
                                             // Inside the source, so the sharp list and any blurred sample of it both fade. Clear where
                                             // the last row rests (8 dp above the bottom area), opaque at the composer card's bottom
                                             // edge (above the insets and the card's outer margin, Composer.kt) and below it: text
@@ -775,6 +777,7 @@ private data class BottomInput(
     val model: ModelLabel, // for the model button and the palette's /model row
     val matches: List<Command>, // the palette's commands for the draft (see [scanPalette])
     val answer: Answer?, // the clarify answer the field shows (live or expired), null otherwise
+    val readOnly: Boolean,
 )
 
 /** What the transcript reads: without the composer's fields or the choice sheets', so neither recomposes it; with firstLoad (the skeleton). */

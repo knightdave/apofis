@@ -4,7 +4,6 @@ import java.util.UUID
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import pl.rycerz.apofis.api.SessionDto
-import pl.rycerz.apofis.db.SessionEntity
 
 private const val TITLE_LIMIT = 60
 
@@ -14,19 +13,22 @@ val RESERVED_PREFIXES = listOf("apofis-push-", "apofis-probe-")
 fun isReservedId(id: String): Boolean = RESERVED_PREFIXES.any { id.startsWith(it) }
 
 /**
- * A chat of the server's API, whichever client started it: the app continues it like its own, since the server accepts a
- * run there from any client with the key. A session of any other source, where the server refuses one, stays read-only here
- * ([OtherIndex]). Exceptions of the server on both sides are in docs/hermes-api-notes.md. After compression the
- * list shows a chat under a new tip id, so [sessionKeyOf], its lineage root, is checked with it: another client chose
- * those ids, so both must be [isRequestable], and none of the lineage may be reserved. Left out are a sub-agent's
- * session and an empty one of another client that nothing names.
+ * A chat the app shows. After compression the list has a chat under a new tip id, so [sessionKeyOf], its lineage root, is
+ * checked with it: another client chose those ids, so both must be [isRequestable], and none of the lineage may be
+ * reserved. Left out are a sub-agent's session and an empty one of another client that nothing names.
  */
-fun isAppSession(dto: SessionDto): Boolean {
+fun isShown(dto: SessionDto): Boolean {
     val key = sessionKeyOf(dto)
-    return dto.source == "api_server" && !dto.hidden && !dto.isChild && isRequestable(key) && isRequestable(dto.id) &&
+    return !dto.hidden && !dto.isChild && isRequestable(key) && isRequestable(dto.id) &&
         dto.lineageIds.none(::isReservedId) &&
         (key.startsWith("apofis-") || dto.messageCount > 0 || dto.pinned || dto.label().isNotEmpty())
 }
+
+/**
+ * A chat of the server's API goes on from any client with the key, whichever started it. One of any other source can only be
+ * read: the server refuses a run there. Its exceptions on both sides are in docs/hermes-api-notes.md.
+ */
+internal val SessionDto.readOnly: Boolean get() = source != "api_server"
 
 fun sessionKeyOf(dto: SessionDto): String = dto.lineageRootId ?: dto.id
 
@@ -45,9 +47,6 @@ internal fun SessionDto.label(): String =
 internal fun isRequestable(id: String) =
     id.isNotEmpty() && id != "." && id != ".." && '/' !in id && '\\' !in id && !isReservedId(id) && wellFormed(id)
 
-/** An id the reader may claim or request: [isRequestable] and without a comma. */
-internal fun isSafeId(id: String) = isRequestable(id) && ',' !in id
-
 /** No unpaired surrogate: UTF-8 encoding would replace one before the GET, so the request would name another id. */
 private fun wellFormed(s: String): Boolean {
     var i = 0
@@ -61,10 +60,6 @@ private fun wellFormed(s: String): Boolean {
     }
     return true
 }
-
-/** Every id own [rows] claim: key, current id and each stored lineage id, locals, hidden, archived and retained rows included. */
-internal fun claimsOf(rows: List<SessionEntity>): Set<String> =
-    rows.flatMapTo(HashSet()) { r -> listOf(r.key, r.currentId) + r.lineageIds.split(',').filter { it.isNotEmpty() } }
 
 /** Keys of temporary chats: ordinary stored chats, deleted when the user leaves them in the app. */
 const val TEMPORARY_PREFIX = "apofis-tmp-"

@@ -81,12 +81,8 @@ import pl.rycerz.apofis.share.Share
 import pl.rycerz.apofis.share.SHARE_NOTE_ORDER
 import pl.rycerz.apofis.share.ShareIntent
 import pl.rycerz.apofis.share.readShare
-import pl.rycerz.apofis.sync.ApiOtherReads
 import pl.rycerz.apofis.sync.ChatRepository
 import pl.rycerz.apofis.sync.News
-import pl.rycerz.apofis.sync.OtherIndex
-import pl.rycerz.apofis.sync.OtherReadSource
-import pl.rycerz.apofis.sync.OtherRef
 import pl.rycerz.apofis.sync.RunStarter
 import pl.rycerz.apofis.sync.SendQueue
 import pl.rycerz.apofis.sync.SendWorker
@@ -120,8 +116,6 @@ class Connected internal constructor(
     private val convert: suspend (Uri) -> Encoded = { error("no converter") },
     /** Decoded thumbnails of this connection's chats; dropped with it. */
     val thumbs: ThumbCache = ThumbCache(),
-    /** This connection's admission authority for other clients' chats: in memory, closed with the connection. */
-    val others: OtherIndex = OtherIndex(db),
     /** Nothing of this server was cached when it was connected and no chat was opened since: the first one is new, however early the list arrives. */
     @Volatile internal var fresh: Boolean = false,
     /** Tells what other programs did in this server's chats ([look]). */
@@ -135,11 +129,6 @@ class Connected internal constructor(
     /** The picture add-on status and the agent picture bindings of this connection; null without an image store. */
     val agentFiles: AgentFiles? = imageStore?.let { AgentFiles(liveApi, db, it, scope, isOpen = open::get) }
 
-    /** The reader's one network capability: bounded message GETs of an admitted listed conversation of this graph. */
-    val otherReads: OtherReadSource = ApiOtherReads(api, others.issuer)
-
-    /** The drawer's one change to a chat of another source ([OtherIndex.setArchived]). */
-    internal suspend fun archiveOther(ref: OtherRef, archived: Boolean) = others.setArchived(ref, archived) { api.patchSession(it, archived = archived) }
     private val liveRepo = repo
     private val liveFollower = follower
 
@@ -182,7 +171,6 @@ class Connected internal constructor(
 
     internal fun close() {
         open.set(false)
-        others.close()
         liveFollower.pauseAll()
         scope.cancel()
     }
@@ -237,7 +225,7 @@ internal const val CONNECTION_EPOCH = "connection_epoch"
 /** The one reader of the persisted connection epoch. */
 internal fun connectionEpoch(c: Context) = c.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE).getLong(CONNECTION_EPOCH, 0)
 
-private val CACHED_TABLES = listOf("SessionEntity", "MessageEntity", "PendingSendEntity", "ActiveRunEntity", "ReplyOutcomeEntity", "ImageBindingEntity", "AgentFileEntity", "ArchivedOtherEntity")
+private val CACHED_TABLES = listOf("SessionEntity", "MessageEntity", "PendingSendEntity", "ActiveRunEntity", "ReplyOutcomeEntity", "ImageBindingEntity", "AgentFileEntity")
 private val ANY_CACHED_ROW = "SELECT " + CACHED_TABLES.joinToString(" OR ") { "EXISTS(SELECT 1 FROM $it)" }
 
 /** Session metadata from the server; a failure changes nothing (no send rolled back, no history evicted). */
@@ -721,8 +709,7 @@ class AppContainer(
             settle = { if (open.get()) follower.settle(it) }, readImage = imageStore::read, imageSize = imageStore::size,
             instructions = { if (connected.agentFiles?.readyNow() == true) RUN_INSTRUCTIONS_READY else RUN_INSTRUCTIONS },
         )
-        val others = OtherIndex(db)
-        val repo = ChatRepository(api, db, System::currentTimeMillis, queue, active = open::get, afterDelete = { scope.launch { collectImages() } }, others = others)
+        val repo = ChatRepository(api, db, System::currentTimeMillis, queue, active = open::get, afterDelete = { scope.launch { collectImages() } })
         val generation = epoch()
         follower = RunFollower(api, db, repo, runScope, onRunFinished = {
             if (open.get()) {
@@ -735,7 +722,7 @@ class AppContainer(
         return Connected(c, api, db, repo, queue, follower, open, runScope, composer, generation, imageStore, {
             startup.join() // the start-up sweep of decode temps finishes before the first conversion makes one
             convertImage(it)
-        }, others = others, fresh = fresh, news = News(api, db, notifier, generation, active = open::get)).also { connected = it }
+        }, fresh = fresh, news = News(api, db, notifier, generation, active = open::get)).also { connected = it }
     }
 }
 

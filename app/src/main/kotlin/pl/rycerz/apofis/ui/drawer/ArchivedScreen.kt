@@ -24,12 +24,11 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import pl.rycerz.apofis.R
-import pl.rycerz.apofis.sync.OtherRef
 
 /** Archived chats, most recently active first, without groups; long-press offers Unarchive and Delete, for a read-only chat Unarchive. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ArchivedScreen(chats: List<DrawerRow>, actions: DrawerActions, onBack: () -> Unit, onOpenOther: (OtherRef) -> Unit = {}, list: LazyListState = rememberLazyListState()) {
+fun ArchivedScreen(chats: List<DrawerRow.Chat>, actions: DrawerActions, onBack: () -> Unit, list: LazyListState = rememberLazyListState()) {
     SideEffect { list.keepTop() }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
@@ -52,24 +51,14 @@ fun ArchivedScreen(chats: List<DrawerRow>, actions: DrawerActions, onBack: () ->
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             items(chats, key = ::drawerKey) { row ->
-                when (row) {
-                    is DrawerRow.Chat -> ChatRow(
-                        row,
-                        onClick = { actions.onSelect(row.key) },
-                        onLongPress = { actions.onLongPress(row.key) },
-                        a11yActions = listOf(
-                            stringResource(R.string.drawer_unarchive) to { actions.onArchive(row.key, false) },
-                            stringResource(R.string.drawer_delete) to { actions.onDeleteRequest(row.key) },
-                        ),
-                    )
-                    is DrawerRow.Other -> OtherRow(
-                        row,
-                        onClick = { onOpenOther(row.ref) },
-                        onLongPress = { actions.onOtherLongPress(row.ref) },
-                        a11yActions = listOf(stringResource(R.string.drawer_unarchive) to { actions.onArchiveOther(row.ref, false) }),
-                    )
-                    is DrawerRow.Header -> Unit
-                }
+                val unarchive = stringResource(R.string.drawer_unarchive) to { actions.onArchive(row.key, false) }
+                val delete = stringResource(R.string.drawer_delete) to { actions.onDeleteRequest(row.key) }
+                ChatRow(
+                    row,
+                    onClick = { actions.onSelect(row.key) },
+                    onLongPress = { actions.onLongPress(row.key) },
+                    a11yActions = if (row.readOnly) listOf(unarchive) else listOf(unarchive, delete),
+                )
             }
         }
     }

@@ -9,8 +9,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 /** Cache of the server transcript plus the user's unsent messages. */
 @Database(
-    entities = [SessionEntity::class, MessageEntity::class, PendingSendEntity::class, ActiveRunEntity::class, ReplyOutcomeEntity::class, NoticeOutboxEntity::class, NoticeStateEntity::class, ImageBindingEntity::class, AgentFileEntity::class, ArchivedOtherEntity::class],
-    version = 7,
+    entities = [SessionEntity::class, MessageEntity::class, PendingSendEntity::class, ActiveRunEntity::class, ReplyOutcomeEntity::class, NoticeOutboxEntity::class, NoticeStateEntity::class, ImageBindingEntity::class, AgentFileEntity::class],
+    version = 8,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -23,7 +23,6 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun noticeStateDao(): NoticeStateDao
     abstract fun imageBindingDao(): ImageBindingDao
     abstract fun agentFileDao(): AgentFileDao
-    abstract fun archivedOtherDao(): ArchivedOtherDao
 }
 
 /**
@@ -106,8 +105,20 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
     }
 }
 
+/** Version 8 stores chats of other sources like all others, marked read only; those archived on this phone move over. */
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `SessionEntity` ADD COLUMN `readOnly` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL(
+            "INSERT OR IGNORE INTO SessionEntity (`key`, currentId, lineageIds, title, pinned, archived, startedAt, lastActiveAt, messageCount, stale, existsOnServer, hidden, readOnly) " +
+                "SELECT root, id, '', label, 0, 1, startedAt, lastActive, 1, 1, 1, 0, 1 FROM ArchivedOtherEntity",
+        )
+        db.execSQL("DROP TABLE ArchivedOtherEntity")
+    }
+}
+
 /** Every migration, oldest first: an upgrade from any released version keeps unsent work and runs. */
-val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
 
 /** The app's database as users get it; no destructive fallback, so a missing migration fails instead of wiping data. */
 fun openAppDatabase(context: Context, name: String = "apofis.db", migrations: Array<Migration> = ALL_MIGRATIONS): AppDatabase =

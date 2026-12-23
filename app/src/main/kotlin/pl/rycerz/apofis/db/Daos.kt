@@ -99,9 +99,9 @@ interface SessionDao {
     @Query("SELECT EXISTS(SELECT 1 FROM SessionEntity WHERE toldAt IS NOT NULL)")
     suspend fun listed(): Boolean
 
-    /** The listed chats that moved after the time they were told up to, the longest unmoved first; none that is [BUSY]. */
+    /** The listed API chats that moved after the time they were told up to, the longest unmoved first; none that is [BUSY]. */
     @Query(
-        "SELECT * FROM SessionEntity WHERE existsOnServer = 1 AND hidden = 0 AND archived = 0 AND lastActiveAt > toldAt" +
+        "SELECT * FROM SessionEntity WHERE existsOnServer = 1 AND readOnly = 0 AND hidden = 0 AND archived = 0 AND lastActiveAt > toldAt" +
             " AND `key` NOT IN (" + BUSY + ") ORDER BY lastActiveAt",
     )
     suspend fun untold(): List<SessionEntity>
@@ -442,16 +442,4 @@ interface NoticeStateDao {
 
     @Query("DELETE FROM NoticeStateEntity")
     suspend fun clear()
-}
-
-@Dao
-interface ArchivedOtherDao {
-    @Query("SELECT * FROM ArchivedOtherEntity")
-    suspend fun all(): List<ArchivedOtherEntity>
-
-    @Upsert
-    suspend fun upsert(row: ArchivedOtherEntity)
-
-    @Query("DELETE FROM ArchivedOtherEntity WHERE root = :root")
-    suspend fun delete(root: String)
 }

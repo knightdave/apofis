@@ -90,6 +90,7 @@ data class ChatUiState(
     val storedSends: Long = 0, // sends of this view model whose row was stored: the screen pins the list on each
     val storedKey: String? = null, // the idempotency key of the latest of them: the pin waits until the transcript shows it
     val answer: Answer? = null, // the clarify answer the field shows instead of the draft (see [ComposerMode.ANSWER])
+    val readOnly: Boolean = false, // the server takes no message here: there is no message field
 )
 
 /** The thinking levels offered: null is the server's default, "none" is Off; the ones every kind of model knows. */
@@ -215,14 +216,15 @@ private data class Local(
     val storedKey: String? = null,
 )
 
-private data class Env(val title: String, val online: Boolean, val rejected: Boolean, val choice: ChatModel, val models: ModelOptions?)
+private data class Env(val title: String, val online: Boolean, val rejected: Boolean, val choice: ChatModel, val models: ModelOptions?, val readOnly: Boolean)
 
-/** One chat. [online] is the device's connectivity (see [onlineFlow]); it defaults to always online for tests. */
+/** One chat. [online] is the device's connectivity (see [onlineFlow]); it defaults to always online for tests. [readOnly]: what is known before the row is read. */
 class ChatViewModel(
     private val sessionKey: String,
     private val connected: Connected,
     online: Flow<Boolean> = flowOf(true),
     private val onNew: () -> Unit = {}, // /new: the drawer's New chat
+    readOnly: Boolean = false,
 ) : ViewModel(), ChatActions {
     private val accepted = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
@@ -242,7 +244,7 @@ class ChatViewModel(
     private val content = combine(repo.transcript(sessionKey), follower.live(sessionKey)) { t, l -> merger.merge(t, l) to l }
 
     private val env = combine(repo.session(sessionKey), online.distinctUntilChanged(), follower.credentialsRejected, connected.models) { s, o, r, m ->
-        Env(s?.title.orEmpty(), o, r, s?.choice() ?: ChatModel(), m)
+        Env(s?.title.orEmpty(), o, r, s?.choice() ?: ChatModel(), m, s?.readOnly ?: readOnly)
     }
 
     val state: StateFlow<ChatUiState> = combine(content, composer.state(sessionKey), env, local) { (items, live), c, e, l ->
@@ -296,6 +298,7 @@ class ChatViewModel(
             storedSends = l.storedSends,
             storedKey = l.storedKey,
             answer = a,
+            readOnly = e.readOnly,
         )
     }.stateIn(
         viewModelScope,
@@ -305,7 +308,7 @@ class ChatViewModel(
             ChatUiState(
                 sessionKey, "", StatusLine.IDLE, emptyList(), if (a != null && !a.expired) ComposerMode.ANSWER else ComposerMode.SEND_DISABLED,
                 a?.text ?: it.draft, host, answering = a?.sending == true, sending = a?.sending ?: it.sending, unsent = it.unsent,
-                draftRevision = it.revision, loaded = false, images = if (a != null) emptyList() else it.images, answer = a,
+                draftRevision = it.revision, loaded = false, images = if (a != null) emptyList() else it.images, answer = a, readOnly = readOnly,
             )
         },
     )

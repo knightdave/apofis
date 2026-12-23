@@ -1,7 +1,6 @@
 package pl.rycerz.apofis.api
 
 import java.io.IOException
-import java.math.BigInteger
 import java.nio.charset.CharacterCodingException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -132,33 +131,6 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
                 .addQueryParameter("include_compacted", "true").addQueryParameter("tool_preview_chars", "80")
         },
     )
-
-    /**
-     * [messages] for the reader: the same GET and query, but the status is checked first and only a 200 is read, and
-     * only its decoded body to [maxBytes], whatever length it declares; over it, [ApiError.Http] 413 with no code. No other
-     * status reads a byte of its body.
-     */
-    suspend fun readMessages(sessionId: String, limit: Int, offset: Int, maxBytes: Long): ReadMessages = exchange(
-        request(
-            url("api/sessions", sessionId, "messages") {
-                addQueryParameter("limit", "$limit").addQueryParameter("offset", "$offset")
-                    .addQueryParameter("order", "oldest").addQueryParameter("include_compacted", "true")
-            },
-        ).build(),
-        checked = false,
-    ) { response ->
-        when {
-            response.code == 401 -> throw ApiError.Unauthorized
-            response.code == 404 -> throw ApiError.NotFound
-            response.code != 200 -> throw ApiError.Http(response.code, null)
-        }
-        val bytes = response.bytesAtMost(maxBytes)
-        if (bytes.size > maxBytes) throw ApiError.Http(413, null)
-        val page = bytes.utf8()?.let { text ->
-            try { json.decodeFromString<ReadMessagesDto>(text) } catch (_: IllegalArgumentException) { null } // SerializationException is one
-        } ?: throw ApiError.Protocol
-        ReadMessages(page.sessionId, page.messages, page.pagination, bytes.size.toLong())
-    }
 
     /** Sends [bodyJson] unchanged, so a retry with the same [idempotencyKey] is byte-identical. */
     suspend fun startRun(bodyJson: String, idempotencyKey: String): RunStart {
