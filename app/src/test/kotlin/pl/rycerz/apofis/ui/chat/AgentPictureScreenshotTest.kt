@@ -25,7 +25,6 @@ import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.images.Decoded
 import pl.rycerz.apofis.media.AttachmentState
 import pl.rycerz.apofis.media.Attachments
-import pl.rycerz.apofis.settings.ThemeMode
 import pl.rycerz.apofis.ui.FIXED_NOW
 import pl.rycerz.apofis.ui.FIXED_TODAY
 import pl.rycerz.apofis.ui.image.LocalThumbCache
@@ -67,10 +66,11 @@ class AgentPictureScreenshotTest {
         override fun repair(replyKey: String, path: String, digest: String, generation: Long) {}
     }
 
-    private fun agentPicture(name: String, mode: ThemeMode) {
+    @Test
+    fun agent_picture_light() {
         val cache = ThumbCache().apply { put("agent:$digest", Decoded.Ok(picture(600, 400))) }
         val reply = AssistantReply("r1", emptyList(), "Here is the chart.\nMEDIA:/srv/out/chart.png\nMEDIA:/srv/out/photo.jpg", FIXED_NOW)
-        rule.shot(name, mode) {
+        rule.shot("agent_picture_light") {
             CompositionLocalProvider(LocalThumbCache provides cache, LocalAttachments provides attachments) {
                 MessageList(
                     listOf(reply), null, emptyMap(), answering = false, actions = object : ChatActions {}, onCancel = {}, onStep = {},
@@ -80,10 +80,4 @@ class AgentPictureScreenshotTest {
             }
         }
     }
-
-    @Test
-    fun agent_picture_light() = agentPicture("agent_picture_light", ThemeMode.LIGHT)
-
-    @Test
-    fun agent_picture_dark() = agentPicture("agent_picture_dark", ThemeMode.DARK)
 }

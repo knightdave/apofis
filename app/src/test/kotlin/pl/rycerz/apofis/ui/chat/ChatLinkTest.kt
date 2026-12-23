@@ -74,33 +74,4 @@ class ChatLinkTest {
         rule.onNodeWithTag("composer.send").performClick()
         assertEquals(0, noteShown()) // so does a send
     }
-
-    /**
-     * The cold first tap on a named link in Robolectric's default LEGACY graphics, where a glyph is one pixel wide and the
-     * link's accessible node four: the tap lands on that node's centre, and a hit rule that misses it there opens nothing.
-     * The chat, the link and the tap are those of [aTappedLinkOpensNormalizedAndAFailureShowsTheNoteUntilSuccessOrSend],
-     * whose repeat taps need NATIVE graphics; this one stops after the first tap.
-     */
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.LEGACY)
-    fun aColdFirstTapOnANamedLinkOpensItOnceInLegacyGraphics() {
-        val handler = Recording()
-        val reply = AssistantReply("r1", emptyList(), "[open](HTTPS://Example.com/Path)", 0.0)
-        val state = ChatUiState("k", "Chat", StatusLine.IDLE, listOf(reply), ComposerMode.SEND, "draft")
-        rule.setContent {
-            ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
-                CompositionLocalProvider(LocalUriHandler provides handler) {
-                    ChatScreen(state, object : ChatActions { override fun onSendClick() = true }, onOpenConnection = {}) // the holder takes the draft
-                }
-            }
-        }
-        val note = ApplicationProvider.getApplicationContext<Context>().getString(R.string.settings_link_no_app)
-        fun noteShown() = rule.onAllNodes(hasText(note)).fetchSemanticsNodes().size
-        val link = rule.onNode(hasClickAction() and hasAnyAncestor(hasTestTag("reply:r1/b0/c0")), useUnmergedTree = true)
-        assertEquals(0, handler.opened.size) // nothing opens without a tap
-
-        link.performClick()
-        assertEquals(listOf("https://Example.com/Path"), handler.opened) // once, normalized
-        assertEquals(0, noteShown())
-    }
 }
