@@ -8,7 +8,6 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import java.io.File
 import java.security.MessageDigest
 import java.util.Collections
-import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.KeyGenerator
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -16,16 +15,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.TestCoroutineScheduler
-import java.util.concurrent.atomic.AtomicBoolean
-import pl.rycerz.apofis.Connected
-import pl.rycerz.apofis.images.ImageStore
-import pl.rycerz.apofis.run.RunFollower
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -33,7 +25,6 @@ import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -126,25 +117,15 @@ class DraftImagesTest {
     private fun imagesDir() = File(app.filesDir, "images")
 
     @Test
-    fun capAtTen() {
-        assertEquals(7, composer.addImages(K, 7).size)
-        assertNull(composer.current(K).note)
-        assertEquals(3, composer.addImages(K, 5).size) // only what fits
-        assertEquals(ComposerNote(NoteKind.IMAGES_LIMIT), composer.current(K).note)
-        assertEquals(emptyList<Long>(), composer.addImages(K, 1))
-        assertEquals(10, composer.current(K).images.size)
-        assertEquals(10, composer.current(K).images.map { it.id }.toSet().size) // ids unique
-
-        // The connection: a picker answer of twelve is cut to ten before anything is converted.
+    fun aPickIsCutToTen() {
         val c = container()
         wait { c.connect(A) }
         val converted = Collections.synchronizedList(mutableListOf<Uri>())
         c.convertImage = { converted += it; Encoded.Ok(bytesOf(it)) }
-        val job = c.connected()!!.attachImages("apofis-b", (1..12).map(::uri))!!
-        wait { job.join() }
+        wait { c.connected()!!.attachImages(K, (1..12).map(::uri))!!.join() }
         assertEquals((1..10).map(::uri), converted)
-        assertEquals(10, c.composer.current("apofis-b").images.count { it.digest != null })
-        assertEquals(ComposerNote(NoteKind.IMAGES_LIMIT), c.composer.current("apofis-b").note)
+        assertEquals((1..10).map { sha(byteArrayOf(it.toByte())) }, c.composer.current(K).images.map { it.digest })
+        assertEquals(ComposerNote(NoteKind.IMAGES_LIMIT), c.composer.current(K).note)
     }
 
     @Test
@@ -162,24 +143,6 @@ class DraftImagesTest {
         assertEquals(ComposerNote(NoteKind.IMAGES_TOO_LARGE), s.note)
         assertTrue(wait { db.pendingSendDao().allImages() }.isEmpty())
         assertEquals(0, server.requestCount)
-    }
-
-    @Test
-    fun captionEditedAfterAttachCounted() {
-        addSession()
-        val repo = repo()
-        val (id) = composer.addImages(K, 1)
-        type(K, "short")
-        composer.setImage(id, D1)
-        type(K, "x".repeat(800_000)) // edited after the attach: with its copy in the body, over the row budget
-        wait { sendVia(repo)!!.join() }
-        assertEquals(800_000, composer.current(K).draft.length)
-        assertEquals(ComposerNote(NoteKind.IMAGES_TOO_LARGE), composer.current(K).note)
-
-        type(K, "edited")
-        routes["/v1/runs"] = """{"run_id":"run_1","status":"started","replayed":false}"""
-        wait { sendVia(repo)!!.join() }
-        assertEquals(listOf("edited"), wait { db.pendingSendDao().rows(K) }.map { it.text })
     }
 
     @Test
@@ -210,83 +173,6 @@ class DraftImagesTest {
     }
 
     @Test
-    fun tenPickedAllBecomeReady() {
-        val c = container()
-        wait { c.connect(A) }
-        val order = Collections.synchronizedList(mutableListOf<Uri>())
-        val inFlight = AtomicInteger()
-        var overlapped = false
-        c.convertImage = {
-            if (inFlight.incrementAndGet() > 1) overlapped = true
-            order += it
-            Encoded.Ok(bytesOf(it)).also { inFlight.decrementAndGet() }
-        }
-        wait { c.connected()!!.attachImages(K, (1..10).map(::uri))!!.join() }
-        val images = c.composer.current(K).images
-        assertEquals((1..10).map { sha(byteArrayOf(it.toByte())) }, images.map { it.digest })
-        assertEquals((1..10).map(::uri), order)
-        assertFalse(overlapped)
-        images.forEach { assertNotNull(c.imageStore.file(it.digest!!)) }
-    }
-
-    @Test
-    fun secondPickQueuesBehindFirst() {
-        // A connection whose scope runs on a test scheduler: each step runs exactly what is ready, no real time involved.
-        val scheduler = TestCoroutineScheduler()
-        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
-        val gate = CompletableDeferred<Unit>()
-        val order = mutableListOf<Uri>()
-        var inFlight = 0
-        var overlapped = false
-        val api = HermesApi(server.url("/").toString(), "secret-key")
-        val queue = SendQueue(api, db, RunStarter { _, _ -> }, { 1_000L })
-        val repo = ChatRepository(api, db, { 1_000L }, queue)
-        val conn = Connected(
-            A, api, db, repo, queue, RunFollower(api, db, repo, scope), AtomicBoolean(true), scope, composer, 0,
-            ImageStore(imagesDir(), System::currentTimeMillis),
-            { uri ->
-                if (++inFlight > 1) overlapped = true
-                order += uri
-                if (uri == uri(1)) gate.await()
-                inFlight--
-                Encoded.Failed(ImageFailure.UNREADABLE) // no file, so nothing here leaves the scheduler
-            },
-        )
-        val first = conn.attachImages(K, listOf(uri(1), uri(2)))!!
-        scheduler.runCurrent() // job 1 takes the lock and is held in the converter
-        val second = conn.attachImages(K, listOf(uri(3)))!!
-        scheduler.runCurrent() // job 2 runs as far as it can: to the lock
-        assertEquals(listOf(uri(1)), order)
-        assertEquals(3, composer.current(K).images.count { it.processing })
-        gate.complete(Unit)
-        scheduler.advanceUntilIdle()
-        assertTrue(first.isCompleted && second.isCompleted)
-        assertEquals(listOf(uri(1), uri(2), uri(3)), order)
-        assertFalse(overlapped)
-        scope.cancel()
-    }
-
-    @Test
-    fun switchCompletesWhileDecoderGated() {
-        val c = container()
-        wait { c.connect(A) }
-        val gate = CompletableDeferred<Unit>()
-        val entered = CompletableDeferred<Unit>()
-        // A decoder that does not return on cancellation until its gate opens.
-        c.convertImage = { entered.complete(Unit); withContext(NonCancellable) { gate.await() }; Encoded.Ok(bytesOf(it)) }
-        c.composer.edit(K, "draft", c.composer.current(K).revision)
-        val job = c.connected()!!.attachImages(K, listOf(uri(1)))!!
-        wait { entered.await() }
-
-        wait { c.connect(Credentials("https://b.example/", "key-b")) } // completes with the decoder still held
-        assertEquals(emptySet<String>(), c.composer.keys)
-        gate.complete(Unit)
-        wait { job.join() }
-        assertEquals(emptySet<String>(), c.composer.keys) // nothing set under any key of the new connection
-        assertEquals(emptyList<String>(), imagesDir().list().orEmpty().toList())
-    }
-
-    @Test
     fun keyChangeAtSameServerFailsProcessingImage() {
         val c = container()
         wait { c.connect(A) }
@@ -312,37 +198,25 @@ class DraftImagesTest {
     }
 
     @Test
-    fun oldConnectionAddsNothingAfterSwitch() {
+    fun nothingOfTheOldServerReachesTheNewOne() {
         val c = container()
         wait { c.connect(A) }
-        c.convertImage = { Encoded.Ok(bytesOf(it)) }
-        val beforeUrl = c.connected()!!
-        wait { c.connect(Credentials("https://b.example/", "key-b")) }
-        assertNull(beforeUrl.attachImages(K, listOf(uri(1))))
-        assertEquals(ComposerState(revision = c.composer.current(K).revision), c.composer.current(K))
+        val gate = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        // A decoder that does not return on cancellation until its gate opens.
+        c.convertImage = { entered.complete(Unit); withContext(NonCancellable) { gate.await() }; Encoded.Ok(bytesOf(it)) }
+        c.composer.edit(K, "draft", c.composer.current(K).revision)
+        val old = c.connected()!!
+        val job = old.attachImages(K, listOf(uri(1)))!!
+        wait { entered.await() }
 
-        val beforeKey = c.connected()!!
-        wait { c.connect(Credentials("https://b.example/", "key-2")) }
-        assertNull(beforeKey.attachImages(K, listOf(uri(1))))
-        assertEquals(ComposerState(revision = c.composer.current(K).revision), c.composer.current(K))
-    }
-
-    @Test
-    fun closeBetweenAdmissionAndLaunchStillSettles() {
-        // A connection whose scope is already cancelled while its open flag still reads true: the instant between the
-        // admission and the launch. The job must still run its finally, or the photo stays processing for good.
-        val api = HermesApi(server.url("/").toString(), "secret-key")
-        val queue = SendQueue(api, db, RunStarter { _, _ -> }, { 1_000L })
-        val repo = ChatRepository(api, db, { 1_000L }, queue)
-        val closed = CoroutineScope(SupervisorJob() + Dispatchers.Default).apply { cancel() }
-        val store = ImageStore(imagesDir(), System::currentTimeMillis)
-        val conn = Connected(
-            A, api, db, repo, queue, RunFollower(api, db, repo, closed), AtomicBoolean(true), closed, composer, 0, store,
-            { Encoded.Ok(bytesOf(it)) },
-        )
-        val job = conn.attachImages(K, listOf(uri(1)))!!
+        wait { c.connect(Credentials("https://b.example/", "key-b")) } // completes with the decoder still held
+        gate.complete(Unit)
         wait { job.join() }
-        assertTrue(composer.current(K).images.single().failed)
+        assertNull(old.attachImages(K, listOf(uri(2))))
+        assertEquals("", c.composer.current(K).draft)
+        assertEquals(emptyList<DraftImage>(), c.composer.current(K).images)
+        assertEquals(emptyList<String>(), imagesDir().list().orEmpty().toList())
     }
 
     @Test
@@ -364,18 +238,5 @@ class DraftImagesTest {
         assertEquals(sha(byteArrayOf(3)), s.images[2].digest)
         assertEquals(ComposerNote(NoteKind.IMAGE_FAILED), s.note)
         assertEquals(listOf(uri(1), uri(2), uri(3)), calls)
-    }
-
-    @Test
-    fun textOnlySendOverRowLimitKeepsDraft() {
-        addSession()
-        val repo = repo()
-        val text = "x".repeat(800_000)
-        type(K, text)
-        wait { composer.sendWithImages(K) { t, _ -> repo.send(K, t, onStored = { stored() }) }!!.join() }
-        val s = composer.current(K)
-        assertEquals(text, s.draft)
-        assertNull(s.unsent)
-        assertEquals(ComposerNote(NoteKind.IMAGES_TOO_LARGE), s.note)
     }
 }

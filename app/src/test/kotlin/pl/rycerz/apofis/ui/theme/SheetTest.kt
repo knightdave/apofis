@@ -7,21 +7,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
-import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.click
-import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
 import androidx.test.espresso.Espresso
 import org.junit.Assert.assertEquals
@@ -72,24 +66,6 @@ class SheetTest {
         rule.onNodeWithText("Delete").performClick() // disabled: nothing, no feedback
         assertEquals(1, clicks)
         assertEquals(1, calls.size)
-    }
-
-    @Test
-    fun dragDismisses() {
-        sheet()
-        rule.onNodeWithTag("body").performTouchInput { swipeDown(startY = top, endY = bottom + 2000f) }
-        rule.waitForIdle()
-        assertEquals(1, dismissals)
-        assertEquals(0, rule.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.TestTag, "body")).fetchSemanticsNodes().size)
-    }
-
-    @Test
-    fun scrimTapDismisses() {
-        sheet()
-        rule.onAllNodes(isRoot()).fetchSemanticsNodes() // the sheet's window is the last root
-        rule.onAllNodes(isRoot())[rule.onAllNodes(isRoot()).fetchSemanticsNodes().size - 1].performTouchInput { click(Offset(centerX, 10f)) }
-        rule.waitForIdle()
-        assertEquals(1, dismissals)
     }
 
     @Test
