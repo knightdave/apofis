@@ -389,6 +389,21 @@ class DrawerUiTest {
         assertTrue("$approvals", approvals.isEmpty())
     }
 
+    /** Back belongs to the open drawer: the grown editor under it stays grown. */
+    @Test
+    fun backUnderTheOpenDrawerDoesNotReachTheChat() {
+        shownChat = chat.copy(draft = (1..5).joinToString("\n") { "Line $it" })
+        show()
+        rule.onNodeWithContentDescription("Expand the editor").performClick()
+        frames(30)
+        runCode { state.open() }
+        settled()
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        settled()
+        assertClosed()
+        rule.onNodeWithContentDescription("Collapse the editor").assertExists()
+    }
+
     @Test
     fun scrimBackAndTalkBackDismissClose() {
         show(PushDrawerValue.Open)

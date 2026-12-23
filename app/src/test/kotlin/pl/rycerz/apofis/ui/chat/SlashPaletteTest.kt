@@ -215,6 +215,10 @@ class SlashPaletteTest {
         host("/")
         keyboard(0)
         val natural = bounds(palette).height
+        for (left in listOf(230, 240, 250, 260)) { // dp above the keyboard, around the height that has no title bar
+            keyboard(960 - 2 * left)
+            assertTrue("$left dp: ${bounds(palette)}", bounds(palette).height >= 96f - 0.5f)
+        }
         keyboard(400)
         assertTrue("the palette shrank", bounds(palette).height < natural)
         assertTrue("above the field", bounds(palette).bottom <= bounds(hasTestTag(FIELD_TAG)).top)

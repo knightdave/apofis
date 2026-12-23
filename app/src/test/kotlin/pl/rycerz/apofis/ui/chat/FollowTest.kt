@@ -1,9 +1,12 @@
 package pl.rycerz.apofis.ui.chat
 
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -17,6 +20,8 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.test.swipeDown
 import java.time.ZoneOffset
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -70,6 +75,7 @@ class FollowTest {
     }
 
     private lateinit var list: LazyListState
+    private lateinit var scope: CoroutineScope
 
     private fun show(initial: ChatUiState, index: Int = 0, reduceMotion: Boolean = true): (ChatUiState) -> Unit {
         rule.mainClock.autoAdvance = false
@@ -80,6 +86,7 @@ class FollowTest {
         rule.setContent {
             ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = reduceMotion, blur = false) {
                 list = rememberLazyListState(index)
+                scope = rememberCoroutineScope()
                 val now = ui
                 ChatScreen(now, actions, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY, listState = list)
             }
@@ -154,6 +161,19 @@ class FollowTest {
         set(state(null, ended + UserMessage("u14", "Asked at the desk", steered = false, timestamp = FIXED_NOW)))
         frames(10)
         assertEquals("another program wrote", held, anchor())
+    }
+
+    /** A mouse wheel scrolls without a drag: growth does not pull against it. */
+    @Test
+    fun aScrollWithoutADragIsNotPulledBack() {
+        val set = show(state(live(text(400))))
+        rule.runOnUiThread { scope.launch { list.animateScrollBy(1_500f, tween(500)) } }
+        for (i in 1..10) {
+            set(state(live(text(400 + i * 100))))
+            frames(3)
+        }
+        frames(60)
+        assertTrue("${distanceFromBottom()}", distanceFromBottom() > 112)
     }
 
     @Test
