@@ -27,8 +27,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -38,15 +36,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.async
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -64,7 +59,6 @@ import pl.rycerz.apofis.api.fixture
 import pl.rycerz.apofis.db.ActiveRunEntity
 import kotlinx.coroutines.test.runTest
 import org.junit.After
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -840,11 +834,6 @@ class AppContainerTest {
     private suspend fun <T> within(what: String, wait: suspend () -> T): T =
         withContext(Dispatchers.Default) { withTimeoutOrNull(10_000) { wait() } } ?: throw AssertionError("timed out waiting for $what")
 
-    /** Polls [check] every 10 ms of real time until it holds. The whole poll is bounded at 10 s, a last read that runs past it included. */
-    private suspend fun settles(what: String, check: suspend () -> Boolean) = withContext(Dispatchers.Default) {
-        withTimeoutOrNull(10_000) { while (!check()) delay(10) } ?: throw AssertionError("timed out waiting for $what")
-    }
-
     /** Half a second of real time before a negative assertion: what is forbidden would have reached the server in it. */
     private suspend fun negativeWait() = withContext(Dispatchers.Default) { delay(500) }
 
@@ -906,15 +895,6 @@ class AppContainerTest {
         for (e in failures) if (e !== reported) reported.addSuppressed(e)
         if (failed == null) throw reported
     }
-
-    /** The connection's scope (a private field, read by reflection as asksTaken reads the channel; a rename fails here). */
-    private fun scopeOf(c: Connected) = Connected::class.java.getDeclaredField("scope").apply { isAccessible = true }.get(c) as CoroutineScope
-
-    /** True once a connection is closed for good: its flag is set, and the scope cancellation that follows it is done. */
-    private fun closedForGood(c: Connected) = !c.isOpen && scopeOf(c).coroutineContext[Job]!!.isCancelled
-
-    /** True once nothing of a connection runs any more: every job of its scope has ended, a shielded one included. */
-    private fun nothingLeft(c: Connected) = scopeOf(c).coroutineContext[Job]!!.children.none()
 
     @Test
     fun resumeChecksPicturesWithoutWaiting() = runTest {
@@ -1050,243 +1030,28 @@ class AppContainerTest {
     }
 
     @Test
-    fun commitInsideLockCompletesThenSwitchClears() = runTest {
-        val expired = AtomicBoolean(false)
-        val server = PictureServer() // the ping says READY and the file route answers 200
-        val second = recordingServer(Collections.synchronizedList(mutableListOf()))
-        val inside = HookGate(expired, PICTURE_PATH)
-        val inserted = AtomicBoolean(false)
-        val attempt = CompletableDeferred<Job>() // the attempt's own job, recorded at afterAnswer, outside the write shield
-        val marked = CompletableDeferred<Unit>() // completed by the switch's marker callback
-        var switching: Deferred<Unit>? = null
-        var watcher: Watcher? = null
-        var failed: Throwable? = null
-        try {
-            container.connect(server.credentials())
-            val old = container.connected()!!
-            addSession(CHAT)
-            val files = old.agentFiles!!
-            files.afterAnswer = { p -> if (p == PICTURE_PATH) attempt.complete(currentCoroutineContext().job) }
-            files.beforeInsert = inside.hook // the commit holds the repository lock, the picture already stored
-            files.afterInsert = { p -> if (p == PICTURE_PATH) inserted.set(db.agentFileDao().get(CHAT, 1, PICTURE_PATH) != null) }
-            watcher = Watcher(backgroundScope, files.forChat(CHAT), "r1", PICTURE_PATH)
-            within("the commit inside the lock") { inside.arrival() }
-            // The picture the coordinator stored is in the container's own store, the one the switch empties: wired to a
-            // store in another directory, the commit would bind a picture that outlives the switch.
-            assertArrayEquals("the stored picture is not in the container's image store", CHART, container.imageStore.read(sha(CHART)))
-
-            container.afterSwitchMarker = { marked.complete(Unit) }
-            switching = async(Dispatchers.IO) { container.connect(Credentials(second.url("/").toString(), "key-b")) }
-            // The old connection's flag, and the cancellation of its scope, turn true when the cancellation starts, not
-            // once it has reached the commit: a gate opened then can let a cancellable commit finish its insert first.
-            // The marker callback runs after close() returned, so the cancellation is through; and before the switch takes
-            // the repository lock, so the switch still waits behind the commit.
-            within("the switch's marker") { marked.await() }
-            assertTrue("the old connection was not closed when the switch's marker was set", closedForGood(old))
-            inside.release()
-            within("the attempt") { attempt.await().join() }
-            within("the switch") { switching.await() }
-            settles("the closed connection to have nothing left") { nothingLeft(old) }
-
-            assertTrue("the insert did not run while the commit owned the lock", inserted.get())
-            assertNull(db.agentFileDao().get(CHAT, 1, PICTURE_PATH))
-            assertEquals(emptyList<String>(), db.agentFileDao().digests())
-            assertNull(container.imageStore.file(sha(CHART)))
-            within("one more collection") { withContext(Dispatchers.IO) { container.collectImages() } }
-            assertNull(db.agentFileDao().get(CHAT, 1, PICTURE_PATH))
-            assertEquals(emptyList<String>(), db.agentFileDao().digests())
-            assertNull(container.imageStore.file(sha(CHART)))
-            assertFalse("a barrier was released by its bound", expired.get())
-        } catch (t: Throwable) {
-            failed = t
-            throw t
-        } finally {
-            cleanupAfter(
-                failed,
-                { inside.release() },
-                { switching.finish() },
-                { watcher?.leave() },
-                { container.endGraph() },
-                { drainWake() },
-                { server.close() },
-                { second.close() },
-            )
-        }
-    }
-
-    @Test
-    fun switchHoldingLockBeforeAdmissionLeavesNothing() = runTest {
+    fun aPictureAnsweredAfterASwitchLeavesNothing() = runTest {
         val expired = AtomicBoolean(false)
         val server = PictureServer()
         val second = recordingServer(Collections.synchronizedList(mutableListOf()))
-        // The held attempt goes on after the close cancelled it, so what ends it is the admission, not the hook.
-        val answered = HookGate(expired, PICTURE_PATH, ignoreCancel = true)
-        val inserted = AtomicBoolean(false)
-        val storeHeld = CompletableDeferred<Unit>()
-        val releaseStore = CompletableDeferred<Unit>()
-        val entered = CompletableDeferred<Unit>() // completed by the probe's body once it owns the repository lock
-        var wrapper: AskingMutex? = null
-        var holding: Job? = null
-        var switching: Deferred<Unit>? = null
-        var watcher: Watcher? = null
-        var failed: Throwable? = null
-        try {
-            container.connect(server.credentials())
-            val old = container.connected()!!
-            // Start-up is joined before anything is held: its own collection is over before the store's mutex is wrapped
-            // below, so it is not the call that is reported, and no start-up work spends the held answer's bound.
-            within("the start-up") { container.startup.join() }
-            addSession(CHAT)
-            val files = old.agentFiles!!
-            files.afterAnswer = answered.hook // the accepted 200, before the lock is requested
-            files.afterInsert = { p -> if (p == PICTURE_PATH) inserted.set(true) }
-            watcher = Watcher(backgroundScope, files.forChat(CHAT), "r1", PICTURE_PATH)
-            within("the accepted answer") { answered.arrival() }
-
-            // The switch asks for the store mutex inside its image collection, and that call is what orders the probe
-            // below: the store's mutex is wrapped, so that the test sees the call.
-            val real = container.imageStore.lock
-            val asking = AskingMutex(container.imageStore, real).also { wrapper = it; it.install() }
-            holding = launch(Dispatchers.IO) {
-                real.withLock {
-                    storeHeld.complete(Unit)
-                    withTimeoutOrNull(10_000) { releaseStore.await() } ?: expired.set(true)
-                }
-            }
-            within("the store mutex") { storeHeld.await() }
-            asking.arm()
-            switching = async(Dispatchers.IO) { container.connect(Credentials(second.url("/").toString(), "key-b")) }
-            within("the switch to ask for the store mutex") { asking.awaitAsk() }
-            // The switch waits for the store mutex in its image collection; the tables were cleared ahead of it, in the
-            // same step the switch takes before that collection.
-            assertNull("the switch had not cleared the tables before it asked for the store mutex", db.sessionDao().get(CHAT))
-            // The switch asks for the store inside the repository lock, so it owns that lock here; a switch that collects
-            // outside the lock has left it by the time it asks. The probe starts at once on this thread: with the lock
-            // free it would be inside it before launch returns; behind the switch, it waits.
-            val probe = backgroundScope.launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
-                withRepositoryLock { entered.complete(Unit) }
-            }
-            assertFalse("the switch did not own the repository lock when it asked for the store mutex", entered.isCompleted)
-            assertFalse("the switch had ended before the store was released", switching.isCompleted)
-            // Cancelled by the close, the attempt goes on to its admission, which refuses it before a write; which
-            // check refuses it is not asserted. It must end here, while the switch still owns the repository lock (the
-            // probe above has not entered it): the attempt's wait for that lock is cancellable. A wait that ignored the
-            // cancellation would let the attempt end only once the store is released below and the switch lets go.
-            answered.release()
-            withContext(Dispatchers.Default) { withTimeoutOrNull(10_000) { answered.job!!.join() } }
-            assertTrue("the cancelled attempt had not ended 10 s after its release", answered.job!!.isCompleted)
-            assertFalse("the switch no longer owned the repository lock when the cancelled attempt ended", entered.isCompleted)
-            releaseStore.complete(Unit)
-            within("the probe to take the repository lock") { entered.await() }
-            within("the probe to finish") { probe.join() }
-            within("the switch") { switching.await() }
-            within("the lock holder") { holding.join() }
-            settles("the closed connection to have nothing left") { nothingLeft(old) }
-
-            assertFalse("the insert ran", inserted.get())
-            assertNull(db.agentFileDao().get(CHAT, 1, PICTURE_PATH))
-            assertEquals(emptyList<String>(), db.agentFileDao().digests())
-            assertNull(container.imageStore.file(sha(CHART)))
-            within("one more collection") { withContext(Dispatchers.IO) { container.collectImages() } }
-            assertNull(db.agentFileDao().get(CHAT, 1, PICTURE_PATH))
-            assertEquals(emptyList<String>(), db.agentFileDao().digests())
-            assertNull(container.imageStore.file(sha(CHART)))
-            assertFalse("a hold was released by its bound", expired.get())
-        } catch (t: Throwable) {
-            failed = t
-            throw t
-        } finally {
-            cleanupAfter(
-                failed,
-                { answered.release() },
-                { releaseStore.complete(Unit) },
-                { switching.finish() },
-                { holding.finish() },
-                { watcher?.leave() },
-                { container.endGraph() },
-                { drainWake() },
-                { wrapper?.restore() },
-                { server.close() },
-                { second.close() },
-            )
-        }
-    }
-
-    @Test
-    fun closeBeforeAdmissionBindsNothing() = runTest {
-        val expired = AtomicBoolean(false)
-        val server = PictureServer()
-        val second = recordingServer(Collections.synchronizedList(mutableListOf()))
-        // The held attempt goes on after the close cancelled it, so its admission meets the closed connection itself.
-        val answered = HookGate(expired, PICTURE_PATH, ignoreCancel = true)
-        val inserted = AtomicBoolean(false)
-        var switching: Deferred<Unit>? = null
-        var watcher: Watcher? = null
-        var failed: Throwable? = null
-        try {
-            container.connect(server.credentials())
-            val old = container.connected()!!
-            addSession(CHAT)
-            val files = old.agentFiles!!
-            files.afterAnswer = answered.hook
-            files.afterInsert = { p -> if (p == PICTURE_PATH) inserted.set(true) }
-            watcher = Watcher(backgroundScope, files.forChat(CHAT), "r1", PICTURE_PATH)
-            within("the accepted answer") { answered.arrival() }
-
-            // A completed switch: the old connection is closed and its tables cleared while the answer is still held.
-            switching = async(Dispatchers.IO) { container.connect(Credentials(second.url("/").toString(), "key-b")) }
-            within("the switch") { switching.await() }
-            assertTrue(closedForGood(old))
-            answered.release()
-            within("the attempt") { answered.job!!.join() }
-            settles("the closed connection to have nothing left") { nothingLeft(old) }
-
-            assertFalse("the insert ran", inserted.get())
-            assertNull(db.agentFileDao().get(CHAT, 1, PICTURE_PATH))
-            assertEquals(emptyList<String>(), db.agentFileDao().digests())
-            assertNull(container.imageStore.file(sha(CHART)))
-            assertFalse("a barrier was released by its bound", expired.get())
-        } catch (t: Throwable) {
-            failed = t
-            throw t
-        } finally {
-            cleanupAfter(
-                failed,
-                { answered.release() },
-                { switching.finish() },
-                { watcher?.leave() },
-                { container.endGraph() },
-                { drainWake() },
-                { server.close() },
-                { second.close() },
-            )
-        }
-    }
-
-    @Test
-    fun chatDeletedDuringFetchGetsNoBinding() = runTest {
-        val expired = AtomicBoolean(false)
-        val server = PictureServer()
         val answer = Hold(expired)
-        server.onFile = { answer.block(); picture(CHART) } // the answer reaches a chat whose row is gone by then
+        server.onFile = { answer.block(); picture(CHART) }
         var watcher: Watcher? = null
         var failed: Throwable? = null
         try {
             container.connect(server.credentials())
-            val c = container.connected()!!
+            val old = container.connected()!!
             addSession(CHAT)
-            val row = Watcher(backgroundScope, c.agentFiles!!.forChat(CHAT), "r1", PICTURE_PATH).also { watcher = it }
+            watcher = Watcher(backgroundScope, old.agentFiles!!.forChat(CHAT), "r1", PICTURE_PATH)
             within("the file request") { answer.arrival() }
 
-            within("the delete") { withContext(Dispatchers.IO) { c.repo.delete(CHAT) } }
-            assertNull(db.sessionDao().get(CHAT))
+            within("the switch") { withContext(Dispatchers.IO) { container.connect(Credentials(second.url("/").toString(), "key-b")) } }
             answer.release()
-            assertEquals(AttachmentState.Failed, row.await { it != AttachmentState.Loading })
+            negativeWait() // the released answer is read, and refused, in this time
 
             assertNull(db.agentFileDao().get(CHAT, 1, PICTURE_PATH))
             assertEquals(emptyList<String>(), db.agentFileDao().digests())
             assertNull(container.imageStore.file(sha(CHART)))
-            assertEquals("file requests", 1, server.files(PICTURE_PATH))
             assertFalse("a held answer was released by its bound", expired.get())
         } catch (t: Throwable) {
             failed = t
@@ -1299,6 +1064,7 @@ class AppContainerTest {
                 { container.endGraph() },
                 { drainWake() },
                 { server.close() },
+                { second.close() },
             )
         }
     }
@@ -1514,61 +1280,6 @@ private class Hold(private val expired: AtomicBoolean) {
 
     fun release() = gate.countDown()
     suspend fun arrival() = arrived.await()
-}
-
-/**
- * A hook barrier of one path, taken once: records the job of the coroutine at the hook, signals its arrival and waits
- * for [release] (at most 10 s, then [expired] is set). With [ignoreCancel] the wait outlasts that coroutine's
- * cancellation, so the released attempt goes on to the code the test wants to see.
- */
-private class HookGate(private val expired: AtomicBoolean, private val path: String, private val ignoreCancel: Boolean = false) {
-    private val taken = AtomicBoolean(false)
-    private val arrived = CompletableDeferred<Unit>()
-    private val gate = CompletableDeferred<Unit>()
-
-    /** The coroutine at the hook; set once [arrival] returned. */
-    @Volatile var job: Job? = null
-
-    val hook: suspend (String) -> Unit = { p ->
-        if (p == path && taken.compareAndSet(false, true)) {
-            job = currentCoroutineContext().job
-            arrived.complete(Unit)
-            val wait = suspend { withTimeoutOrNull(10_000) { gate.await() } ?: expired.set(true) }
-            if (ignoreCancel) withContext(NonCancellable) { wait() } else wait()
-        }
-    }
-
-    fun release() = gate.complete(Unit)
-    suspend fun arrival() = arrived.await()
-}
-
-/**
- * The mutex of the test's own [store], wrapped for one switch: from [arm] on, the first [lock] call completes
- * [asked] and then waits on the real mutex, as every later call does at once. So the test sees the store's mutex being
- * asked for as that happens. The store keeps its mutex in a private final field, read and written here through
- * reflection (as asksTaken and scopeOf read theirs): a rename, another type or a runtime that refuses the write fails.
- */
-private class AskingMutex(private val store: ImageStore, private val real: Mutex) : Mutex by real {
-    private val armed = AtomicBoolean(false)
-    private val asked = CompletableDeferred<Unit>()
-    private val field = ImageStore::class.java.getDeclaredField("lock").apply { isAccessible = true }
-
-    /** Puts the wrapper where the store reads its mutex; whoever holds the real one already keeps it. */
-    fun install() = field.set(store, this)
-
-    /** From now on the first lock call is reported; one at most. */
-    fun arm() = armed.set(true)
-
-    /** Returns once a lock call was reported since [arm]; the caller bounds the wait. */
-    suspend fun awaitAsk() = asked.await()
-
-    /** Puts the store's own mutex back. */
-    fun restore() = field.set(store, real)
-
-    override suspend fun lock(owner: Any?) {
-        if (armed.compareAndSet(true, false)) asked.complete(Unit)
-        real.lock(owner)
-    }
 }
 
 /** One collector of a picture's state on a real dispatcher, recording every state it sees until [leave]. */

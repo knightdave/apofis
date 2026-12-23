@@ -261,7 +261,7 @@ class DecodeTest {
         assertNull(reason(ImageInput.Bytes(bytes)))
     }
 
-    /** A provider that never answers does not leave the picture loading for ever. */
+    /** A provider that never answers does not leave the picture loading for ever, nor hold up the next one. */
     @Test
     fun aStuckProviderTimesOut() = runBlocking {
         val clock = TestCoroutineScheduler()
@@ -275,6 +275,8 @@ class DecodeTest {
         try {
             val result = async(UnconfinedTestDispatcher(clock)) { reason(ImageInput.Content(uri("slow"))) }
             withTimeout(10_000) { entered.await() }
+            route("fine") { fileAfd(png(4, 4)) }
+            assertNull(withTimeout(10_000) { reason(ImageInput.Content(uri("fine"))) })
             clock.advanceTimeBy(20_000)
             clock.runCurrent()
             assertEquals(UNREADABLE, withTimeout(10_000) { result.await() })

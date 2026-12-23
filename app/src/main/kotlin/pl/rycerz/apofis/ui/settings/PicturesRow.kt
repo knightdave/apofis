@@ -43,7 +43,7 @@ import pl.rycerz.apofis.ui.theme.ChatText
 import pl.rycerz.apofis.ui.theme.SheetRow
 
 private val AddonStatus.label get() = when (this) {
-    AddonStatus.UNKNOWN, AddonStatus.CHECKING -> R.string.settings_pictures_checking
+    AddonStatus.CHECKING -> R.string.settings_pictures_checking
     AddonStatus.READY -> R.string.settings_pictures_ready
     AddonStatus.NEEDED -> R.string.settings_pictures_needed
     AddonStatus.NOT_READY -> R.string.settings_pictures_not_working
@@ -52,7 +52,7 @@ private val AddonStatus.label get() = when (this) {
 }
 
 private val AddonStatus.detail get() = when (this) {
-    AddonStatus.UNKNOWN, AddonStatus.CHECKING -> null
+    AddonStatus.CHECKING -> null
     AddonStatus.READY -> R.string.pictures_ready
     AddonStatus.NEEDED -> R.string.pictures_install
     AddonStatus.NOT_READY -> R.string.pictures_not_working

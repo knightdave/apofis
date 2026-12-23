@@ -88,7 +88,7 @@ suspend fun readShare(context: Context, share: ShareIntent, maxBytes: Long = Ima
             var kept = 0L
             for (uri in share.uris.take(ImageLimits.MAX_IMAGES)) {
                 when (val r = toUploadJpeg(context, ImageInput.Content(uri))) {
-                    is Encoded.Failed -> failed(notes, r.reason) // BUSY included: no retry, as for picked photos
+                    is Encoded.Failed -> failed(notes, r.reason)
                     is Encoded.Ok -> if (r.jpeg.size <= maxBytes - kept) {
                         images += r.jpeg
                         kept += r.jpeg.size

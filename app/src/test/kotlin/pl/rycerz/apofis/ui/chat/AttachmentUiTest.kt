@@ -112,10 +112,6 @@ class AttachmentUiTest {
         override fun retry(replyKey: String, path: String) {
             asked += "retry $path"
         }
-        override fun generation(replyKey: String, path: String) = 7L
-        override fun repair(replyKey: String, path: String, digest: String, generation: Long) {
-            asked += "repair $path $digest $generation"
-        }
     }
 
     private val fake = FakeAttachments()
@@ -230,22 +226,23 @@ class AttachmentUiTest {
         assertEquals(listOf<ViewerImage>(ViewerImage.Stored(digest)), opened)
     }
 
-    /** A Retry keeps a stored file that still matches its name, and has a lost or wrong one fetched again. */
+    /** A Retry keeps a stored file that still matches its name, and has a lost or damaged one fetched again. */
     @Test
-    fun retryRepairsOnlyAFileThatIsGoneOrNoPicture() {
+    fun retryAsksAgainOnlyForAFileThatIsGoneOrDamaged() {
         val gone = "a".repeat(64)
-        val words = put("Just some words, not a picture at all.".toByteArray())
+        val damaged = put(png(30, 20))
+        store.file(damaged)!!.writeText("no longer what its name says")
         bind("/srv/out/undecodable.png", put(broken))
         bind("/srv/out/gone.png", gone)
-        bind("/srv/out/words.png", words)
-        list(listOf(reply("r1", "MEDIA:/srv/out/undecodable.png\nMEDIA:/srv/out/gone.png\nMEDIA:/srv/out/words.png")))
-        for ((index, name) in listOf("undecodable.png", "gone.png", "words.png").withIndex()) {
+        bind("/srv/out/damaged.png", damaged)
+        list(listOf(reply("r1", "MEDIA:/srv/out/undecodable.png\nMEDIA:/srv/out/gone.png\nMEDIA:/srv/out/damaged.png")))
+        for ((index, name) in listOf("undecodable.png", "gone.png", "damaged.png").withIndex()) {
             assertTile(failed, listOf(copy, retry), "r1/a$index", name)
             tap(retry, "r1/a$index")
             rule.waitForIdle()
             rule.waitUntil(10_000) { fake.asked.size >= index }
         }
-        assertEquals(listOf("repair /srv/out/gone.png $gone 7", "repair /srv/out/words.png $words 7"), fake.asked)
+        assertEquals(listOf("retry /srv/out/gone.png", "retry /srv/out/damaged.png"), fake.asked)
     }
 
     /** The decode cache is shared: another row's failure must not make a Retry of a good picture fail again. */
