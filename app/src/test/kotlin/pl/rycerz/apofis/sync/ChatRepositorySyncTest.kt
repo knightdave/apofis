@@ -138,6 +138,7 @@ class ChatRepositorySyncTest {
                 sessionJson("apofis-push-1"),
                 sessionJson("apofis-h", hidden = true),
                 sessionJson("apofis-a"),
+                """{"id":"sub","source":"api_server","title":"A helper's work","pinned":false,"archived":false,"hidden":false,"started_at":1.0,"message_count":4,"is_internal_child":true}""",
                 // Another program's chat with no message, title or preview.
                 """{"id":"empty","source":"api_server","title":null,"pinned":false,"archived":false,"hidden":false,"started_at":1.0,"message_count":0}""",
             ),

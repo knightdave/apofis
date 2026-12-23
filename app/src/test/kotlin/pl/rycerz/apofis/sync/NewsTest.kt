@@ -43,7 +43,7 @@ private const val HOUR = 3600.0
  */
 @RunWith(RobolectricTestRunner::class)
 class NewsTest {
-    private class Chat(val rows: List<String>, var active: Double, val pinned: Boolean = false, var archived: Boolean = false, var readable: Boolean = true)
+    private class Chat(val rows: List<String>, var active: Double, val pinned: Boolean = false, var archived: Boolean = false, var readable: Boolean = true, val source: String = "api_server")
 
     private val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).allowMainThreadQueries().build()
     private val server = MockWebServer()
@@ -86,8 +86,9 @@ class NewsTest {
         if (id == null) {
             val limit = url.queryParameter("limit")!!.toInt()
             if (limit == 200 && !wholeList) return null
-            val byActivity = chats.entries.filter { !it.value.archived }.sortedByDescending { it.value.active }
-            val page = if (url.queryParameter("source") == null) byActivity else byActivity.take(limit) + byActivity.drop(limit).filter { it.value.pinned }
+            val source = url.queryParameter("source")
+            val byActivity = chats.entries.filter { !it.value.archived && (source == null || it.value.source == source) }.sortedByDescending { it.value.active }
+            val page = if (source == null) byActivity else byActivity.take(limit) + byActivity.drop(limit).filter { it.value.pinned }
             return """{"data":[${page.joinToString(",") { row(it.key, it.value) }}],"has_more":false}"""
         }
         val chat = chats.getValue(id)
@@ -99,7 +100,7 @@ class NewsTest {
     }
 
     /** As the server sends it: only a [listed] row tells the last activity. */
-    private fun row(id: String, c: Chat, listed: Boolean = true) = """{"id":"$id","source":"api_server","title":"Chat $id","pinned":${c.pinned},"archived":${c.archived},""" +
+    private fun row(id: String, c: Chat, listed: Boolean = true) = """{"id":"$id","source":"${c.source}","title":"Chat $id","pinned":${c.pinned},"archived":${c.archived},""" +
         """"hidden":false,"started_at":1.0,${if (listed) """"last_active":${c.active},"preview":"p",""" else ""}"message_count":${c.rows.size}}"""
 
     // The rows a turn leaves, as a private server showed them on 2026-12-23.
@@ -204,6 +205,17 @@ class NewsTest {
         finished("theirs", 5001.0)
         look()
         assertEquals("from now on they are told", listOf("mine" to Notice.FINISHED, "theirs" to Notice.FINISHED), news())
+    }
+
+    /** Written while the pages of the list were being fetched: it is older than the read-only chat's last word, and still new. */
+    @Test
+    fun aReadOnlyChatsActivityHidesNoNewChat() = runTest {
+        finished("a", 100.0)
+        chats["tg"] = Chat(listOf(said(1, 500.0)), 500.0, source = "telegram")
+        look()
+        chats["post"] = Chat(listOf(said(2, 300.0, finish = null)), 300.0)
+        look()
+        assertEquals(listOf("post" to Notice.MESSAGE), news())
     }
 
     @Test

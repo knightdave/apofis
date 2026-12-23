@@ -189,11 +189,11 @@ class DrawerViewModelTest {
             preview = null, stale = false, existsOnServer = false))
     }
 
-    private suspend fun addSession(key: String, title: String, onServer: Boolean = true, active: Double = clock.get() / 1000.0) =
+    private suspend fun addSession(key: String, title: String, onServer: Boolean = true, active: Double = clock.get() / 1000.0, readOnly: Boolean = false) =
         db.sessionDao().upsert(
             SessionEntity(
                 key = key, currentId = key, lineageIds = "", title = title, pinned = false, archived = false, startedAt = active,
-                lastActiveAt = active, messageCount = 2, preview = null, stale = false, existsOnServer = onServer,
+                lastActiveAt = active, messageCount = 2, preview = null, stale = false, existsOnServer = onServer, readOnly = readOnly,
             ),
         )
 
@@ -292,9 +292,10 @@ class DrawerViewModelTest {
     }
 
     @Test
-    fun startupPrefersHistoryOverANewerBlank() = runTest {
+    fun startupPrefersAChatToGoOnWithOverANewerBlankOrReadOnlyOne() = runTest {
         onTestScheduler()
         addSession("apofis-a", "Trip", active = t - 600)
+        addSession("tg", "Backup notes", active = t - 60, readOnly = true)
         addBlank(t)
         val vm = vm()
         advanceUntilIdle()

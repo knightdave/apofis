@@ -430,6 +430,17 @@ class ChatViewModelTest {
         vm.await { it.items.any { i -> i.key == "r11" } }
     }
 
+    /** No refresh asks the server about it, so only an opening can show what was written since. */
+    @Test
+    fun anArchivedReadOnlyChatIsFetchedAtEachOpening() = runTest {
+        addSession(onServer = true)
+        db.sessionDao().upsert(db.sessionDao().get(KEY)!!.copy(readOnly = true, archived = true))
+        routes[MESSAGES] = json("""{"session_id":"$KEY","data":[{"id":10,"role":"user","content":"hello","timestamp":$now}]}""")
+        vm().await { it.items.size == 1 }
+        routes[MESSAGES] = json(serverRows)
+        vm().await { it.items.any { i -> i.key == "r11" } }
+    }
+
     @Test
     fun staleChatWhoseFetchFailedIsFetchedAfterTheNextSuccessfulRefresh() = runTest {
         addSession(onServer = true, stale = true)

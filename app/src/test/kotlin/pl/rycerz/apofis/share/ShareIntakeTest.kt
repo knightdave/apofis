@@ -17,6 +17,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Random
 import javax.crypto.KeyGenerator
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.first
@@ -206,8 +207,11 @@ class ShareIntakeTest {
             suspend fun shown() = withTimeout(10_000) { c.pendingShare.first { it != null } }!!
             c.offerShare(ShareIntent.Text("first"))
             val first = shown()
+            val held = CompletableDeferred<Unit>()
+            c.readSharedItems = { held.await(); Share(0, (it as ShareIntent.Text).text, emptyList(), emptySet()) }
             c.offerShare(ShareIntent.Text("second"))
             assertNull(c.pendingShare.value) // the older sheet closes at once
+            held.complete(Unit)
             val second = shown()
             assertEquals("second", second.text)
             c.cancelShare(first.version) // a Cancel of the older sheet drops nothing it did not show

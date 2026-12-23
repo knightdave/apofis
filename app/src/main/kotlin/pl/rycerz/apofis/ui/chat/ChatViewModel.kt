@@ -379,7 +379,8 @@ class ChatViewModel(
             val session = repo.session(sessionKey).first()
             if (session == null || !session.existsOnServer) return@launchRequest
             val first = !repo.hasCachedMessages(sessionKey)
-            if (!first && !session.stale) return@launchRequest
+            val unwatched = session.readOnly && session.archived // no refresh asks about it, so each opening does
+            if (!first && !session.stale && !unwatched) return@launchRequest
             if (first) { beforeFirstLoad(); local.update { it.copy(firstLoad = true, failure = if (it.started == stamp) null else it.failure) } }
             try {
                 repo.syncMessages(sessionKey)

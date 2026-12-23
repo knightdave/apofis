@@ -10,6 +10,7 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+import mockwebserver3.SocketEffect
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -17,6 +18,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import pl.rycerz.apofis.api.ApiError
 import pl.rycerz.apofis.api.HermesApi
 import pl.rycerz.apofis.chat.UserMessage
 import pl.rycerz.apofis.db.AppDatabase
@@ -27,6 +29,8 @@ class ReadOnlyChatsTest {
     private val db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).allowMainThreadQueries().build()
     private val server = MockWebServer()
     private val requests = CopyOnWriteArrayList<String>()
+    private var lost = false // the next change is done, but its answer never arrives
+    private var gone = false // deleted by another program
     private var list = listOf(row("tg", "telegram"), row("own", "api_server"))
     private lateinit var repo: ChatRepository
 
@@ -35,6 +39,8 @@ class ReadOnlyChatsTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 requests += "${request.method} ${request.url.encodedPath}"
+                if (request.method == "PATCH" && lost) return MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                if (request.method == "PATCH" && gone) return MockResponse.Builder().code(404).addHeader("Content-Type", "application/json").body("""{"error":{"code":"session_not_found"}}""").build()
                 val body = when {
                     request.url.encodedPath.endsWith("/messages") -> """{"session_id":"tg","data":[{"id":1,"role":"user","content":"hello","timestamp":1.0}]}"""
                     request.url.encodedPath == "/api/sessions" -> """{"data":[${list.joinToString(",")}],"has_more":false}"""
@@ -81,10 +87,29 @@ class ReadOnlyChatsTest {
         requests.clear()
         repo.refreshSessions()
         assertEquals(setOf("tg" to true), keys(archived = true))
-        assertEquals("nothing is asked about it", listOf("GET /api/sessions"), requests.toList())
+        assertEquals("one request, however many are archived", listOf("GET /api/sessions"), requests.toList())
 
         list += row("tg", "telegram") // another program took it out
         repo.refreshSessions()
         assertEquals(setOf("tg" to true, "own" to false), keys())
+    }
+
+    @Test
+    fun anArchiveWhoseAnswerIsLostKeepsTheChat() = runTest {
+        repo.refreshSessions()
+        lost = true
+        assertTrue(runCatching { repo.setArchived("tg", true) }.exceptionOrNull() is ApiError.Network)
+        list = listOf(row("own", "api_server"))
+        repo.refreshSessions()
+        assertEquals(setOf("tg" to true), keys(archived = true))
+    }
+
+    @Test
+    fun anArchivedOneThatWasDeletedGoesWhenItIsTakenOut() = runTest {
+        repo.refreshSessions()
+        repo.setArchived("tg", true)
+        gone = true
+        assertEquals(ApiError.NotFound, runCatching { repo.setArchived("tg", false) }.exceptionOrNull())
+        assertEquals(emptySet<Any>(), keys(archived = true))
     }
 }

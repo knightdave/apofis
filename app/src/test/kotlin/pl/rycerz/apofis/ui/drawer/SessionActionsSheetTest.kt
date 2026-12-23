@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.isRoot
@@ -84,6 +85,19 @@ class SessionActionsSheetTest {
             rule.onNodeWithText(label).assertIsDisplayed()
             for (own in listOf("Rename", "Pin", "Delete")) rule.onNodeWithText(own).assertDoesNotExist()
         }
+    }
+
+    @Test
+    fun aReadOnlyRowOffersNoMoreToTalkBack() {
+        val row = listOf(DrawerRow.Chat("tg", "Backup notes", selected = false, running = false, needsInput = false, readOnly = true))
+        val none = object : DrawerActions {}
+        var archived by mutableStateOf(false)
+        rule.setContent { if (archived) ArchivedScreen(row, none, onBack = {}) else DrawerContent(row, "", false, false, none, {}, {}, {}, {}) }
+        fun offered() = rule.onNodeWithText("Backup notes").fetchSemanticsNode().config[SemanticsActions.CustomActions].map { it.label }
+        assertEquals(listOf("Archive"), offered())
+        archived = true
+        rule.waitForIdle()
+        assertEquals(listOf("Unarchive"), offered())
     }
 
     @Test
