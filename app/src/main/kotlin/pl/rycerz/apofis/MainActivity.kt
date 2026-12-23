@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) { connectBack.busy.collect { back.isEnabled = it } }
         }
+        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { container.keepLooking() } }
         setContent {
             val prefs = container.preferences
             val mode by prefs.themeMode.collectAsState()

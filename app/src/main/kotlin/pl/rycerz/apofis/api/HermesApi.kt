@@ -50,6 +50,15 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
     suspend fun listSessions(limit: Int = 200, offset: Int = 0): SessionPage =
         get(url("api/sessions") { addQueryParameter("limit", "$limit").addQueryParameter("offset", "$offset") })
 
+    /**
+     * The [limit] chats of the API with the newest activity, and every pinned one past them. A small answer that is asked for
+     * often while a lock is held, so it must come soon.
+     */
+    suspend fun newestSessions(limit: Int): SessionPage {
+        val url = url("api/sessions") { addQueryParameter("limit", "$limit").addQueryParameter("source", "api_server") }
+        return exchange(request(url).build(), seconds = 10) { decode(it) }
+    }
+
     suspend fun getSession(id: String): SessionDto = get<SessionEnvelope>(url("api/sessions", id)).session
 
     /**
@@ -113,6 +122,14 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
         url("api/sessions", sessionId, "messages") {
             addQueryParameter("limit", "$limit").addQueryParameter("offset", "$offset")
                 .addQueryParameter("order", "oldest").addQueryParameter("include_compacted", "true")
+        },
+    )
+
+    /** The newest [limit] rows of a chat, oldest first, tool output cut short: enough to see how it ends. */
+    suspend fun lastMessages(sessionId: String, limit: Int): MessagePage = get(
+        url("api/sessions", sessionId, "messages") {
+            addQueryParameter("limit", "$limit").addQueryParameter("order", "latest")
+                .addQueryParameter("include_compacted", "true").addQueryParameter("tool_preview_chars", "80")
         },
     )
 
@@ -310,11 +327,13 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
 
     /**
      * Runs [request] on the IO dispatcher; cancelling the caller cancels the HTTP call at once. Every call but an event
-     * [stream] keeps the client's overall deadline. With [checked] false, [onSuccess] gets every status, not only 2xx.
+     * [stream] keeps the client's overall deadline, or its own of [seconds]. With [checked] false, [onSuccess] gets every
+     * status, not only 2xx.
      */
-    private suspend fun <T> exchange(request: Request, stream: Boolean = false, checked: Boolean = true, onSuccess: suspend (Response) -> T): T = coroutineScope {
+    private suspend fun <T> exchange(request: Request, stream: Boolean = false, checked: Boolean = true, seconds: Long? = null, onSuccess: suspend (Response) -> T): T = coroutineScope {
         val call = client.newCall(request)
         if (stream) call.timeout().clearTimeout() // an event stream lasts as long as its run
+        if (seconds != null) call.timeout().timeout(seconds, TimeUnit.SECONDS)
         val work = async(Dispatchers.IO) {
             try {
                 call.execute().use { response ->

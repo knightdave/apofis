@@ -28,6 +28,8 @@ data class SessionEntity(
     val fast: Boolean? = null,
     // Written before the create request: the chat may exist on the server even when existsOnServer is still false.
     @ColumnInfo(defaultValue = "0") val createStarted: Boolean = false,
+    // Server time up to which this chat's replies were told or needed no telling (see News); null until a stored list had it.
+    val toldAt: Double? = null,
 )
 
 fun SessionEntity.choice() = ChatModel(model, provider, reasoning, fast)

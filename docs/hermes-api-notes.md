@@ -140,6 +140,33 @@ A turn starts at a `user` row with `display_kind` null or `internal_notification
 with `display_kind: "steer"` belongs to the running turn. Group rows by these user rows and by
 order, ignore `session_meta` for layout, and never split message content on newlines.
 
+### How a chat ends (what other clients did)
+No endpoint says which chats are being answered or names their runs, so the app reads the end of a chat:
+`GET /api/sessions/{id}/messages?order=latest&limit=N` returns the newest N rows, oldest first (`tool_preview_chars`
+cuts tool output on servers that know it; others ignore it). `GET /api/sessions?source=api_server&limit=N` lists the N
+chats with the newest activity, pinned ones past them appended. A row's `last_active` is the newest of the rows' times
+and a heartbeat (at most once a minute) of the running turn, so it moves without a new row; `message_count` counts every
+row, `session_meta` too. Watched live on a private server, each turn started by a second client:
+
+| What happened | Newest rows, `session_meta` left out |
+|---|---|
+| A turn runs | `user`, `tool`, or `assistant` with `tool_calls` |
+| It finished | `assistant` with text, `finish_reason: "stop"` |
+| It failed | `assistant`, `display_kind: "failed_turn"` |
+| It was stopped before any text | the same `failed_turn` row: not told apart from a failure |
+| It was stopped inside its text | `assistant` with the text so far, `finish_reason: "interrupted"` |
+| It was stopped inside a tool | `assistant`, blank, `display_kind: "hidden"` |
+| A program posted a new chat | its only row: `assistant` with text, no `finish_reason` |
+
+From source, not watched: a provider's content refusal keeps the user row, with `display_kind: "content_refused"`. An answer
+the turn goes on from has text and no calls too, told apart by its `finish_reason` alone: `incomplete`,
+`verification_required`, `background_completion_pending`, `verify_hook_continue`, `kanban_terminal_required`
+(`persistence/sqlite/authority/_mutation_publish.py`). A turn that gives up right there leaves that row last, and one that
+fails because the context is too large leaves no closing row at all: both look like a turn that runs.
+
+The list's `limit` counts the pinned chats among the newest; those past it are appended. An exact
+`GET /api/sessions/{id}` has no `last_active`.
+
 ### POST /v1/runs
 Request `{"session_id", "input"}` plus optional `model`, `provider`, `model_options`, header
 `Idempotency-Key`. 202 `run_start.json` (`{run_id, status: "started", replayed: false}`).
@@ -382,6 +409,10 @@ Source-derived at `a8fed44bbe`, not observed live (the owner's handoff checks it
   (`approval`, `clarify`, `sudo`), `request_id`, `session_key`, `platform`, `prompt` (force-redacted,
   still not sent). A failed identity lookup empties both `session_id` and `platform`; otherwise
   `platform` falls back to `cli`.
+- **`on_session_open`**: Hermes fires it when a client opens a local session, with `extra` `platform` (`cli`, `tui`, ...) and
+  `reason` (`create` or `resume`). A Hermes whose scheduler can post a job's result as a new API chat fires it with
+  `platform: "api_server"` and `reason: "cron_delivery"` once the chat is stored (watched live); no turn ends for a post, so
+  `on_session_end` never comes. The script pushes `posted` for exactly that.
 - **Registration records** (the app writes them in Task 2): session id
   `apofis-push-<installId>-<seq>` (lowercase UUID, seq `[1-9][0-9]{0,5}`), `source = 'api_server'`,
   `hidden = 1`, prompt `{"v":1,"endpoint":"<url>"}` of at most 1024 characters, read as

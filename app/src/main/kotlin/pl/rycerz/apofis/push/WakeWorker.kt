@@ -45,10 +45,10 @@ private val checking = Mutex()
 
 /**
  * The periodic tick (`apofis-check`) only asks the lane for the wake job. The wake job (`apofis-wake`): for its epoch,
- * with a connection of that epoch, it clears the mark and runs one [check]; while stored runs are unfinished it asks
- * for one delayed follow-up, at most three in a row. A job that clears a mark starts a fresh sequence. It writes no
- * completion: a push during the check sets the mark again and replaces the job; a process death leaves the persisted
- * job to WorkManager.
+ * with a connection of that epoch, it clears the mark and runs one [check]; while stored runs are unfinished, or another
+ * program's reply goes on, it asks for one delayed follow-up, at most three in a row. A job that clears a mark starts a
+ * fresh sequence. It writes no completion: a push during the check sets the mark again and replaces the job; a process
+ * death leaves the persisted job to WorkManager.
  */
 class WakeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
@@ -89,8 +89,8 @@ class WakeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 
 /**
  * One check, the only effect of a wake: the outbox is replayed for this epoch, then up to [MAX_RUNS_PER_CHECK] stored
- * runs are settled, in start order from after this epoch's cursor (wrapping). Runs this phone did not store never
- * appear. A refused key ends the check; one run's failure never stops the others. In debuggable builds exactly one
+ * runs are settled, in start order from after this epoch's cursor (wrapping), then one [Connected.look] tells what other
+ * programs did. A refused key ends the check; one run's failure never stops the others. In debuggable builds exactly one
  * summary line is written per check, on every path.
  */
 @SuppressLint("UseKtx", "ApplySharedPref") // the cursor's commit result is not needed: it only rotates the batches
@@ -141,10 +141,20 @@ private suspend fun scan(context: Context, target: WakeTarget, onTaken: (Int) ->
     batch.lastOrNull()?.let {
         cursorPrefs.edit().putLong(CURSOR_EPOCH, target.generation).putLong(CURSOR_AT, it.startedAt).putString(CURSOR_ID, it.runId).commit()
     }
+    val answering = try {
+        conn.isOpen && conn.look()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: ApiError.Unauthorized) {
+        return Outcome.DONE
+    } catch (e: Exception) {
+        if (e is ApiError.Network || e is ApiError.Unavailable) retry = true
+        false
+    }
     wakeStep("checked")
     return when {
         retry -> Outcome.RETRY
-        dao.any() -> Outcome.UNFINISHED
+        dao.any() || answering -> Outcome.UNFINISHED
         else -> Outcome.DONE
     }
 }
