@@ -283,7 +283,9 @@ fun ChatScreen(
             if (BuildConfig.DEBUG) SideEffect { ChromeProbe.bottomCompositions++ }
             val input = bottomInput.value
             if (input.readOnly) { // no message field: the list ends above the navigation bar
-                Box(Modifier.testTag("chat.bottom").navigationBarsPadding()) { if (input.linkFailed) NoteLine(R.string.settings_link_no_app, oneLine = true) }
+                Box(Modifier.testTag("chat.bottom").navigationBarsPadding()) {
+                    if (input.linkFailed) Box(Modifier.background(MaterialTheme.colorScheme.surface)) { NoteLine(R.string.settings_link_no_app, oneLine = true) }
+                }
                 return@slot
             }
             val actions = callbacks.value.actions

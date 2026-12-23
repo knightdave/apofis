@@ -380,7 +380,7 @@ class DrawerViewModel(
     /** A chat that can be shown: its row exists here, is not hidden and is not being left. */
     private suspend fun usable(key: String) = key !in leavingFlow.value && db.sessionDao().get(key)?.hidden == false
 
-    /** A composer loss can hide a send that committed after the Room read began. */
+    /** The newest chat to go on with, so none that is read only. A composer loss can hide a send that committed after the Room read began. */
     private suspend fun newestHistory(): String? {
         while (true) {
             val holds = provisionalHolds()
@@ -390,7 +390,7 @@ class DrawerViewModel(
             if (provisionalHolds().generation != holds.generation) continue
             if (before.lastLoss !== after.lastLoss && rows.any { it.pristine && it.session.key !in after.keys }) continue
             return rows.filter {
-                (!it.pristine || it.session.key in after.keys) && !isProvisional(it.session.key) && it.session.key !in leavingFlow.value
+                !it.session.readOnly && (!it.pristine || it.session.key in after.keys) && !isProvisional(it.session.key) && it.session.key !in leavingFlow.value
             }.maxByOrNull { it.session.lastActiveAt ?: it.session.startedAt }?.session?.key
         }
     }
