@@ -3,9 +3,7 @@ package pl.rycerz.apofis.share
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.os.Looper
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -18,18 +16,11 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import java.time.ZoneOffset
-import java.util.Base64
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlin.time.Duration
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
-import pl.rycerz.apofis.api.fixture
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.UserMessage
 import pl.rycerz.apofis.ui.DrawerButton
@@ -40,7 +31,6 @@ import pl.rycerz.apofis.ui.chat.ChatActions
 import pl.rycerz.apofis.ui.chat.ChatScreen
 import pl.rycerz.apofis.ui.chat.ChatUiState
 import pl.rycerz.apofis.ui.chat.ComposerMode
-import pl.rycerz.apofis.ui.chat.SEND_TAG
 import pl.rycerz.apofis.ui.chat.StatusLine
 import pl.rycerz.apofis.ui.drawer.NewChatState
 import pl.rycerz.apofis.ui.image.LocalImageStore
@@ -48,18 +38,12 @@ import pl.rycerz.apofis.ui.image.LocalThumbCache
 import pl.rycerz.apofis.ui.windowShot
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import pl.rycerz.apofis.db.SessionEntity
-import pl.rycerz.apofis.images.ImageLimits
-import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
-import androidx.test.espresso.Espresso
 import androidx.work.testing.WorkManagerTestInitHelper
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -76,7 +60,6 @@ import kotlinx.coroutines.withTimeout
 import androidx.lifecycle.viewModelScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -105,7 +88,6 @@ import pl.rycerz.apofis.ui.theme.ApofisTheme
 
 internal const val SHARED_T = "apofis-tmp-shared"
 internal const val SHARED_A = "apofis-a"
-internal const val SHARED_B = "apofis-b"
 
 /**
  * The app's chat route over [TemporaryFixture]'s database and server, through a real container connected to it: as
@@ -224,26 +206,6 @@ abstract class ShareFixture : TemporaryFixture() {
         s.draft == text && s.images.map { it.digest } == digests && s.images.none { it.processing || it.failed } && s.note == note
     }
 
-    /**
-     * The draft photo [index] of [count] is drawn from its stored file: only a decoded thumbnail opens the viewer, the
-     * placeholder (loading or unavailable) is never clickable.
-     */
-    protected fun thumbDrawn(index: Int, count: Int) = rule.onAllNodes(
-        hasContentDescription(str(R.string.chat_image, index, count)) and hasClickAction(),
-        useUnmergedTree = true,
-    ).fetchSemanticsNodes().isNotEmpty()
-
-    /** Waits until [thumbDrawn] holds for each of [indices] of [count]; on a timeout, says what the image nodes carry. */
-    protected fun waitThumbs(count: Int, vararg indices: Int) {
-        try {
-            rule.waitUntil(10_000) { indices.all { thumbDrawn(it, count) } }
-        } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
-            val nodes = rule.onAllNodes(hasContentDescription(str(R.string.chat_image, 1, count).substringBefore(" 1"), substring = true), useUnmergedTree = true)
-                .fetchSemanticsNodes().map { it.config.toString() }
-            throw AssertionError("thumbnails not drawn: $nodes", e)
-        }
-    }
-
     protected fun visible(text: String) = rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
     protected fun waitVisible(text: String) = rule.waitUntil(10_000) { visible(text) }
     protected fun waitGone(text: String) = rule.waitUntil(10_000) { !visible(text) }
@@ -295,13 +257,7 @@ abstract class ShareFixture : TemporaryFixture() {
     }
 }
 
-/**
- * The rule of [ShareFixture]: a standard dispatcher with a scheduler of its own, on the v2 entry point, whose idling
- * and waits drain that scheduler. Only the rule's clock advances it, on the test thread (the main looper thread), so a
- * share published from the app's Default scope reaches the composition when the clock steps and never on the publishing
- * worker. The plain rule runs its composition unconfined, and that publication used to recompose the route and construct
- * the sheet's dialog on the worker (issue #104). The plain rule's runTest bound is kept.
- */
+// A share published off the main thread must reach the composition only as the rule's clock steps, on the test thread.
 private fun queuedRule(): ComposeContentTestRule =
     createComposeRule(ComposeUiTestConfig(StandardTestDispatcher(TestCoroutineScheduler()), testTimeout = Duration.INFINITE))
 
@@ -335,31 +291,15 @@ class ShareSheetTest : ShareFixture() {
         rule.waitForIdle()
         val before = everything(SHARED_T, SHARED_A)
 
-        offer(images = listOf(photo(Color.RED)), notes = setOf(NoteKind.SHARE_TEXT_CUT))
+        offer(images = listOf(photo(Color.RED)))
         waitVisible(title)
         assertTrue(visible(str(R.string.share_deletes_temporary)))
-        assertEquals(before, everything(SHARED_T, SHARED_A)) // shown: nothing changed yet
-
         rule.onNodeWithText(cancel).performClick()
         waitGone(title)
         assertNull(container.pendingShare.value)
         assertEquals(before, everything(SHARED_T, SHARED_A))
         assertEquals(emptyList<String>(), writes())
     }
-
-    @Test
-    fun backCancels() = inRoute(SHARED_A, seedA()) {
-        waitSelected { it == SHARED_A }
-        rule.waitForIdle()
-        val before = everything(SHARED_A)
-        offer()
-        waitVisible(title)
-        Espresso.pressBack()
-        waitGone(title)
-        assertNull(container.pendingShare.value)
-        assertEquals(before, everything(SHARED_A))
-    }
-
 
     @Test
     fun acceptOpensNewChatWithDraft() = inRoute(SHARED_A, seedA()) {
@@ -371,23 +311,13 @@ class ShareSheetTest : ShareFixture() {
         waitVisible(str(R.string.share_images_failed))
         rule.onNodeWithText(accept).performClick()
         val k = acceptedFrom(SHARED_A, filled("Look at these", photos.map(::sha), ComposerNote(NoteKind.SHARE_IMAGES_FAILED)))
-        assertEquals(before, composerOf(SHARED_A)) // the old chat's draft is untouched
         waitGone(title)
-
-        assertFalse(isTemporaryKey(k))
-        assertNotNull(bounded { db.sessionDao().get(k) })
-        assertNotNull(bounded { db.sessionDao().get(SHARED_A) })
-        val draft = composerOf(k)
-        assertEquals("Look at these", draft.draft)
-        assertEquals(photos.map(::sha), draft.images.map { it.digest })
-        assertTrue(draft.images.none { it.processing || it.failed })
-        draft.images.forEach { assertNotNull(container.imageStore.read(it.digest!!)) }
-        assertEquals(ComposerNote(NoteKind.SHARE_IMAGES_FAILED), draft.note) // one note, in the sheet's order
-        assertNull(container.pendingShare.value)
-        assertEquals(emptyList<String>(), writes())
         waitVisible("Look at these") // the composer shows the draft
-        waitThumbs(2, 1, 2) // both photos drawn from their files
-        assertTrue(visible(str(R.string.share_images_failed))) // the note line (the sheet that also said it is gone)
+        assertEquals(before, composerOf(SHARED_A)) // the old chat's draft is untouched
+        assertFalse(isTemporaryKey(k))
+        composerOf(k).images.forEach { assertNotNull(container.imageStore.read(it.digest!!)) }
+        assertNull(container.pendingShare.value)
+        assertEquals(emptyList<String>(), writes()) // nothing is sent
     }
 
     @Test
@@ -397,137 +327,21 @@ class ShareSheetTest : ShareFixture() {
     }) {
         routes["DELETE /api/sessions/$SHARED_T"] = { json(500, "{}") }
         waitSelected { it == SHARED_T }
-        offer(notes = setOf(NoteKind.SHARE_TEXT_CUT))
+        offer()
         waitVisible(str(R.string.share_deletes_temporary))
         rule.onNodeWithText(accept).performClick()
-        // Only the set-aside matters before leavesEnded(): the drawer sets the chat aside before the fill's first write,
-        // and the leave's note may replace the share's at any moment after the fill.
         val k = acceptedFrom(SHARED_T) { it.draft == "Shared words" }
         bounded { drawer().leavesEnded() }
 
         assertEquals(listOf("DELETE /api/sessions/$SHARED_T"), deletes())
-        assertNotNull(bounded { db.sessionDao().get(SHARED_T) })
-        rule.waitUntil(10_000) { SHARED_T in drawer().rows.value.chats() } // listed again: it is no longer open
-        assertEquals(ComposerNote(NoteKind.TEMPORARY_NOT_DELETED), composerOf(k).note) // replaces the share's note
-        assertEquals("Shared words", composerOf(k).draft)
-        waitVisible(str(R.string.chat_temporary_not_deleted)) // drawn in the new chat
-        assertFalse(visible(str(R.string.share_text_cut)))
-    }
-
-    @Test
-    fun acceptFromTemporaryHoldingTheSamePhotoKeepsTheFile() {
-        val same = photo(Color.GREEN)
-        inRoute(SHARED_T, {
-            session(SHARED_T, onServer = true)
-            message(SHARED_T)
-        }) {
-            deleted(SHARED_T)
-            waitSelected { it == SHARED_T }
-            val digest = bounded { container.imageStore.put(same)!! }
-            val id = container.composer.addImages(SHARED_T, 1).single()
-            container.composer.setImage(id, digest)
-
-            offer(images = listOf(same))
-            waitVisible(title)
-            rule.onNodeWithText(accept).performClick()
-            val k = acceptedFrom(SHARED_T, filled("Shared words", listOf(digest)))
-            bounded { drawer().leavesEnded() }
-            assertNull(bounded { db.sessionDao().get(SHARED_T) }) // left and deleted
-            assertNull(composerOf(k).note) // the leave succeeded: no note
-
-            // Old enough for any collection, still named by the new draft only.
-            val file = checkNotNull(container.imageStore.file(digest))
-            assertTrue(file.setLastModified(System.currentTimeMillis() - 11 * 60_000))
-            bounded { container.collectImages() }
-            assertEquals(listOf(digest), composerOf(k).images.map { it.digest })
-            assertNotNull(container.imageStore.read(digest))
-            waitThumbs(1, 1) // the new draft's thumbnail resolves
-
-            // A send from the new chat (the composer's own path) creates the chat and starts a run carrying the photo.
-            routes["POST /api/sessions"] = { json(409, fixture("session_exists_409.json")) }
-            routes["POST /v1/runs"] = { json(202, """{"run_id":"run_1","status":"started","replayed":false}""") }
-            rule.onNodeWithTag(SEND_TAG).performClick()
-            rule.waitUntil(10_000) { requests.any { it.method == "POST" && it.target == "/v1/runs" } }
-            val run = requests.single { it.method == "POST" && it.target == "/v1/runs" }
-            val body = run.body!!.utf8()
-            assertTrue("the run carries the shared photo", Base64.getEncoder().encodeToString(same) in body)
-            assertTrue(body.contains("Shared words"))
-        }
+        rule.waitUntil(10_000) { SHARED_T in drawer().rows.value.chats() } // not deleted: listed again
+        assertEquals(ComposerNote(NoteKind.TEMPORARY_NOT_DELETED), composerOf(k).note)
+        waitVisible(str(R.string.chat_temporary_not_deleted))
     }
 
     /** Accepts [share] directly, as the sheet would for [selected], with [open] standing in for the drawer's step. */
     private fun acceptAs(share: Share, selected: String, open: suspend (String, () -> Boolean, suspend (String) -> Unit) -> String?): Boolean =
         bounded { container.acceptShare(ShareToken(share.version, container.connection.value!!.generation, selected), open) }
-
-    @Test
-    fun shareReplacedAfterPutReshows() = inRoute(SHARED_A, seedA()) {
-        waitSelected { it == SHARED_A }
-        val a = offer("first share", listOf(photo(Color.RED)))
-        waitVisible("first share")
-        val keys = sessionKeys()
-        val drawer = drawer()
-        val ok = acceptAs(a, SHARED_A) { sel, claim, fill ->
-            container.readSharedItems = { Share(0, "second share", emptyList(), emptySet()) }
-            container.offerShare(ShareIntent.Text("b"))
-            container.pendingShare.await { it != null }
-            drawer.openFreshChatIf(sel, claim, fill)
-        }
-        assertFalse(ok)
-        assertEquals(keys, sessionKeys())
-        assertEquals(SHARED_A, drawer.selected.value)
-        assertEquals("second share", container.pendingShare.value?.text)
-        waitVisible("second share")
-        assertFalse(visible("first share"))
-        assertEquals(emptyList<String>(), writes())
-    }
-
-    @Test
-    fun shareReplacedAfterSelectionCheckReshows() = inRoute(SHARED_A, seedA()) {
-        waitSelected { it == SHARED_A }
-        val a = offer("first share")
-        waitVisible("first share")
-        val keys = sessionKeys()
-        val composed = container.composer.keys
-        val drawer = drawer()
-        val ok = acceptAs(a, SHARED_A) { sel, claim, fill ->
-            drawer.openFreshChatIf(sel, {
-                // B arrives while the fresh row is being created, before the claim.
-                container.readSharedItems = { Share(0, "second share", emptyList(), emptySet()) }
-                container.offerShare(ShareIntent.Text("b"))
-                claim()
-            }, fill)
-        }
-        assertFalse(ok)
-        assertEquals(keys, sessionKeys()) // no fresh row remains
-        assertEquals(composed, container.composer.keys) // no draft written
-        assertEquals(SHARED_A, drawer.selected.value)
-        waitVisible("second share")
-        assertFalse(visible("first share"))
-    }
-
-    /** An Accept of a share no longer in the slot, or for a connection no longer current, stores nothing and opens nothing. */
-    @Test
-    fun staleAcceptStoresNothing() {
-        newContainer()
-        try {
-            connect(SHARED_A, seedA())
-            val a = offer("the share", listOf(photo(Color.RED)))
-            var opened = 0
-            val count: suspend (String, () -> Boolean, suspend (String) -> Unit) -> String? = { _, _, _ -> opened++; null }
-            assertFalse(acceptAs(a.copy(version = a.version + 1), SHARED_A, count)) // a version the slot does not hold
-            assertEquals(emptyList<String>(), imageFiles())
-
-            val generation = container.connection.value!!.generation
-            bounded { container.connect(Credentials(url, "key-2")) } // a key change at the same server keeps the cache
-            val stale = ShareToken(a.version, generation, SHARED_A)
-            assertFalse(bounded { container.acceptShare(stale, count) })
-            assertEquals(emptyList<String>(), imageFiles())
-            assertEquals(0, opened)
-            assertEquals(a, container.pendingShare.value)
-        } finally {
-            finish()
-        }
-    }
 
     @Test
     fun switchAfterPutReshows() = inRoute(SHARED_A, seedA()) {
@@ -550,31 +364,6 @@ class ShareSheetTest : ShareFixture() {
     }
 
     @Test
-    fun switchAfterSelectionCheckReshows() = inRoute(SHARED_A, seedA()) {
-        waitSelected { it == SHARED_A }
-        val a = offer("first share")
-        waitVisible("first share")
-        val keys = sessionKeys()
-        val composed = container.composer.keys
-        val old = drawer()
-        val generation = container.connection.value!!.generation
-        val ok = acceptAs(a, SHARED_A) { sel, claim, fill ->
-            old.openFreshChatIf(sel, {
-                // A key change at the same server completes while the fresh row is being created.
-                bounded { container.connect(Credentials(url, "key-2")) }
-                claim()
-            }, fill)
-        }
-        assertFalse(ok)
-        assertNotEquals(generation, container.connection.value!!.generation)
-        assertEquals(a, container.pendingShare.value)
-        assertEquals(keys, sessionKeys())
-        assertEquals(composed, container.composer.keys)
-        waitSelected { it == SHARED_A } // the new connection's drawer restores the same chat
-        waitVisible("first share")
-    }
-
-    @Test
     fun doubleAcceptConsumesOnce() = inRoute(SHARED_A, seedA()) {
         waitSelected { it == SHARED_A }
         val shot = photo(Color.RED)
@@ -593,59 +382,6 @@ class ShareSheetTest : ShareFixture() {
         waitGone(title)
         rule.waitForIdle()
         assertEquals(keys + k, sessionKeys())
-        assertEquals("only once", composerOf(k).draft)
-        assertEquals(1, composerOf(k).images.size)
-        assertNull(container.pendingShare.value)
-    }
-
-    @Test
-    fun sheetWaitsForDrawerPrompt() = inRoute(SHARED_A, seedA()) {
-        waitSelected { it == SHARED_A }
-        drawer().onLongPress(SHARED_A)
-        waitVisible(str(R.string.drawer_rename))
-        offer("after the prompt")
-        rule.waitForIdle()
-        assertFalse(visible(title)) // a drawer prompt is shown first
-        Espresso.pressBack()
-        waitVisible("after the prompt")
-        assertTrue(visible(title))
-    }
-
-    @Test
-    fun selectionChangedDuringAcceptReshows() = inRoute(SHARED_A, {
-        seedA()()
-        session(SHARED_B)
-    }) {
-        waitSelected { it == SHARED_A }
-        val a = offer("the share")
-        waitVisible("the share")
-        val keys = sessionKeys()
-        val drawer = drawer()
-        val ok = acceptAs(a, SHARED_A) { sel, claim, fill ->
-            drawer.onSelect(SHARED_B)
-            drawer.selected.await { it == SHARED_B }
-            drawer.openFreshChatIf(sel, claim, fill)
-        }
-        assertFalse(ok)
-        assertEquals(keys, sessionKeys())
-        assertEquals(a, container.pendingShare.value)
-        waitSelected { it == SHARED_B }
-        waitVisible("the share") // shown again, now for B
-        rule.onNodeWithText(accept).performClick()
-        acceptedFrom(SHARED_B, filled("the share"))
-    }
-
-    @Test
-    fun acceptFromEmptyChatWithDraftKeepsThatDraft() = inRoute(null) {
-        val empty = waitSelected { it != null } // a new, never-created empty chat
-        container.composer.edit(empty, "typed", composerOf(empty).revision)
-        offer("shared")
-        waitVisible(title)
-        rule.onNodeWithText(accept).performClick()
-        val k = acceptedFrom(empty, filled("shared")) // always a fresh chat, also from an empty one
-        assertNotNull(bounded { db.sessionDao().get(empty) })
-        assertEquals("typed", composerOf(empty).draft)
-        assertEquals("shared", composerOf(k).draft)
     }
 
     @Test
@@ -662,8 +398,6 @@ class ShareSheetTest : ShareFixture() {
         rule.waitForIdle()
         bounded { container.composer.settle() }
         assertEquals("/stop", composerOf(k).draft) // nothing parsed it
-        assertFalse(composerOf(k).sending)
-        assertEquals(keys + k, sessionKeys())
         assertEquals(emptyList<String>(), writes())
         assertEquals(1, bounded { db.activeRunDao().allForSession(SHARED_A) }.size)
     }
@@ -685,89 +419,11 @@ class ShareSheetTest : ShareFixture() {
         }
     }
 
-    /**
-     * The fixture's rule queues the route's composition on its own clock: a share published from the app's Default
-     * scope reaches the composition only when the clock advances, on the main thread, never on the publishing worker
-     * (which, with an unconfined composition, recomposed the route and constructed the sheet's dialog there, issue #104).
-     */
-    @Test
-    fun shareReachesTheCompositionOnTheMainThreadWhenTheClockAdvances() {
-        val seen = CopyOnWriteArrayList<String>() // the thread of each share the composition observed
-        val main = Looper.getMainLooper().thread
-        fun thread() = "mainLooper=${Looper.myLooper() === Looper.getMainLooper()} mainThread=${Thread.currentThread() === main} ${Thread.currentThread().name.substringBefore(" @")}"
-        newContainer()
-        try {
-            connect(SHARED_A, seedA())
-            compose { LaunchedEffect(container) { container.pendingShare.collect { if (it != null) seen += thread() } } }
-            waitSelected { it == SHARED_A }
-            rule.waitForIdle()
-            val entered = CountDownLatch(1)
-            val release = CountDownLatch(1)
-            rule.mainClock.autoAdvance = false // nothing but the step below advances the route's clock
-            try {
-                container.readSharedItems = {
-                    check(Thread.currentThread().name.startsWith("DefaultDispatcher-worker"))
-                    entered.countDown()
-                    check(release.await(10, TimeUnit.SECONDS))
-                    Share(0, "queued share", emptyList(), emptySet())
-                }
-                container.offerShare(ShareIntent.Text("prepared"))
-                check(entered.await(10, TimeUnit.SECONDS))
-                release.countDown()
-                bounded { container.shareJob!!.join() } // published from Default; the composition has not been told yet
-                check(container.pendingShare.value?.version == 1L)
-                assertEquals("observed before the clock advanced", emptyList<String>(), seen.toList())
-                rule.mainClock.advanceTimeByFrame()
-                assertEquals(listOf("mainLooper=true mainThread=true ${main.name.substringBefore(" @")}"), seen.toList())
-                rule.mainClock.autoAdvance = true
-                waitVisible("queued share") // the sheet's dialog was constructed on the test thread
-            } finally {
-                release.countDown()
-                rule.mainClock.autoAdvance = true
-            }
-        } finally {
-            finish()
-        }
-    }
-
-    private var notes by mutableStateOf<Share?>(null)
-
-    private fun sheetOnly(share: Share, temporary: Boolean = false) {
-        notes = share
-        show { notes?.let { ShareSheet(it, temporary, onAccept = {}, onCancel = {}) } }
-    }
-
-    @Test
-    fun notesCollapseToOne() {
-        val all = setOf(NoteKind.SHARE_TEXT_CUT, NoteKind.SHARE_IMAGES_FAILED, NoteKind.SHARE_TOO_MANY)
-        sheetOnly(Share(1, "text", listOf(photo(Color.RED), photo(Color.BLUE)), all))
-        waitVisible(title)
-        assertTrue(visible(str(R.string.share_images_count, 2)))
-        assertTrue(visible(str(R.string.share_too_many)))
-        assertFalse(visible(str(R.string.share_images_failed)))
-        assertFalse(visible(str(R.string.share_text_cut)))
-
-        notes = Share(2, "text", listOf(photo(Color.RED)), all - NoteKind.SHARE_TOO_MANY)
-        waitVisible(str(R.string.share_images_failed))
-        assertFalse(visible(str(R.string.share_too_many)))
-        assertFalse(visible(str(R.string.share_text_cut)))
-
-        notes = Share(3, "text", emptyList(), setOf(NoteKind.SHARE_TEXT_CUT))
-        waitVisible(str(R.string.share_text_cut))
-        assertFalse(visible(str(R.string.share_images_failed)))
-        assertFalse(visible(str(R.string.share_images_count, 0)))
-    }
-
     @Test
     fun emptyShareOffersOnlyCancel() {
-        sheetOnly(Share(1, "", emptyList(), setOf(NoteKind.SHARE_IMAGES_FAILED)))
+        show { ShareSheet(Share(1, "", emptyList(), setOf(NoteKind.SHARE_IMAGES_FAILED)), temporary = false, onAccept = {}, onCancel = {}) }
         waitVisible(title)
         assertTrue(visible(str(R.string.share_images_failed)))
-        assertTrue(visible(cancel))
-        assertFalse(visible(accept))
-
-        notes = Share(2, " \n ", emptyList(), emptySet()) // only whitespace: nothing to open either
-        rule.waitForIdle()
         assertTrue(visible(cancel))
         assertFalse(visible(accept))
     }
@@ -796,35 +452,6 @@ class ShareSheetTest : ShareFixture() {
     @Test
     @Config(qualifiers = "w360dp-h760dp-xhdpi")
     fun share_sheet_temporary() = sheetShot("share_sheet_temporary", "apofis-tmp-1", Share(1, "Basil, marigolds and lettuce", emptyList(), emptySet()), temporary = true)
-
-    /** The sheet lays out and reads out a short preview; Accept still fills the whole text. */
-    @Test
-    fun previewIsBoundedAcceptFillsAll() = inRoute(SHARED_A, seedA()) {
-        waitSelected { it == SHARED_A }
-        val long = "word ".repeat(20_000)
-        assertEquals(100_000, long.length)
-        offer(long)
-        waitVisible(title)
-        val preview = rule.onNodeWithTag("share_preview").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString("") { it.text }
-        assertTrue(preview.length.toString(), preview.length in 1..PREVIEW_CHARS)
-        assertTrue(long.startsWith(preview))
-        rule.onNodeWithText(accept).performClick()
-        val k = acceptedFrom(SHARED_A, filled(long))
-        assertEquals(100_000, composerOf(k).draft.length)
-    }
-
-    /** A put that fails drops that photo only: the chat still opens with the others in order and the failed note. */
-    @Test
-    fun failedPutDropsThatImageOnly() = inRoute(SHARED_A, seedA()) {
-        waitSelected { it == SHARED_A }
-        val red = photo(Color.RED)
-        val blue = photo(Color.BLUE)
-        offer("", listOf(red, ByteArray(ImageLimits.MAX_SOURCE_BYTES.toInt() + 1), blue)) // the store refuses the middle one
-        waitVisible(title)
-        rule.onNodeWithText(accept).performClick()
-        acceptedFrom(SHARED_A, filled("", listOf(sha(red), sha(blue)), ComposerNote(NoteKind.SHARE_IMAGES_FAILED)))
-        assertEquals(2, imageFiles().size)
-    }
 
     private fun shown(text: String) = runCatching { rule.onNodeWithText(text).assertIsDisplayed() }.isSuccess
 

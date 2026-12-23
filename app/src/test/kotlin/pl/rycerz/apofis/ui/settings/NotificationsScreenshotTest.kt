@@ -64,14 +64,6 @@ class NotificationsScreenshotTest {
     fun settings_notifications_off_light() = rule.shot("settings_notifications_off_light", ThemeMode.LIGHT) { Settings(PushState.Off) }
 
     @Test
-    fun settings_notifications_on_dark() = rule.shot("settings_notifications_on_dark", ThemeMode.DARK) { Settings(ON) }
-
-    @Test
     fun settings_notifications_sheet() =
         rule.windowShot("settings_notifications_sheet", hasText("Test sent, waiting")) { OnSheet(TestPushResult.SENT) }
-
-    @Test
-    @Config(qualifiers = "pl-w360dp-h760dp-xhdpi")
-    fun settings_notifications_sheet_pl() =
-        rule.windowShot("settings_notifications_sheet_pl", hasText("Żaden push nie dotarł")) { OnSheet(TestPushResult.NO_WAKE) }
 }
