@@ -20,9 +20,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.apofis.settings.ThemeMode
-import pl.rycerz.apofis.sync.OtherLease
-import pl.rycerz.apofis.sync.OtherRef
-import pl.rycerz.apofis.sync.otherKey
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 
 @RunWith(RobolectricTestRunner::class)
@@ -79,7 +76,7 @@ class SessionActionsSheetTest {
 
     @Test
     fun aReadOnlyChatOffersArchiveAlone() {
-        prompt = prompt!!.copy(other = OtherRef("tip-f", OtherLease(Any()), otherKey("tip-f")))
+        prompt = prompt!!.copy(readOnly = true)
         host()
         for ((archived, label) in listOf(false to "Archive", true to "Unarchive")) {
             prompt = prompt!!.copy(archived = archived)
