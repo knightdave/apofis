@@ -206,59 +206,42 @@ class M4E2eTest {
     }
 
     /**
-     * Opens the model sheet through the palette (its row tapped in the app's window by its own action) and taps [pick]
-     * (slug to model) or, null, Server default, inside the sheet only. With a pick, the sheet must first show loaded rows
-     * (a provider heading besides its title; the load-failed text fails at once): the sheet is shown empty before its
-     * options arrive, so nothing seen while it loads decides the search. Rows are matched as rows: clickable, not a
-     * heading. A visible hit needs no scroll; otherwise the loaded sheet's list is found (looked for again, bounded, when
-     * it is not scrollable at first; none: a list that fits, searched as it is), kept, and searched to both ends
-     * ([AppDriver.seek]); an exhausted bound is "inconclusive: list too long". Before returning, i.e. before any send: the sheet is gone (its
-     * handle) and the chat's stored provider and model equal the pick field by field (both empty for Server default).
+     * Opens the model menu through the palette (its row tapped in the app's window by its own action) and chooses [pick]
+     * (slug to model) under More models, where the search for its id leaves one row, or, null, the server's default in the
+     * menu. The rows of models are the checkable ones; nothing here depends on the names the app gives them. Before
+     * returning, i.e. before any send: the sheet is gone (its handle) and the chat's stored provider and model equal the
+     * pick field by field (both empty for the server's default).
      */
     private fun chooseModel(key: String, pick: Pair<String, String>?) {
         val handle = app.str("sheet_handle")
-        val title = app.str("model_title")
-        val target = pick?.second ?: app.str("model_default")
         fun sheet(): AccessibilityNodeInfo? = app.appRoots().firstOrNull { r -> app.nodesIn(r) { it.contentDescription?.toString() == handle }.isNotEmpty() }
-        fun rows(s: AccessibilityNodeInfo, label: String) = app.nodesIn(s) { it.text?.toString() == label && !it.isHeading && app.clickableOf(it) != null }
+        fun inSheet(match: (AccessibilityNodeInfo) -> Boolean) = sheet()?.let { app.nodesIn(it, match) }.orEmpty()
+        fun buttons(label: String) = inSheet { it.text?.toString() == label }.mapNotNull(app::clickableOf).filter { it.isEnabled }
 
         app.setField(app.composerField() ?: fail("No composer"), "/m")
         app.paletteRow("model")
-        app.waitFor("the model sheet", 10_000) { sheet()?.let { s -> app.nodesIn(s) { it.isHeading && it.text?.toString() == title } }.orEmpty().isNotEmpty() }
-        app.waitFor("the model rows loaded", 20_000) {
-            val s = sheet() ?: fail("The model sheet closed before the pick")
-            if (app.nodesIn(s) { it.text?.toString() == app.str("model_load_failed") }.isNotEmpty()) fail("The model list failed to load")
-            if (pick == null) rows(s, target).isNotEmpty() else app.nodesIn(s) { it.isHeading && it.text?.toString() != title }.isNotEmpty()
-        }
-        val shown = { sheet()?.let { s -> app.nodesIn(s) { it.isVisibleToUser && it.text != null }.map { "${it.text}@" + Rect().also(it::getBoundsInScreen) } }.orEmpty() }
-        fun find() = sheet()?.let { s -> rows(s, target).firstOrNull() }
-        // The loaded sheet's scrollable list, above a provider heading or the Server default row; looked for again, up to
-        // 2 s, before concluding that the rows fit (a list that grew may report scrollable a moment later).
-        fun loadedList(): AccessibilityNodeInfo? = sheet()?.let { s ->
-            app.nodesIn(s) { (it.isHeading && it.text?.toString() != title) || rows(s, app.str("model_default")).contains(it) }
-                .firstNotNullOfOrNull { a -> generateSequence(a) { it.parent }.firstOrNull { it.isScrollable } }
-        }
-        val row = find()?.takeIf { it.isVisibleToUser } ?: run {
-            var list = loadedList()
-            val until = SystemClock.uptimeMillis() + 2_000
-            while (list == null && SystemClock.uptimeMillis() < until) {
-                SystemClock.sleep(200)
-                list = loadedList()
+        app.waitFor("the model menu", 10_000) { inSheet { it.isHeading && it.text?.toString() == app.str("model_title") }.isNotEmpty() }
+        if (pick != null) {
+            app.waitFor("the models loaded", 20_000) { // More models is enabled then
+                if (inSheet { it.text?.toString() == app.str("model_load_failed") }.isNotEmpty()) fail("The model list failed to load")
+                buttons(app.str("model_more")).isNotEmpty()
             }
-            app.seek(list, 60, "list too long", "the model list is gone", shown, ::find)
-        } ?: fail("The chosen row is not in the model sheet")
-        val button = app.clickableOf(row)?.takeIf { it.isEnabled } ?: fail("The chosen row is not an enabled button")
-        if (!button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) fail("Tapping the chosen row failed")
-        app.log("tapped the chosen row") // never its name
+            app.clickNode("More models", buttons(app.str("model_more")).firstOrNull() ?: fail("More models is gone"))
+            app.waitFor("the model search", 10_000) { inSheet { it.isEditable }.isNotEmpty() }
+            app.setField(inSheet { it.isEditable }.singleOrNull() ?: fail("Expected one model search"), pick.second)
+        }
+        fun row() = if (pick == null) buttons(app.str("model_default")).firstOrNull { it.isCheckable } else inSheet { it.isCheckable && it.isClickable }.singleOrNull()
+        app.waitFor("the row to choose", 10_000) { row() != null }
+        app.clickNode("the chosen row", row() ?: fail("The chosen row is gone")) // never its name
         app.waitFor("the model sheet gone", 10_000) { sheet() == null }
         val want = "p${hex(pick?.first.orEmpty())} m${hex(pick?.second.orEmpty())}"
         app.waitFor("the chat's stored model choice", 10_000) { app.query(CHOICE_OF(key))?.singleOrNull() == want }
     }
 
     /**
-     * The default provider's first model that is not the default model and is listed once across all usable providers
-     * (each row is labelled with the bare model id, so a duplicate would make the tap ambiguous), as (slug, model); null
-     * when there is none. Usable as the app's sheet lists them: not marked unauthenticated, non-blank, at most 256 chars.
+     * The default provider's first model that is not the default model and whose id is part of no other id across all
+     * usable providers (the search for it must leave one row), as (slug, model); null when there is none. Usable as the
+     * app's sheet lists them: not marked unauthenticated, non-blank, at most 256 chars.
      */
     private fun pickAlternative(o: JSONObject): Pair<String, String>? {
         fun JSONArray.strings() = (0 until length()).map { optString(it) }.filter { it.isNotBlank() && it.length <= 256 }
@@ -266,7 +249,7 @@ class M4E2eTest {
         val usable = (0 until providers.length()).mapNotNull(providers::optJSONObject).filter { it.opt("authenticated") != false }
         val all = usable.flatMap { (it.optJSONArray("models") ?: JSONArray()).strings().distinct() }
         val p = usable.firstOrNull { it.optString("slug") == o.optString("provider") } ?: return null
-        val m = (p.optJSONArray("models") ?: JSONArray()).strings().firstOrNull { it != o.optString("model") && all.count(it::equals) == 1 }
+        val m = (p.optJSONArray("models") ?: JSONArray()).strings().firstOrNull { it != o.optString("model") && all.count { id -> id.contains(it, ignoreCase = true) } == 1 }
         return m?.let { p.optString("slug") to it }
     }
 
