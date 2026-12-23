@@ -2,6 +2,9 @@ package pl.rycerz.apofis.ui.markdown
 
 import pl.rycerz.apofis.ui.theme.sidewaysScroll
 import android.content.ClipData
+import android.graphics.Bitmap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import androidx.annotation.StringRes
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -31,13 +34,10 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.platform.Clipboard
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,7 +67,6 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -107,8 +106,6 @@ import pl.rycerz.apofis.ui.image.fitSize
 import pl.rycerz.apofis.ui.chat.LocalSelectableBody
 import pl.rycerz.apofis.ui.chat.rememberExcerptLayout
 import pl.rycerz.apofis.ui.chat.accessibleExcerpt
-import pl.rycerz.apofis.ui.chat.Work
-import pl.rycerz.apofis.BuildConfig
 import androidx.compose.ui.unit.DpSize
 
 /**
@@ -121,30 +118,18 @@ fun MarkdownChunk(
     onLink: (String) -> Unit,
     modifier: Modifier = Modifier,
     tableScroll: ScrollState = rememberScrollState(),
-    source: () -> String? = { null },
+    source: String? = null, // of a table, for its Copy
 ) {
     val body = scaled(ChatText.assistant)
-    val link by rememberUpdatedState(onLink)
-    val open: (String) -> Unit = { link(it) }
     when (chunk) {
-        is DisplayChunk.Blocks -> Blocks(chunk.blocks, body, MaterialTheme.colorScheme.onSurface, false, open, modifier)
-        is DisplayChunk.TableSlice -> Table(chunk.table, chunk.from, chunk.to, chunk.widths, chunk.first, chunk.last, tableScroll, open, source, modifier)
+        is DisplayChunk.Blocks -> Blocks(chunk.blocks, body, MaterialTheme.colorScheme.onSurface, false, onLink, modifier)
+        is DisplayChunk.TableSlice -> Table(chunk.table, chunk.from, chunk.to, chunk.widths, chunk.first, chunk.last, tableScroll, onLink, source, modifier)
         is DisplayChunk.Literal -> {
             val layout = rememberExcerptLayout(chunk.text)
             Text(chunk.text, modifier.accessibleExcerpt(layout).fillMaxWidth(), style = body,
                 color = MaterialTheme.colorScheme.onSurface, onTextLayout = { layout.result = it })
         }
-        is DisplayChunk.Code -> {
-            val layout = rememberExcerptLayout(chunk.text)
-            Text(
-                chunk.text,
-                modifier.accessibleExcerpt(layout).sidewaysScroll(rememberScrollState(), LocalDensity.current),
-                style = scaled(ChatText.code),
-                color = MaterialTheme.colorScheme.onSurface,
-                softWrap = false,
-                onTextLayout = { layout.result = it },
-            )
-        }
+        is DisplayChunk.Code -> Unit // [TextBlock] draws code itself
     }
 }
 
@@ -195,7 +180,7 @@ private fun Block(b: MdBlock, body: TextStyle, color: Color, strike: Boolean, on
             )
         }
         is MdBlock.ListBlock -> ListView(b, body, color, strike, onLink)
-        is MdBlock.Table -> Table(b, 0, b.rows.size, remember(b) { tableWidths(b) }, first = true, last = true, rememberScrollState(), onLink, { null }) // unreachable: tables are their own logical blocks
+        is MdBlock.Table -> Table(b, 0, b.rows.size, remember(b) { tableWidths(b) }, first = true, last = true, rememberScrollState(), onLink, null) // in a list or quote: no Copy of its own
         is MdBlock.Image -> ImageTile(b, onLink)
         MdBlock.Rule -> Box(Modifier.fillMaxWidth().padding(vertical = 12.dp).height(1.dp).background(colors.hairline))
     }
@@ -383,7 +368,6 @@ private fun DataImageTile(url: String, alt: String) {
     val colors = ApofisTheme.colors
     val context = LocalContext.current
     val decoded = rememberDecoded(url) {
-        if (BuildConfig.DEBUG) Work.imageDecodes++
         val bytes = withContext(Dispatchers.Default) { dataImageBytes(url) }
         if (bytes == null) Decoded.Failed(ImageFailure.NOT_AN_IMAGE) else decodeBounded(context, ImageInput.Bytes(bytes, dataImageType(url)), REPLY_SIDE, limits = ReplyLimits)
     }
@@ -395,8 +379,9 @@ private fun DataImageTile(url: String, alt: String) {
     if (decoded !is Decoded.Ok) return ImagePlaceholder(tile, if (decoded == null) label else "$label, $failed", glyph = decoded != null, glyphSize = 20.dp) {
         Text(failed, style = MaterialTheme.typography.bodyMedium, color = colors.muted)
     }
-    val bitmap = decoded.bitmap
-    BoxWithConstraints(
+    FittedPicture(
+        decoded.bitmap,
+        label,
         tile
             .background(colors.thumbPlaceholder)
             .then(
@@ -407,8 +392,13 @@ private fun DataImageTile(url: String, alt: String) {
                     Modifier.clickable(role = Role.Button) { scope.launch { withContext(Dispatchers.Default) { dataImageBytes(url) }?.let { open(ViewerImage.Data(it, dataImageType(url))) } } }
                 },
             ),
-        contentAlignment = Alignment.Center,
-    ) {
+    )
+}
+
+/** [bitmap] fitted and centred in the box [modifier] makes; the picture carries [label] and the image role. */
+@Composable
+internal fun FittedPicture(bitmap: Bitmap, label: String, modifier: Modifier) {
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val fitted = fitSize(bitmap.width, bitmap.height, Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat()))
         Image(
             remember(bitmap) { bitmap.asImageBitmap() },
@@ -439,7 +429,7 @@ private fun Table(
     last: Boolean,
     scroll: ScrollState,
     onLink: (String) -> Unit,
-    source: () -> String?,
+    source: String?,
     modifier: Modifier = Modifier,
 ) {
     val colors = ApofisTheme.colors
@@ -463,7 +453,7 @@ private fun Table(
                     Icon(painterResource(R.drawable.lucide_table), null, Modifier.size(16.dp), tint = colors.codeLabel)
                     Box(Modifier.width(6.dp))
                     Text(stringResource(R.string.md_table), Modifier.weight(1f), style = TextStyle(fontSize = 12.sp), color = colors.codeLabel, maxLines = 1)
-                    CopyButton(R.string.md_table_copy, source)
+                    if (source != null) CopyButton(R.string.md_table_copy, source)
                 }
             }
             Column(Modifier.sidewaysScroll(scroll, density)) {
@@ -541,22 +531,34 @@ internal suspend fun copyText(clipboard: Clipboard, text: String): CopyResult {
     }
 }
 
-/**
- * A header action: copies [source] (the raw source of the whole block) to the clipboard, no toast. What happened
- * (copied, too large, failed) shows beside the button for [COPY_NOTE_MS] and is announced.
- */
+/** Copy with its result: [note] says what happened for [COPY_NOTE_MS]; whoever draws it announces it. */
+internal class Copier(private val clipboard: Clipboard, private val scope: CoroutineScope) {
+    var note by mutableStateOf<CopyResult?>(null)
+        private set
+    private var job: Job? = null
+
+    fun copy(text: String) {
+        job?.cancel()
+        job = scope.launch {
+            note = copyText(clipboard, text)
+            delay(COPY_NOTE_MS)
+            note = null
+        }
+    }
+}
+
 @Composable
-internal fun CopyButton(@StringRes description: Int, source: () -> String?) {
+internal fun rememberCopier(): Copier {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    val current by rememberUpdatedState(source)
-    var note by remember { mutableStateOf<CopyResult?>(null) }
-    var taps by remember { mutableIntStateOf(0) }
-    LaunchedEffect(taps) {
-        delay(COPY_NOTE_MS)
-        note = null
-    }
-    note?.let {
+    return remember(clipboard, scope) { Copier(clipboard, scope) }
+}
+
+/** A header action: copies [source] (of the whole block) to the clipboard, no toast; the result shows beside the button. */
+@Composable
+internal fun CopyButton(@StringRes description: Int, source: String) {
+    val copier = rememberCopier()
+    copier.note?.let {
         Text(
             stringResource(it.note),
             Modifier.padding(start = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
@@ -565,17 +567,7 @@ internal fun CopyButton(@StringRes description: Int, source: () -> String?) {
             maxLines = 1,
         )
     }
-    ApofisIconButton(
-        onClick = {
-            val text = current() ?: return@ApofisIconButton
-            scope.launch {
-                note = copyText(clipboard, text)
-                taps++
-            }
-        },
-        contentDescription = stringResource(description),
-        visualSize = 24.dp,
-    ) {
+    ApofisIconButton(onClick = { copier.copy(source) }, contentDescription = stringResource(description), visualSize = 24.dp) {
         Icon(painterResource(R.drawable.lucide_copy), null, Modifier.size(16.dp), tint = ApofisTheme.colors.codeLabel)
     }
 }

@@ -149,7 +149,7 @@ class ScreenshotTest {
         draft: String = "",
         live: LiveReply? = null,
         title: String = "Largest files",
-    ) = ChatUiState("apofis-1", title, status, withLive(items, live) { now }, composer, draft, "hermes.example", live)
+    ) = ChatUiState("apofis-1", title, status, items, composer, draft, "hermes.example", live).withLive { now }
 
     private fun live(text: String = "", steps: List<ToolStep> = emptyList(), status: String = "running", pending: PendingControl? = null) =
         LiveReply("run_1", status, text, steps, pending, Connection.LIVE)

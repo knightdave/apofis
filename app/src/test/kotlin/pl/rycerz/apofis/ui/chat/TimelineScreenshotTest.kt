@@ -8,6 +8,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -46,20 +49,26 @@ class TimelineScreenshotTest {
         FIXED_NOW,
     )
 
-    private fun card(name: String, expanded: Boolean = false, open: Set<Int> = emptySet()) = rule.shot(name) {
-        Column(Modifier.width(360.dp).background(MaterialTheme.colorScheme.surface)) {
-            TimelineCard(reply, "step:r2", onStep = {}, initiallyExpanded = expanded, initiallyOpenReasoning = open)
-        }
+    private fun card(name: String, act: () -> Unit = {}) = rule.shot(name, act = act) {
+        Column(Modifier.width(360.dp).background(MaterialTheme.colorScheme.surface)) { TimelineCard(reply, "step:r2", onStep = {}) }
+    }
+
+    private fun expand() {
+        rule.onNodeWithText("Show 3 more steps").performClick()
     }
 
     @Test
     fun timeline_collapsed() = card("timeline_collapsed")
 
     @Test
-    fun timeline_expanded() = card("timeline_expanded", expanded = true)
+    fun timeline_expanded() = card("timeline_expanded") { expand() }
 
     @Test
-    fun timeline_reasoning_open() = card("timeline_reasoning_open", expanded = true, open = setOf(0))
+    fun timeline_reasoning_open() = card("timeline_reasoning_open") {
+        expand()
+        rule.waitForIdle()
+        rule.onNodeWithTag("step:r2:0").performClick()
+    }
 
     @Test
     fun tool_detail_sheet() = rule.windowShot("tool_detail_sheet", hasText("Arguments")) { ToolDetailSheet(du, live = false, onDismiss = {}) }

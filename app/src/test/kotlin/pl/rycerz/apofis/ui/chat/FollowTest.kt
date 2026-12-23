@@ -50,7 +50,7 @@ class FollowTest {
     } + UserMessage("u13", "Write a lot", steered = false, timestamp = FIXED_NOW, runId = "run_1")
 
     private fun state(live: LiveReply?, items: List<ChatItem> = history) =
-        ChatUiState("apofis-1", "Follow", if (live != null) StatusLine.WORKING else StatusLine.IDLE, withLive(items, live) { FIXED_NOW }, ComposerMode.STOP, "", "hermes.example", live)
+        ChatUiState("apofis-1", "Follow", if (live != null) StatusLine.WORKING else StatusLine.IDLE, items, ComposerMode.STOP, "", "hermes.example", live).withLive { FIXED_NOW }
 
     private fun live(text: String) = LiveReply("run_1", "running", text, emptyList(), null, Connection.LIVE)
 
@@ -77,7 +77,7 @@ class FollowTest {
             ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = reduceMotion, blur = false) {
                 list = rememberLazyListState(index)
                 val now = ui
-                ChatScreen(now, actions, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY, listState = list, currentState = { now })
+                ChatScreen(now, actions, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY, listState = list)
             }
         }
         frames(10)

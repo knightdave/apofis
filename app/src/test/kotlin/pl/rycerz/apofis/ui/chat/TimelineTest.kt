@@ -65,9 +65,9 @@ class TimelineTest {
     ).fetchSemanticsNodes()
 
     @Composable
-    private fun Messages(items: List<ChatItem>) = MessageList(
+    private fun Messages(items: List<ChatItem>, live: AssistantReply?) = MessageList(
         items, null, emptyMap(), answering = false, actions = object : ChatActions {}, onCancel = {}, onStep = {},
-        listState = rememberLazyListState(), contentPadding = PaddingValues(), zone = ZoneOffset.UTC, today = FIXED_TODAY,
+        listState = rememberLazyListState(), contentPadding = PaddingValues(), zone = ZoneOffset.UTC, today = FIXED_TODAY, liveItem = live,
     )
 
     @Test
@@ -110,11 +110,13 @@ class TimelineTest {
     fun expandedStateSurvivesTheSwapToStoredRows() {
         val live = AssistantReply("r2", tools(5), "partial", 0.0, live = true)
         val stored = AssistantReply("r2", tools(5), "partial and done", 0.0)
-        var items by mutableStateOf<List<ChatItem>>(Joined(emptyList(), listOf(live)))
-        rule.setContent { Themed { Messages(items) } }
+        var items by mutableStateOf(emptyList<ChatItem>())
+        var streaming by mutableStateOf<AssistantReply?>(live)
+        rule.setContent { Themed { Messages(items, streaming) } }
         rule.onNodeWithText("Show 3 more steps").performClick()
         assertEquals(5, nodes("step:r2:").size)
         items = listOf(stored)
+        streaming = null
         rule.waitForIdle()
         assertEquals("the stored reply keeps the card expanded", 5, nodes("step:r2:").size)
         rule.onNodeWithText("Show fewer steps").assertExists()
@@ -140,7 +142,8 @@ class TimelineTest {
     @Test
     fun longReasoningOpensOnePageAtATime() {
         val text = (1..400).joinToString("\n") { "thought $it " + "x".repeat(it % 90) }
-        rule.setContent { Themed { Scrolling { TimelineCard(AssistantReply("r1", listOf(ReasoningStep(text)), "", 0.0), "step:r1", onStep = {}, initiallyOpenReasoning = setOf(0)) } } }
+        rule.setContent { Themed { Scrolling { TimelineCard(AssistantReply("r1", listOf(ReasoningStep(text)), "", 0.0), "step:r1", onStep = {}) } } }
+        rule.onNodeWithTag("step:r1:0").performClick()
         val parts = StringBuilder()
         var guard = 0
         while (true) {

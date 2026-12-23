@@ -24,8 +24,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.AwaitPointerEventScope
-import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -38,6 +36,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import pl.rycerz.apofis.ui.chat.LocalSelectableBody
+import pl.rycerz.apofis.ui.theme.shortTap
 
 /**
  * The link drawn under [point]: a character of the link, on the line at [point], whose own box holds it. Every box of
@@ -54,22 +53,6 @@ private fun TextLayoutResult.linkAt(point: Offset, links: List<MdSpan>): MdSpan?
     val end = minOf(getLineEnd(line, visibleEnd = true), length)
     return links.firstOrNull { link ->
         (maxOf(link.start, start) until minOf(link.end, end)).any { getBoundingBox(it).contains(point) }
-    }
-}
-
-// The stock text detector sees Main before this modifier and consumes a repeat-tap up.
-// Leave the down and all movement available to selection and scrolling. Check each press
-// after Main, then arbitrate the release before the text resolves it as a double tap.
-private suspend fun AwaitPointerEventScope.linkRelease(down: PointerInputChange): PointerInputChange? {
-    while (true) {
-        val pressed = awaitPointerEvent(PointerEventPass.Final).changes.singleOrNull() ?: return null
-        if (pressed.isConsumed || pressed.id != down.id) return null
-        val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: return null
-        if (change.isConsumed || change.id != down.id ||
-            change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis ||
-            (change.position - down.position).getDistance() > viewConfiguration.touchSlop
-        ) return null
-        if (!change.pressed) return change
     }
 }
 
@@ -104,8 +87,10 @@ internal fun SelectableLinkText(
                 val link = laidOut()?.linkAt(down.position, links) ?: return@awaitEachGesture
                 pressed = link
                 try {
+                    // The stock text detector sees Main before this modifier and consumes a repeat-tap up: check each
+                    // press after Main, then take the release before the text resolves it as a double tap.
                     val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                        linkRelease(down)
+                        shortTap(down, PointerEventPass.Initial, afterMain = true)
                     }
                     if (up != null && laidOut()?.linkAt(up.position, links) == link) {
                         up.consume()

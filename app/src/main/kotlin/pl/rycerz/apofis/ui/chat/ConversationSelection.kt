@@ -31,7 +31,7 @@ import androidx.compose.ui.semantics.setSelection
 import androidx.compose.ui.semantics.textSelectionRange
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
-import pl.rycerz.apofis.ui.theme.shortTapUp
+import pl.rycerz.apofis.ui.theme.shortTap
 
 internal class ActiveConversationSelection(val available: () -> Boolean = { true }) {
     var current by mutableStateOf<SelectionState?>(null)
@@ -130,7 +130,7 @@ internal fun Modifier.dismissSelectionOnTap(selected: ActiveConversationSelectio
     return pointerInput(selected) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            if (shortTapUp(down, PointerEventPass.Initial) != null) selected.clear()
+            if (shortTap(down, PointerEventPass.Initial) != null) selected.clear()
         }
     }
 }

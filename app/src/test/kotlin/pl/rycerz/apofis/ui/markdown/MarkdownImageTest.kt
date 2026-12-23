@@ -135,7 +135,6 @@ internal fun SemanticsNodeInteraction.tapGlyph(glyphs: String) {
 }
 
 private const val SAFE_LINK = "https://example.org/a"
-private const val COPY_SOURCE = "synthetic source"
 
 /**
  * One mount for taps on reply rows, where the link handler, the viewer and the clipboard only record. [calibrate] shows
@@ -156,7 +155,7 @@ internal class TapMount(private val rule: ComposeContentTestRule) {
                 CompositionLocalProvider(LocalThumbCache provides cache, LocalImageOpen provides { image -> opened += image }, LocalClipboard provides clipboard) {
                     Column(Modifier.width(360.dp)) {
                         above()
-                        for (row in shown) TextBlock(row, onLink = { links += it }, source = { COPY_SOURCE })
+                        for (row in shown) TextBlock(row, onLink = { links += it })
                     }
                 }
             }
@@ -167,12 +166,6 @@ internal class TapMount(private val rule: ComposeContentTestRule) {
         assertEquals("$state: links", emptyList<String>(), links)
         assertEquals("$state: clipboard writes", emptyList<String?>(), clipboard.writes)
         assertEquals("$state: clipboard reads", 0, clipboard.reads)
-    }
-
-    /** No link, viewer or clipboard call so far, read or write. */
-    fun assertNoCall(state: String) {
-        assertNoLinkOrClipboard(state)
-        assertEquals("$state: viewer calls", 0, opened.size)
     }
 
     /** Taps the decoded tile of [alt]: across the tap the viewer goes from no call to one `data:` image, and nothing else is called. */
@@ -199,7 +192,7 @@ internal class TapMount(private val rule: ComposeContentTestRule) {
         rule.onNodeWithContentDescription("Copy code").performClick()
         rule.waitForIdle()
         assertEquals("calibration: links", listOf(SAFE_LINK), links)
-        assertEquals("calibration: clipboard writes", listOf<String?>(COPY_SOURCE), clipboard.writes)
+        assertEquals("calibration: clipboard writes", listOf<String?>("x"), clipboard.writes)
     }
 }
 

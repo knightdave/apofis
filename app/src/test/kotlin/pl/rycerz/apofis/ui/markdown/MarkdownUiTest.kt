@@ -12,7 +12,6 @@ import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.ui.chat.ChatRows
 import pl.rycerz.apofis.ui.chat.TextBlock
 import pl.rycerz.apofis.ui.chat.TextRow
-import pl.rycerz.apofis.ui.chat.copySource
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -128,8 +127,8 @@ class MarkdownUiTest {
         rule.setContent {
             Themed {
                 Column {
-                    TextBlock(tableRow, source = { copySource(items, tableRow.key) })
-                    TextBlock(code, source = { copySource(items, code.key) })
+                    TextBlock(tableRow)
+                    TextBlock(code)
                 }
             }
         }
@@ -156,11 +155,11 @@ class MarkdownUiTest {
     fun copySaysWhatHappened() {
         rule.mainClock.autoAdvance = false
         var clipboard by mutableStateOf(FakeClipboard())
-        var source by mutableStateOf("abc")
-        val row = ChatRows(ZoneOffset.UTC).rows(listOf(AssistantReply("r1", emptyList(), "```kotlin\nval x = 1\n```", 0.0)))
+        val block = ChatRows(ZoneOffset.UTC).rows(listOf(AssistantReply("r1", emptyList(), "```kotlin\nval x = 1\n```", 0.0)))
             .filterIsInstance<TextRow>().single()
+        var row by mutableStateOf(block.copy(source = "abc"))
         rule.setContent {
-            Themed { CompositionLocalProvider(LocalClipboard provides clipboard) { TextBlock(row, source = { source }) } }
+            Themed { CompositionLocalProvider(LocalClipboard provides clipboard) { TextBlock(row) } }
         }
         rule.mainClock.advanceTimeBy(frames)
         fun tap(): String? {
@@ -174,13 +173,13 @@ class MarkdownUiTest {
         rule.mainClock.advanceTimeBy(COPY_NOTE_MS)
         rule.onNodeWithText("Copied").assertDoesNotExist()
 
-        source = "x".repeat(MAX_CLIP_CHARS + 1)
+        row = block.copy(source = "x".repeat(MAX_CLIP_CHARS + 1))
         clipboard = FakeClipboard()
         assertEquals("never cut short, the old clip stays", "previous", tap())
         rule.onNodeWithText("Too large to copy").assertExists()
 
         clipboard = FakeClipboard(fail = true)
-        source = "abc"
+        row = block.copy(source = "abc")
         rule.mainClock.advanceTimeBy(frames)
         assertEquals("previous", tap())
         rule.onNodeWithText("Could not copy").assertExists()

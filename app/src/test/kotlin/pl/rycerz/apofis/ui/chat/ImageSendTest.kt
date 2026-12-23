@@ -203,7 +203,7 @@ class ImageSendTest {
     }
 
     private fun state(images: List<DraftImage> = emptyList(), mode: ComposerMode = ComposerMode.SEND_DISABLED, draft: String = "", live: LiveReply? = null) =
-        ChatUiState("k", "Chat", StatusLine.IDLE, withLive(history, live) { FIXED_NOW }, mode, draft, "hermes.example", live, images = images)
+        ChatUiState("k", "Chat", StatusLine.IDLE, history, mode, draft, "hermes.example", live, images = images).withLive { FIXED_NOW }
 
     private var ui by mutableStateOf(state())
     private var actions by mutableStateOf<ChatActions>(Recorder())
@@ -387,7 +387,7 @@ class ImageBubbleTest {
         rule.setContent {
             ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
                 CompositionLocalProvider(LocalThumbCache provides cache, LocalImageStore provides store, LocalImageOpen provides { opened += it }) {
-                    Column(Modifier.width(360.dp)) { UserBubble(message, onRetry = {}, onCancel = {}, actions = RowActions({ listOf(message) })) }
+                    Column(Modifier.width(360.dp)) { UserBubble(message, onRetry = {}, onCancel = {}) }
                 }
             }
         }
@@ -414,7 +414,7 @@ class ImageBubbleTest {
         rule.setContent {
             ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
                 CompositionLocalProvider(LocalThumbCache provides thumbs(1)) {
-                    Column(Modifier.width(360.dp)) { UserBubble(message, onRetry = {}, onCancel = {}, actions = RowActions({ listOf(message) })) }
+                    Column(Modifier.width(360.dp)) { UserBubble(message, onRetry = {}, onCancel = {}) }
                 }
             }
         }
@@ -675,7 +675,7 @@ class ImageSendScreenshotTest {
     private fun Bubble(message: UserMessage) {
         CompositionLocalProvider(LocalThumbCache provides thumbs(3)) {
             Column(Modifier.width(360.dp).background(MaterialTheme.colorScheme.surface)) {
-                UserBubble(message, onRetry = {}, onCancel = {}, actions = RowActions({ listOf(message) }))
+                UserBubble(message, onRetry = {}, onCancel = {})
             }
         }
     }

@@ -88,7 +88,7 @@ class MessagesUiTest {
         val asked = UserMessage("u2", "Next?", false, FIXED_NOW, runId = "A") // its pending send is not settled yet
         val partial = reply("r3", "Half of the")
         fun state(items: List<ChatItem>, live: LiveReply? = null) =
-            ChatUiState("s", "Chat", StatusLine.IDLE, withLive(items, live) { FIXED_NOW }, ComposerMode.SEND_DISABLED, "", live = live)
+            ChatUiState("s", "Chat", StatusLine.IDLE, items, ComposerMode.SEND_DISABLED, "", live = live).withLive { FIXED_NOW }
         var ui by mutableStateOf(state(listOf(r1, asked, partial), LiveReply("A", "running", "", emptyList(), null, Connection.POLLING)))
         rule.setContent { Themed { ChatScreen(ui, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY) } }
         // Reply rows are start aligned, a user bubble's Copy is not.

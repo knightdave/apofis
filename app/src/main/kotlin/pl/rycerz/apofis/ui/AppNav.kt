@@ -270,7 +270,7 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
                             container.chatShown(conn.generation, sessionKey, true, lifecycle)
                             onStopOrDispose { container.chatShown(conn.generation, sessionKey, false, lifecycle) }
                         }
-                        ChatScreen(state, vm, onOpenConnection = onConnection, navigationIcon = drawerButton, appBarActions = newChatButton, currentState = { vm.state.value }, enterToSend = prefs.enterToSend.collectAsState().value, chatFontScale = prefs.chatFontScale.collectAsState().value, dragArea = dragArea, covered = drawerState.covered, coveredNow = { drawerState.covered })
+                        ChatScreen(state, vm, onOpenConnection = onConnection, navigationIcon = drawerButton, appBarActions = newChatButton, enterToSend = prefs.enterToSend.collectAsState().value, chatFontScale = prefs.chatFontScale.collectAsState().value, dragArea = dragArea, covered = drawerState.covered, coveredNow = { drawerState.covered })
                     }
                 }
             }

@@ -134,7 +134,7 @@ class ChromeLayoutTest {
     }
 
     private fun chat(items: List<ChatItem>, status: StatusLine = StatusLine.IDLE, live: LiveReply? = null, title: String = "Largest files") =
-        ChatUiState("apofis-1", title, status, withLive(items, live) { FIXED_NOW }, if (live != null) ComposerMode.STOP else ComposerMode.SEND_DISABLED, "", "hermes.example", live)
+        ChatUiState("apofis-1", title, status, items, if (live != null) ComposerMode.STOP else ComposerMode.SEND_DISABLED, "", "hermes.example", live).withLive { FIXED_NOW }
 
     private fun withDraft(state: ChatUiState, lines: Int) = state.copy(composer = ComposerMode.SEND, draft = (1..lines).joinToString("\n") { "Draft line $it" })
 

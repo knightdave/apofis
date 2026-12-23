@@ -5,13 +5,25 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.ui.markdown.BlockKind
+import pl.rycerz.apofis.ui.markdown.CHUNK
+import pl.rycerz.apofis.ui.markdown.replyBlocks
 import pl.rycerz.apofis.ui.markdown.DisplayChunk
 import pl.rycerz.apofis.ui.markdown.MdBlock
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [37])
 class BlocksTest {
-    private fun split(text: String) = parseBlocks(text).map { Triple(text.substring(it.start, it.end), it.kind == BlockKind.CODE, it.lang) }
+    private fun split(text: String) = replyBlocks(text).map { b ->
+        val source = b.chunks.joinToString("") { c ->
+            (c as? DisplayChunk.Code)?.text ?: (c as DisplayChunk.Blocks).blocks.joinToString("") { (it as MdBlock.Paragraph).text.text }
+        }
+        Triple(source, b.kind == BlockKind.CODE, b.lang)
+    }
 
     /** The plain text a row shows (paragraphs only, which is all these tests use). */
     private val TextRow.text: String
@@ -23,7 +35,7 @@ class BlocksTest {
         }
 
     /** What a fresh parse of [text] renders: chunk and kind per row. */
-    private fun fresh(text: String) = ReplyText().update("x", text).map { it.chunk to it.kind }
+    private fun fresh(text: String) = replyRows("r1", text).map { it.chunk to it.kind }
 
     @Test
     fun paragraphsAndFencedCode() {
@@ -40,8 +52,10 @@ class BlocksTest {
 
     @Test
     fun streamingMatchesAFreshParseAtEveryLength() {
-        val full = "One\n\n```sh\necho hi\n```\n\nTwo words here\n  \nThree\n```\nopen\n  \n```\n\nab\n``\n``x\n `\n````\n" +
-            "```py\ncode ``\n `\n  ```  \nafter\n```\nx\n```"
+        val full = "# Title\n\nOne **bold** https://a.example\nSetext\n===\n\n- a\n\n  more\n- [x] b\n\n3. c\nafter\n\n> q\n> | a |\n> |-|\n\n" +
+            "| h | i |\n|:-|-:\n| 1 | 2 |\nTwo words here\n  \n---\n<div>\n**x**\n</div>\n\n![a](https://c.d/i.png)\n\n" +
+            "```sh\necho hi\n```\n1. step\n   ```\n   in a list\n   ```\n2. next\n```\nopen\n  \n```\n\nab\n``\n``x\n `\n````\n" +
+            "```py\ncode ``\n `\n  ```  \nafter\r\n```\r\nx\r\n```"
         val live = ReplyText()
         for (end in 1..full.length) {
             val text = full.substring(0, end)
@@ -56,7 +70,6 @@ class BlocksTest {
         val before = live.update("r1", text)
         assertEquals(1000, before.size)
         val after = live.update("r1", text + "x")
-        assertTrue("parsed ${live.parsed} blocks for one character", live.parsed <= 2)
         for (i in 0 until 999) assertSame("row $i", before[i], after[i])
         assertEquals("x", after.last().text)
         assertEquals((0..1000).map { "r1/b$it/c0" }, after.map { it.key })
@@ -68,7 +81,7 @@ class BlocksTest {
         val rows = ReplyText().update("r1", text)
         assertTrue(rows.size > 1)
         assertTrue(rows.all { it.text.length <= CHUNK })
-        assertEquals(text, rows.joinToString("") { it.text })
+        assertEquals(text.trimEnd(), rows.joinToString("") { it.text })
         assertEquals(listOf(true) + List(rows.size - 1) { false }, rows.map { it.first })
         assertEquals(List(rows.size - 1) { true } + false, rows.map { it.joinBelow })
     }

@@ -49,9 +49,11 @@ class DataImageCutTest {
     @Test
     fun aCutAtTheClosingParenthesisIsText() {
         val img = "![a]($dot)"
-        val closedRow = "x".repeat(STORED - 2 - img.length) + "\n\n" + img
+        // The filler is a code block, so the text with the image stays within what the parser is given.
+        fun filled(length: Int) = "```\n" + "x".repeat(length - 8) + "\n```"
+        val closedRow = filled(STORED - 2 - img.length) + "\n\n" + img
         assertEquals(STORED, closedRow.length)
-        val whole = "x".repeat(STORED - 1 - img.length) + "\n\n" + img
+        val whole = filled(STORED - 1 - img.length) + "\n\n" + img
         assertEquals(STORED + 1, whole.length)
         val cutRow = whole.substring(0, STORED) // only the `)` is past the cut
         assertTrue(cutRow.endsWith(dot))

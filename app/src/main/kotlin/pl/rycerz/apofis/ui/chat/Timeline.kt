@@ -1,6 +1,5 @@
 package pl.rycerz.apofis.ui.chat
 
-import pl.rycerz.apofis.BuildConfig
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -21,7 +20,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.NonSkippableComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -46,7 +44,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -118,31 +115,18 @@ private fun shownPage(size: Int, page: Int): Int {
  * index; reasoning opens in place. Expanded, page and open states are saved by reply key, so the stored reply that
  * replaces a live one keeps them.
  */
-@NonSkippableComposable // comparing two replies would compare their steps one by one; the body below is constant work
 @Composable
-internal fun TimelineCard(
-    reply: AssistantReply,
-    tag: String,
-    onStep: (Int) -> Unit,
-    initiallyExpanded: Boolean = false,
-    initiallyOpenReasoning: Set<Int> = emptySet(),
-) {
+internal fun TimelineCard(reply: AssistantReply, tag: String, onStep: (Int) -> Unit) {
     val click by rememberUpdatedState(onStep)
     val open = remember { { i: Int -> click(i) } } // stable, so streamed text recomposes no step row
-    val last = remember { arrayOfNulls<StepsRef>(1) }
-    val ref = last[0]?.takeIf { it.steps === reply.steps } ?: StepsRef(reply.steps).also { last[0] = it }
-    Steps(reply.key, ref, tag, open, initiallyExpanded, initiallyOpenReasoning, reply.live)
+    Steps(reply.key, reply.steps, tag, open, reply.live)
 }
 
-/** A steps list compared by identity: a new list is a new value, found without visiting its steps. */
-private class StepsRef(val steps: List<Step>)
-
 @Composable
-private fun Steps(replyKey: String, ref: StepsRef, tag: String, onStep: (Int) -> Unit, initiallyExpanded: Boolean, initiallyOpenReasoning: Set<Int>, live: Boolean) {
-    val steps = ref.steps
-    var expanded by rememberSaveable(replyKey) { mutableStateOf(initiallyExpanded) }
+private fun Steps(replyKey: String, steps: List<Step>, tag: String, onStep: (Int) -> Unit, live: Boolean) {
+    var expanded by rememberSaveable(replyKey) { mutableStateOf(false) }
     var page by rememberSaveable(replyKey) { mutableIntStateOf(NEWEST) } // the one saved paging state
-    var opened by rememberSaveable(replyKey) { mutableStateOf(initiallyOpenReasoning.sorted()) }
+    var opened by rememberSaveable(replyKey) { mutableStateOf(emptyList<Int>()) }
     val visible = visibleSteps(steps, expanded, page)
     val shown = shownPage(steps.size, page)
     Column(
@@ -243,7 +227,7 @@ private fun ToolRow(step: ToolStep, rail: Rail, modifier: Modifier, live: Boolea
         },
     ) {
         Text(
-            oneLine(step.name),
+            displayPrefix(step.name, ONE_LINE_MAX),
             style = MaterialTheme.typography.labelMedium,
             color = if (step.error) scheme.error else colors.timelineStrong,
             maxLines = 1,
@@ -251,7 +235,7 @@ private fun ToolRow(step: ToolStep, rail: Rail, modifier: Modifier, live: Boolea
         )
         if (step.argsPreview.isNotEmpty()) {
             Text(
-                oneLine(step.argsPreview),
+                displayPrefix(step.argsPreview, ONE_LINE_MAX),
                 style = ChatText.code.copy(fontSize = 12.5.sp),
                 color = colors.timelineBody,
                 maxLines = 1,
@@ -301,7 +285,6 @@ private fun StepRow(
     body: (@Composable () -> Unit)? = null,
     texts: @Composable () -> Unit,
 ) {
-    if (BuildConfig.DEBUG) Work.timelineRows++
     val connector = ApofisTheme.colors.timelineConnector
     var header by remember { mutableIntStateOf(0) }
     Column(
@@ -353,8 +336,7 @@ internal fun MiniDots(modifier: Modifier = Modifier, animate: Boolean = true) {
 
 /**
  * [text] one page at a time, with Previous and Next buttons and "Part k". The only saved state is the page index,
- * clamped on every read. Page boundaries are walked forward from offset 0 ([pageEnd], one page per step) and kept in
- * memory for this text; showing page k measures at most k+1 pages, once. [charLimit] and [lineLimit] bound each part.
+ * clamped on every read. [charLimit] and [lineLimit] bound each part ([pageEnd]).
  * [page] draws a page's text with the modifier it is given (tagged "[tag].page"); the pager is tagged [tag]. Page-local
  * state is keyed by the shown index, so native selection cannot leak into another part.
  */
@@ -367,14 +349,21 @@ internal fun PagedText(
     lineLimit: Int? = TEXT_PAGE_LINES,
     page: @Composable (String, Modifier) -> Unit,
 ) {
-    val pages = remember(charLimit, lineLimit) { TextPages(charLimit, lineLimit) }
-    pages.follow(text)
+    val starts = remember(text, charLimit, lineLimit) {
+        val out = arrayListOf(0)
+        var next = pageEnd(text, 0, charLimit, lineLimit)
+        while (next < text.length) {
+            out += next
+            next = pageEnd(text, next, charLimit, lineLimit)
+        }
+        out
+    }
     var index by rememberSaveable(tag) { mutableIntStateOf(0) }
-    val shown = pages.reach(index)
-    val end = pages.endOf(shown)
+    val shown = index.coerceIn(0, starts.lastIndex)
+    val end = starts.getOrElse(shown + 1) { text.length }
     Column(Modifier.testTag(tag)) {
         key(shown) { // page-local state, including native selection, never leaks into another part
-            page(text.substring(pages.startOf(shown), end), Modifier.testTag("$tag.page"))
+            page(text.substring(starts[shown], end), Modifier.testTag("$tag.page"))
         }
         if (shown > 0 || end < text.length) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -392,50 +381,12 @@ internal fun PagedText(
 }
 
 /**
- * The page starts of one text, found walking forward from 0. The same text keeps them; an appended text keeps those
- * whose measurement saw enough of it to be final; any other change starts over.
- */
-private class TextPages(private val charLimit: Int, private val lineLimit: Int?) {
-    private var text = ""
-    private val starts = arrayListOf(0) // starts[k + 1] is where page k ends
-    private var complete = false // the walk has reached the end of the text
-
-    fun follow(next: String) {
-        if (next === text) return
-        if (next.length > text.length && next.startsWith(text)) {
-            // A page end depends on the text up to one code point past its limit: earlier ends are final.
-            var keep = 1
-            while (keep < starts.size && starts[keep - 1] + charLimit + 2 <= text.length) keep++
-            starts.subList(keep, starts.size).clear()
-        } else {
-            starts.subList(1, starts.size).clear()
-        }
-        complete = false
-        text = next
-    }
-
-    /** Measures pages up to [k] (or the end of the text) and returns the page index to show, clamped. */
-    fun reach(k: Int): Int {
-        while (!complete && starts.size <= k + 1) {
-            val end = pageEnd(text, starts.last(), charLimit, lineLimit)
-            if (end >= text.length) complete = true else starts += end
-        }
-        return k.coerceIn(0, starts.size - 1)
-    }
-
-    fun startOf(k: Int) = starts[k]
-
-    fun endOf(k: Int) = if (k + 1 < starts.size) starts[k + 1] else text.length
-}
-
-/**
  * The end of the page of [text] that starts at [start] (a grapheme boundary): at most [charLimit] characters
  * and [lineLimit] line breaks (CR, LF and CRLF each count once), after the last line break in reach, else at
  * the last grapheme boundary at or before the cap ([graphemeCut] down). Reads at most the page and one code point
  * past it. With no line bound, take the whole character budget and finish its grapheme within the usual slack.
  */
 internal fun pageEnd(text: CharSequence, start: Int, charLimit: Int = TEXT_PAGE_CHARS, lineLimit: Int? = TEXT_PAGE_LINES): Int {
-    if (BuildConfig.DEBUG) Work.pageEnds++
     val cap = start + minOf(charLimit, text.length - start) // never past Int range
     // User bubbles expand by characters, so an early newline cannot shorten the collapsed excerpt.
     if (lineLimit == null) return graphemeCut(text, start, cap, up = true)
@@ -459,12 +410,6 @@ internal fun pageEnd(text: CharSequence, start: Int, charLimit: Int = TEXT_PAGE_
     return if (afterBreak > start) afterBreak else graphemeCut(text, start, cap, up = false)
 }
 
-/** [text] cut to at most [limit] characters at the last grapheme boundary (the live tool previews' display cap). */
+/** [text] cut to at most [limit] characters at the last grapheme boundary (one-line titles and the live tool previews). */
 internal fun displayPrefix(text: String, limit: Int): String = if (text.length <= limit) text else text.substring(0, graphemeCut(text, 0, limit, up = false))
 
-/** At most [ONE_LINE_MAX] characters, never ending on half a surrogate pair. */
-internal fun oneLine(text: String): String {
-    if (text.length <= ONE_LINE_MAX) return text
-    val end = if (Character.isHighSurrogate(text[ONE_LINE_MAX - 1])) ONE_LINE_MAX - 1 else ONE_LINE_MAX
-    return text.substring(0, end)
-}

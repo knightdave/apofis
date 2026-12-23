@@ -65,11 +65,12 @@ data class ChatUiState(
     val sessionKey: String,
     val title: String, // empty: untitled, shown as "New chat"
     val status: StatusLine,
-    val items: List<ChatItem>,
+    val items: List<ChatItem>, // the stored items shown; the live reply comes after them as [liveItem]
     val composer: ComposerMode,
     val draft: String,
     val host: String = "",
     val live: LiveReply? = null, // the run in progress: its pending approval or clarify, connection and status
+    val liveItem: AssistantReply? = null, // that run's reply as shown, while there is one
     val notes: Map<RequestRef, AnswerNote> = emptyMap(), // by the answered request, kept until the next message is sent
     val answering: Boolean = false,
     val confirmRetry: UserMessage? = null, // the failed send whose retry waits for the user's consent
@@ -247,7 +248,8 @@ class ChatViewModel(
         Env(s?.title.orEmpty(), o, r, s?.choice() ?: ChatModel(), m, s?.readOnly ?: readOnly)
     }
 
-    val state: StateFlow<ChatUiState> = combine(content, composer.state(sessionKey), env, local) { (items, live), c, e, l ->
+    val state: StateFlow<ChatUiState> = combine(content, composer.state(sessionKey), env, local) { (merged, live), c, e, l ->
+        val (items, liveItem) = merged
         val d = c.draft
         // What sendWithImages would send: nothing while a photo is processing; text or a ready photo otherwise.
         val sendable = c.images.none { it.processing } && (d.isNotBlank() || c.images.any { it.digest != null })
@@ -281,6 +283,7 @@ class ChatViewModel(
             draft = a?.text ?: d,
             host = host,
             live = live,
+            liveItem = liveItem,
             notes = l.notes,
             answering = l.answering || a?.sending == true || asked != null && !choosable,
             confirmRetry = l.confirmRetry,
@@ -821,20 +824,21 @@ class ChatViewModel(
  * Puts the live reply into the transcript. The run's turn starts at the user message that started it (the one whose
  * [UserMessage.runId] is the run's). While streaming, stored replies and notices after that message are the stored
  * part of the same reply and are not shown; messages after it stay; one live item built only from [LiveReply] comes
- * last, keyed like the first stored part so nothing moves when the run ends. Without a known turn start every stored
- * item stays. While polling, the stored items are shown exactly as they are, with a "catching up" item after them.
- * The part up to the turn start is reused as the same list object while the transcript is unchanged.
+ * after them, keyed like the first stored part so nothing moves when the run ends. Without a known turn start every
+ * stored item stays. While polling, the stored items are shown exactly as they are, with a "catching up" item after
+ * them. The stored items shown are the same list object while the transcript is unchanged.
  */
 internal class LiveMerger(private val now: () -> Double = { System.currentTimeMillis() / 1000.0 }) {
     private var transcript: List<ChatItem>? = null
     private var runId: String? = null
-    private var stored: List<ChatItem> = emptyList() // stage 1: the stored items shown while streaming
+    private var stored: List<ChatItem> = emptyList() // the stored items shown while streaming
     private var liveKey = "live"
     private var since = 0.0
 
-    fun merge(transcript: List<ChatItem>, live: LiveReply?): List<ChatItem> {
-        if (live == null) return transcript
-        // Stage 1, only when the transcript or the run changes; a streamed token reads no stored item.
+    /** The stored items to show, and the live reply that follows them (null without a run). */
+    fun merge(transcript: List<ChatItem>, live: LiveReply?): Pair<List<ChatItem>, AssistantReply?> {
+        if (live == null) return transcript to null
+        // Only when the transcript or the run changes; a streamed token reads no stored item.
         if (transcript !== this.transcript || live.runId != runId) {
             if (live.runId != runId) since = now()
             this.transcript = transcript
@@ -849,34 +853,15 @@ internal class LiveMerger(private val now: () -> Double = { System.currentTimeMi
                 liveKey = after.firstOrNull { it is AssistantReply }?.key ?: "live"
             }
         }
-        // Stage 2: the stored part as it is, then one item.
-        if (live.connection == Connection.POLLING) return Joined(transcript, listOf(AssistantReply("live", emptyList(), "", since, live = true)))
-        return Joined(stored, listOf(AssistantReply(liveKey, live.steps, live.text, since, live = true)))
+        if (live.connection == Connection.POLLING) return transcript to AssistantReply("live", emptyList(), "", since, live = true)
+        return stored to AssistantReply(liveKey, live.steps, live.text, since, live = true)
     }
 }
 
-/** For previews and screenshots: [LiveMerger] without its cache; [now] stamps the live item (goldens pass a fixed time). */
-internal fun withLive(transcript: List<ChatItem>, live: LiveReply?, now: () -> Double = { System.currentTimeMillis() / 1000.0 }): List<ChatItem> =
-    LiveMerger(now).merge(transcript, live)
-
-/**
- * A read-only view of [head] followed by [tail]. Two views with the same [head] are equal when their tails hold the
- * same item instances: this equality gates UI updates (state flows, Compose state), and comparing a live reply's
- * content would visit every one of its steps on each update. A rebuilt live item is a new instance, so it is a change.
- */
-internal class Joined<T>(val head: List<T>, val tail: List<T>) : AbstractList<T>() {
-    override val size get() = head.size + tail.size
-
-    override fun get(index: Int): T = if (index < head.size) head[index] else tail[index - head.size]
-
-    override fun equals(other: Any?): Boolean =
-        if (other is Joined<*> && other.head === head) {
-            other.tail.size == tail.size && tail.indices.all { other.tail[it] === tail[it] }
-        } else {
-            super.equals(other)
-        }
-
-    override fun hashCode() = super.hashCode()
+/** For previews and screenshots: this state with [live] merged in as the view model does; [now] stamps the live item. */
+internal fun ChatUiState.withLive(now: () -> Double = { System.currentTimeMillis() / 1000.0 }): ChatUiState {
+    val (shown, reply) = LiveMerger(now).merge(items, live)
+    return copy(items = shown, liveItem = reply)
 }
 
 /** True while the device has a default network; follows changes. */

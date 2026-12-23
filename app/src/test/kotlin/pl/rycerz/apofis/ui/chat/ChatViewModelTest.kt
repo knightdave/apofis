@@ -226,8 +226,8 @@ class ChatViewModelTest {
         val release = latch()
         heldRun(release, first = listOf(delta(0, "Hel"), delta(1, "lo")))
 
-        val streaming = vm.await { (it.items.lastOrNull() as? AssistantReply)?.text == "Hello" }
-        assertTrue((streaming.items.last() as AssistantReply).live)
+        val streaming = vm.await { it.liveItem?.text == "Hello" }
+        assertTrue(streaming.liveItem!!.live)
         release.countDown()
 
         val done = vm.await { it.live == null && it.items.any { i -> i.key == "r11" } }
@@ -499,19 +499,21 @@ class ChatViewModelTest {
     fun liveReplyStartsAtItsOwnTurn() {
         val transcript = listOf(user("u1"), reply("r2", "old answer"), turn("u3"), reply("r4", "stored part"), Notice("n5", "info", "n5"),
             user("s6").copy(steered = true), reply("r7", "more"))
-        val items = LiveMerger().merge(transcript, liveReply("streamed"))
-        assertEquals(listOf("u1", "r2", "u3", "s6", "r4"), items.map { it.key }) // the live item takes the first hidden key
-        assertEquals("streamed", (items.last() as AssistantReply).text)
+        val (items, live) = LiveMerger().merge(transcript, liveReply("streamed"))
+        assertEquals(listOf("u1", "r2", "u3", "s6"), items.map { it.key })
+        assertEquals("r4", live!!.key) // the live item takes the first hidden key
+        assertEquals("streamed", live.text)
         // Without a turn of this run, an older answer is never taken over.
         val other = listOf(turn("u1", run = "older"), reply("r2", "old answer"), user("pq"))
-        assertEquals(listOf("u1", "r2", "pq", "live"), LiveMerger().merge(other, liveReply("new")).map { it.key })
+        val (kept, added) = LiveMerger().merge(other, liveReply("new"))
+        assertEquals(listOf("u1", "r2", "pq", "live"), kept.map { it.key } + added!!.key)
     }
 
     @Test
     fun pollingShowsStoredItemsAsTheyAre() {
         val transcript = listOf(user("u1"), turn("u3"), reply("r2", "one"), reply("r4", "two"))
-        val items = LiveMerger().merge(transcript, liveReply("streamed", Connection.POLLING))
-        assertEquals(transcript, items.dropLast(1))
-        assertEquals("", (items.last() as AssistantReply).text) // only the "catching up" item
+        val (items, live) = LiveMerger().merge(transcript, liveReply("streamed", Connection.POLLING))
+        assertEquals(transcript, items)
+        assertEquals("", live!!.text) // only the "catching up" item
     }
 }
