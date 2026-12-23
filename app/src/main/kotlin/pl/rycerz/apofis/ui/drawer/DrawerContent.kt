@@ -60,7 +60,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
 import pl.rycerz.apofis.R
 import pl.rycerz.apofis.ui.SearchField
-import pl.rycerz.apofis.sync.OtherRef
 import pl.rycerz.apofis.sync.isTemporaryKey
 
 /** What a chat row can do besides opening; the same actions are offered to accessibility services on the row. */
@@ -71,16 +70,11 @@ interface DrawerActions {
     fun onPin(key: String, pinned: Boolean) {}
     fun onArchive(key: String, archived: Boolean) {}
     fun onDeleteRequest(key: String) {}
-
-    /** A read-only chat has one action: Archive, or Unarchive. */
-    fun onOtherLongPress(ref: OtherRef) {}
-    fun onArchiveOther(ref: OtherRef, archived: Boolean) {}
 }
 
 /** Every drawer row's key: each kind in its own namespace, apart from the "archived" shortcut; the lazy list, the short layout and Archived use it. */
 internal fun drawerKey(row: DrawerRow): String = when (row) {
     is DrawerRow.Chat -> "chat:${row.key}"
-    is DrawerRow.Other -> row.ref.key
     is DrawerRow.Header -> "header:${row.label}"
 }
 
@@ -105,8 +99,6 @@ fun DrawerContent(
     onArchived: () -> Unit,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenOther: (OtherRef) -> Unit = {},
-    transientSearch: Boolean = false,
     list: LazyListState = rememberLazyListState(),
 ) {
     val empty = rows.isEmpty() && query.isEmpty() && !hasArchived
@@ -129,10 +121,10 @@ fun DrawerContent(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    if (!empty) SearchField(query, onQuery, stringResource(R.string.drawer_search_hint), transient = transientSearch) // with Others exposed an Other's title is never saved
+                    if (!empty) SearchField(query, onQuery, stringResource(R.string.drawer_search_hint))
                     Box(Modifier.padding(top = 8.dp)) { IconRow(R.drawable.lucide_square_pen, stringResource(R.string.drawer_new_chat), onNewChat) }
                 }
-                ChatList(rows, query, hasArchived, actions, onArchived, onOpenOther, list, lazy = !short)
+                ChatList(rows, query, hasArchived, actions, onArchived, list, lazy = !short)
                 val surface = MaterialTheme.colorScheme.surface
                 Box(
                     Modifier
@@ -165,7 +157,7 @@ fun DrawerContent(
 
 /** The rows: a lazy list of their own, or ([lazy] false, a short window) plain rows inside the panel's one scroll. */
 @Composable
-private fun ChatList(rows: List<DrawerRow>, query: String, hasArchived: Boolean, actions: DrawerActions, onArchived: () -> Unit, onOpenOther: (OtherRef) -> Unit, list: LazyListState, lazy: Boolean) {
+private fun ChatList(rows: List<DrawerRow>, query: String, hasArchived: Boolean, actions: DrawerActions, onArchived: () -> Unit, list: LazyListState, lazy: Boolean) {
     var pinned = false
     val labelled = rows.map { row ->
         if (row is DrawerRow.Header) pinned = row.label == GroupLabel.Pinned
@@ -179,18 +171,12 @@ private fun ChatList(rows: List<DrawerRow>, query: String, hasArchived: Boolean,
                 row,
                 onClick = { actions.onSelect(row.key) },
                 onLongPress = { actions.onLongPress(row.key) },
-                a11yActions = listOf(
+                a11yActions = if (row.readOnly) listOf(stringResource(R.string.drawer_archive) to { actions.onArchive(row.key, true) }) else listOf(
                     stringResource(R.string.drawer_rename) to { actions.onRenameRequest(row.key) },
                     stringResource(if (isPinned) R.string.drawer_unpin else R.string.drawer_pin) to { actions.onPin(row.key, !isPinned) },
                     stringResource(R.string.drawer_archive) to { actions.onArchive(row.key, true) },
                     stringResource(R.string.drawer_delete) to { actions.onDeleteRequest(row.key) },
                 ),
-            )
-            is DrawerRow.Other -> OtherRow(
-                row,
-                onClick = { onOpenOther(row.ref) },
-                onLongPress = { actions.onOtherLongPress(row.ref) },
-                a11yActions = listOf(stringResource(R.string.drawer_archive) to { actions.onArchiveOther(row.ref, true) }),
             )
         }
     }
@@ -256,7 +242,13 @@ private fun Modifier.rowActions(onClick: () -> Unit, onLongPress: () -> Unit, a1
     ).semantics { customActions = a11yActions.map { (label, run) -> CustomAccessibilityAction(label) { run(); true } } }
 }
 
-/** A chat row: at least 48 dp, radius 16, one-line title; the open chat is tinted. */
+/** What stands for a chat's title everywhere: its own, or what kind of chat it is. */
+@Composable
+internal fun chatTitle(key: String, title: String, readOnly: Boolean): String =
+    if (isTemporaryKey(key)) stringResource(R.string.chat_temporary_title)
+    else title.ifEmpty { stringResource(if (readOnly) R.string.chat_conversation else R.string.chat_new_title) }
+
+/** A chat row: at least 48 dp, radius 16, one-line title, a lock when it can only be read; the open chat is tinted. */
 @Composable
 internal fun ChatRow(row: DrawerRow.Chat, onClick: () -> Unit, onLongPress: () -> Unit, a11yActions: List<Pair<String, () -> Unit>>) {
     val scheme = MaterialTheme.colorScheme
@@ -271,14 +263,16 @@ internal fun ChatRow(row: DrawerRow.Chat, onClick: () -> Unit, onLongPress: () -
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            if (isTemporaryKey(row.key)) stringResource(R.string.chat_temporary_title) else row.title.ifEmpty { stringResource(R.string.chat_new_title) },
+            chatTitle(row.key, row.title, row.readOnly),
             Modifier.weight(1f),
             style = MaterialTheme.typography.bodyLarge,
             color = scheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (row.needsInput) {
+        if (row.readOnly) {
+            Icon(painterResource(R.drawable.lucide_lock), stringResource(R.string.chat_read_only), Modifier.padding(start = 8.dp).size(16.dp), tint = scheme.onSurfaceVariant)
+        } else if (row.needsInput) {
             val label = stringResource(R.string.drawer_needs_answer)
             Box(
                 Modifier
@@ -292,21 +286,6 @@ internal fun ChatRow(row: DrawerRow.Chat, onClick: () -> Unit, onLongPress: () -
             // The panel stays composed while closed: the dot runs only while the drawer shows it.
             PulsingDot(scheme.primary, Modifier.padding(start = 8.dp, end = 4.dp).semantics { contentDescription = label }, active = LocalDrawerExposed.current)
         }
-    }
-}
-
-/** Another client's conversation: the chat row's look, its title or "Conversation", then the mark. */
-@Composable
-internal fun OtherRow(row: DrawerRow.Other, onClick: () -> Unit, onLongPress: () -> Unit, a11yActions: List<Pair<String, () -> Unit>>) {
-    val scheme = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(16.dp))
-            .rowActions(onClick, onLongPress, a11yActions)
-            .padding(start = 14.dp, top = 10.dp, end = 8.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(row.title.ifEmpty { stringResource(R.string.chat_conversation) }, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Icon(painterResource(R.drawable.lucide_lock), stringResource(R.string.chat_read_only), Modifier.padding(start = 8.dp).size(16.dp), tint = scheme.onSurfaceVariant)
     }
 }
 

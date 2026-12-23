@@ -43,34 +43,11 @@ import pl.rycerz.apofis.db.SessionEntity
 import pl.rycerz.apofis.sync.cleanTitle
 import pl.rycerz.apofis.sync.isTemporaryKey
 import pl.rycerz.apofis.sync.ListRead
-import pl.rycerz.apofis.sync.OtherEntry
-import pl.rycerz.apofis.sync.OtherRef
 import pl.rycerz.apofis.sync.isProvisional
 import pl.rycerz.apofis.sync.provisionalHolds
 import pl.rycerz.apofis.sync.settleProvisional
 import pl.rycerz.apofis.sync.tryHoldProvisional
 import pl.rycerz.apofis.sync.newSessionId
-
-/**
- * The one switch of the public entry. While false no production drawer shows another client's chat, current or
- * archived, so nothing in the app can open the reader. Only a change of this line turns it on.
- */
-internal const val OTHERS_SHOWN = true
-
-/** The default of [DrawerViewModel]'s `others`: no Others, and no host attached. */
-private val NO_OTHERS: Flow<List<OtherEntry>> = flowOf(emptyList())
-
-/**
- * The drawer AppNav builds for [conn]: the only production construction of the drawer and the only reader of the
- * switch. Closed, it is the base drawer: no Others, no admission host and no connectivity subscription.
- * [now] is the drawer's clock: production leaves it at its default; the route fixture passes a fixed one.
- */
-internal fun productionDrawer(conn: Connected, lastChat: String?, onSelected: (String) -> Unit, online: Flow<Boolean>, fallbackTitle: () -> String, now: () -> Long = System::currentTimeMillis) =
-    if (OTHERS_SHOWN) {
-        DrawerViewModel(conn, lastChat, onSelected, now = now, others = conn.others.shown(online), fallbackTitle = fallbackTitle)
-    } else {
-        DrawerViewModel(conn, lastChat, onSelected, now = now)
-    }
 
 private const val REFRESH_INTERVAL_MS = 30_000L
 private const val LEAVE_TIMEOUT_MS = 10_000L
@@ -89,7 +66,7 @@ enum class ActionError { NETWORK, KEY_REJECTED, NOT_FOUND, CLOSED, FAILED }
 /**
  * The one open long-press sheet or dialog, for the chat [key]. [token] is new each time a prompt opens: every command
  * and every late completion names it, so nothing acts on a prompt the user no longer sees. [running]: the dialog says a
- * reply is in progress and will be stopped. [other]: the sheet is for this read-only chat, and [key] is its list key.
+ * reply is in progress and will be stopped.
  */
 data class Prompt(
     val kind: PromptKind,
@@ -102,7 +79,7 @@ data class Prompt(
     val error: ActionError? = null,
     val busy: Boolean = false,
     val gone: Boolean = false, // the chat is gone from this phone; kept only to show a running action's outcome
-    val other: OtherRef? = null,
+    val readOnly: Boolean = false,
 )
 
 /** A run started after the delete dialog opened: the dialog now says so and needs confirming again. */
@@ -116,9 +93,7 @@ private class Held(val keys: Set<String>)
  * replace it when it is deleted, archived or gone after a refresh. New chat, selection and the actions that replace the
  * open chat run one at a time ([ops]). [lastChat] is the chat to restore; [onSelected] stores each new selection;
  * [reads]: the drawer's list reads, `ChatRepository.listReads` in production; a test passes a decorator that
- * delegates to it. [others]: other clients' chats to show, display only: the authority's `OtherIndex.shown(online)`, whose
- * collection attaches the admission host and feeds it connectivity, so none is shown offline; [fallbackTitle]: the
- * localized label an untitled one is searched by.
+ * delegates to it.
  */
 class DrawerViewModel(
     private val connection: Connected,
@@ -127,8 +102,6 @@ class DrawerViewModel(
     private val now: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
     private val reads: (Flow<Unit>, () -> Long) -> Flow<ListRead> = connection.repo::listReads,
-    private val others: Flow<List<OtherEntry>> = NO_OTHERS,
-    private val fallbackTitle: () -> String = { "" },
 ) : ViewModel(), DrawerActions, PromptActions {
     private val repo = connection.repo
     private val follower = connection.follower
@@ -138,9 +111,6 @@ class DrawerViewModel(
     private val ops = Mutex()
     private val tokens = AtomicLong()
     private val inFlight = AtomicInteger()
-
-    /** True when this drawer was given Others to show: its search field is then transient. */
-    internal val othersEnabled: Boolean get() = others !== NO_OTHERS
 
     private val sessions = repo.sessions().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     private val archivedSessions = repo.sessions(archived = true).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -196,27 +166,15 @@ class DrawerViewModel(
     /** Completed by the publisher's first publication of a list read: [load] shows no restored or listed chat before it. */
     private val firstShown = CompletableDeferred<Unit>()
 
-    // Other clients' chats for display only, as the authority publishes them (none offline); own rows never wait for them.
-    private val othersShown = others.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-
-    val rows: StateFlow<List<DrawerRow>> = combine(shownFlow, runs, queryFlow, combine(selectedFlow, leavingFlow, ::Pair), combine(tick, othersShown, ::Pair)) { shown, r, q, (sel, leaving), (_, o) ->
+    val rows: StateFlow<List<DrawerRow>> = combine(shownFlow, runs, queryFlow, combine(selectedFlow, leavingFlow, ::Pair), tick) { shown, r, q, (sel, leaving), _ ->
         val zone = zone()
         val today = Instant.ofEpochMilli(now()).atZone(zone).toLocalDate()
-        // Other clients' records join after every own filter (the placeholders, the leave filter); they never enter Shown.
-        groupSessions(shown.rows.filter { it.key !in leaving }, q, sel, today, zone, o, fallbackTitle()).map { if (it is DrawerRow.Chat) it.withRuns(r[it.key]) else it }
+        groupSessions(shown.rows.filter { it.key !in leaving }, q, sel, today, zone).map { if (it is DrawerRow.Chat) it.withRuns(r[it.key]) else it }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** Archived chats, most recently active first. */
     val archived: StateFlow<List<DrawerRow.Chat>> = combine(archivedSessions, runs, leavingFlow) { all, r, leaving ->
-        all.filter { it.key !in leaving }.sortedByDescending { it.lastActiveAt ?: it.startedAt }
-            .map { DrawerRow.Chat(it.key, it.title.orEmpty(), selected = false, running = false, needsInput = false).withRuns(r[it.key]) }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-
-    /** Archived as shown: own archived chats and archived Others, most recently active first ([archived] stays own only). */
-    val archivedRows: StateFlow<List<DrawerRow>> = combine(archivedSessions, runs, leavingFlow, othersShown) { all, r, leaving, o ->
-        val own = all.filter { it.key !in leaving }.map { (it.lastActiveAt ?: it.startedAt) to DrawerRow.Chat(it.key, it.title.orEmpty(), selected = false, running = false, needsInput = false).withRuns(r[it.key]) }
-        val other = o.filter { it.archived }.map { (it.lastActive ?: it.startedAt) to DrawerRow.Other(it.ref, it.label) }
-        (own + other).sortedByDescending { it.first }.map { it.second }
+        all.filter { it.key !in leaving }.sortedByDescending { it.lastActiveAt ?: it.startedAt }.map { it.toRow().withRuns(r[it.key]) }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** Leaving the open chat deletes it ([leaveIf]): it is a temporary chat this phone made. True for one not read yet. */
@@ -298,10 +256,9 @@ class DrawerViewModel(
         // archived chat is still here). An idle prompt closes; a busy one, or one showing a failure, stays to show its
         // outcome but offers nothing more. Scoped by token, so a newer prompt is never closed for an older one's chat.
         viewModelScope.launch {
-            promptFlow.map { it?.let { p -> Triple(p.token, p.key, p.other) } }.distinctUntilChanged().collectLatest { subject ->
-                val (token, key, other) = subject ?: return@collectLatest
-                val gone = if (other != null) othersShown.map { shown -> shown.none { it.ref === other } } else repo.session(key).map { it == null || it.hidden }
-                gone.collect {
+            promptFlow.map { it?.let { p -> p.token to p.key } }.distinctUntilChanged().collectLatest { subject ->
+                val (token, key) = subject ?: return@collectLatest
+                repo.session(key).map { it == null || it.hidden }.collect {
                     if (it) {
                         promptFlow.update { p ->
                             when {
@@ -417,10 +374,13 @@ class DrawerViewModel(
         false // closed by a server switch
     }
 
+    /** Known at once for a listed chat, so that its screen never shows a message field for a moment. */
+    fun readOnly(key: String): Boolean = subject(key)?.readOnly == true
+
     /** A chat that can be shown: its row exists here, is not hidden and is not being left. */
     private suspend fun usable(key: String) = key !in leavingFlow.value && db.sessionDao().get(key)?.hidden == false
 
-    /** A composer loss can hide a send that committed after the Room read began. */
+    /** The newest chat to go on with, so none that is read only. A composer loss can hide a send that committed after the Room read began. */
     private suspend fun newestHistory(): String? {
         while (true) {
             val holds = provisionalHolds()
@@ -430,7 +390,7 @@ class DrawerViewModel(
             if (provisionalHolds().generation != holds.generation) continue
             if (before.lastLoss !== after.lastLoss && rows.any { it.pristine && it.session.key !in after.keys }) continue
             return rows.filter {
-                (!it.pristine || it.session.key in after.keys) && !isProvisional(it.session.key) && it.session.key !in leavingFlow.value
+                !it.session.readOnly && (!it.pristine || it.session.key in after.keys) && !isProvisional(it.session.key) && it.session.key !in leavingFlow.value
             }.maxByOrNull { it.session.lastActiveAt ?: it.session.startedAt }?.session?.key
         }
     }
@@ -547,15 +507,6 @@ class DrawerViewModel(
         open(PromptKind.ACTIONS, key)?.let { archive(it, archived) }
     }
 
-    override fun onOtherLongPress(ref: OtherRef) {
-        promptOther(ref)
-    }
-
-    /** Like [onArchive], for a read-only chat. */
-    override fun onArchiveOther(ref: OtherRef, archived: Boolean) {
-        promptOther(ref)?.let { archive(it, archived) }
-    }
-
     override fun openRename(token: Long) = reopen(token, PromptKind.RENAME)
 
     override fun openDelete(token: Long) = reopen(token, PromptKind.DELETE)
@@ -572,8 +523,7 @@ class DrawerViewModel(
     override fun pin(token: Long, pinned: Boolean) = act(token, PromptKind.ACTIONS) { repo.setPinned(it.key, pinned) }
 
     override fun archive(token: Long, archived: Boolean) = act(token, PromptKind.ACTIONS) { p ->
-        if (p.other != null) connection.archiveOther(p.other, archived)
-        else ops.withLock {
+        ops.withLock {
             repo.setArchived(p.key, archived)
             if (archived && selectedFlow.value == p.key) openBlank() // its draft stays for when it is unarchived
         }
@@ -720,14 +670,6 @@ class DrawerViewModel(
         return prompt.token
     }
 
-    /** Opens the sheet of the read-only chat [ref] while it is listed. */
-    private fun promptOther(ref: OtherRef): Long? {
-        val o = othersShown.value.firstOrNull { it.ref === ref } ?: return null
-        val token = tokens.incrementAndGet()
-        promptFlow.value = Prompt(PromptKind.ACTIONS, ref.key, o.label.ifEmpty(fallbackTitle), o.pinned, o.archived, running = false, token = token, other = ref)
-        return token
-    }
-
     /** From the sheet to a dialog for the same chat, as a new prompt. */
     private fun reopen(token: Long, kind: PromptKind) {
         promptFlow.update { p -> if (p?.token == token && !p.busy && !p.gone) promptFor(kind, p.key) ?: p.takeIf { it.key !in shownFlow.value.placeholders } else p }
@@ -747,7 +689,7 @@ class DrawerViewModel(
     private fun promptFor(kind: PromptKind, key: String): Prompt? {
         if (isProvisional(key)) return null
         val s = subject(key) ?: return null
-        return Prompt(kind, key, s.title.orEmpty(), s.pinned, s.archived, running = runs.value[key] != null, token = tokens.incrementAndGet())
+        return Prompt(kind, key, s.title.orEmpty(), s.pinned, s.archived, running = runs.value[key] != null, token = tokens.incrementAndGet(), readOnly = s.readOnly)
     }
 
     /**
@@ -768,7 +710,7 @@ class DrawerViewModel(
             if (p == null || p.token != token || p.kind != kind || p.busy || p.gone) p
             else when {
                 kind == PromptKind.DELETE && p.key in leavingFlow.value -> p.copy(error = ActionError.FAILED) // its leave owns the Delete
-                (if (p.other != null) othersShown.value.any { it.ref === p.other } else subject(p.key) != null) -> p.copy(busy = true, error = null).also { started = it }
+                subject(p.key) != null -> p.copy(busy = true, error = null).also { started = it }
                 else -> p
             }
         }

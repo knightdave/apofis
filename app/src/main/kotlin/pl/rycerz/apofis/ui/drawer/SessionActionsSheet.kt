@@ -66,7 +66,7 @@ fun SessionActionsSheet(prompt: Prompt, actions: PromptActions) {
 private fun SessionActions(prompt: Prompt, actions: PromptActions) {
     val token = prompt.token
     Text(
-        prompt.title.ifEmpty { stringResource(R.string.chat_new_title) },
+        chatTitle(prompt.key, prompt.title, prompt.readOnly),
         Modifier.padding(start = 14.dp, bottom = 8.dp).semantics { heading() },
         style = MaterialTheme.typography.titleMedium,
         color = MaterialTheme.colorScheme.onSurface,
@@ -77,7 +77,7 @@ private fun SessionActions(prompt: Prompt, actions: PromptActions) {
     if (prompt.archived) {
         SheetRow(R.drawable.lucide_archive_arrow_up, stringResource(R.string.drawer_unarchive), { actions.archive(token, false) }, enabled = enabled)
     } else {
-        if (prompt.other == null) {
+        if (!prompt.readOnly) {
             SheetRow(R.drawable.lucide_pencil, stringResource(R.string.drawer_rename), { actions.openRename(token) }, enabled = enabled)
             if (prompt.pinned) {
                 SheetRow(R.drawable.lucide_pin_off, stringResource(R.string.drawer_unpin), { actions.pin(token, false) }, enabled = enabled)
@@ -87,7 +87,7 @@ private fun SessionActions(prompt: Prompt, actions: PromptActions) {
         }
         SheetRow(R.drawable.lucide_archive, stringResource(R.string.drawer_archive), { actions.archive(token, true) }, enabled = enabled)
     }
-    if (prompt.other == null) {
+    if (!prompt.readOnly) {
         SheetRow(R.drawable.lucide_trash, stringResource(R.string.drawer_delete), { actions.openDelete(token) }, enabled = enabled, color = MaterialTheme.colorScheme.error)
     }
     ErrorLine(prompt.error, Modifier.padding(start = 14.dp, top = 8.dp))

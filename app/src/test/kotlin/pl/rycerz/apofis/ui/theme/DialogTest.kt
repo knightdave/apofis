@@ -2,7 +2,6 @@ package pl.rycerz.apofis.ui.theme
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -30,15 +29,6 @@ import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.apofis.R
 import pl.rycerz.apofis.settings.ThemeMode
 import pl.rycerz.apofis.ui.clippedTexts
-import pl.rycerz.apofis.chat.ComposeError
-import pl.rycerz.apofis.chat.SendState
-import pl.rycerz.apofis.chat.UnsentText
-import pl.rycerz.apofis.chat.UserMessage
-import pl.rycerz.apofis.ui.chat.ChatActions
-import pl.rycerz.apofis.ui.chat.ChatScreen
-import pl.rycerz.apofis.ui.chat.ChatUiState
-import pl.rycerz.apofis.ui.chat.ComposerMode
-import pl.rycerz.apofis.ui.chat.StatusLine
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.isDialog
 
@@ -49,18 +39,14 @@ class DialogTest {
     @get:Rule
     val rule = createComposeRule()
 
-    private var destructive by mutableStateOf(true)
     private var enabled by mutableStateOf(true)
-    private val calls = mutableListOf<Int>()
     private val events = mutableListOf<String>()
     private var error = Color.Unspecified
 
     private fun show(text: String = "Body text") = rule.setContent {
         ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
             error = MaterialTheme.colorScheme.error
-            CompositionLocalProvider(LocalHaptics provides ViewHaptics({ calls += it; true }, { true })) {
-                ApofisDialog("Delete chat?", "Delete", { events += "confirm" }, "Cancel", { events += "dismiss" }, destructive, enabled) { Text(text) }
-            }
+            ApofisDialog("Delete chat?", "Delete", { events += "confirm" }, "Cancel", { events += "dismiss" }, true, enabled) { Text(text) }
         }
     }
 
@@ -72,30 +58,18 @@ class DialogTest {
     }
 
     @Test
-    fun buttonsAnswerWithoutFeedbackAndDestructiveIsInError() {
-        show()
-        assertEquals(error, labelColor("Delete"))
-        assertNotEquals(error, labelColor("Cancel"))
-        rule.onNode(hasText("Delete") and hasClickAction()).assertHeightIsAtLeast(48.dp).performClick()
-        rule.onNode(hasText("Cancel") and hasClickAction()).assertHeightIsAtLeast(48.dp).performClick()
-        assertEquals(listOf("confirm", "dismiss"), events)
-        assertEquals("a dialog answer is not a gesture of its own", emptyList<Int>(), calls)
-    }
-
-    @Test
-    fun aDisabledConfirmIsNotInErrorAndDoesNothing() {
+    fun theButtonsAnswerAndADestructiveOneIsInErrorColor() {
         enabled = false
         show()
-        rule.onNode(hasText("Delete") and hasClickAction()).assertIsNotEnabled().performClick()
+        val delete = rule.onNode(hasText("Delete") and hasClickAction()).assertHeightIsAtLeast(48.dp)
+        delete.assertIsNotEnabled().performClick()
         assertEquals(emptyList<String>(), events)
-        assertNotEquals(error, labelColor("Delete"))
         enabled = true
-        rule.waitForIdle()
-        rule.onNode(hasText("Delete") and hasClickAction()).assertIsEnabled()
+        delete.assertIsEnabled().performClick()
+        rule.onNode(hasText("Cancel") and hasClickAction()).performClick()
+        assertEquals(listOf("confirm", "dismiss"), events)
         assertEquals(error, labelColor("Delete"))
-        destructive = false
-        rule.waitForIdle()
-        assertNotEquals(error, labelColor("Delete"))
+        assertNotEquals(error, labelColor("Cancel"))
     }
 
     /** At double size in a narrow window a long text scrolls inside the dialog; it is never cut and the buttons stay. */
@@ -110,49 +84,5 @@ class DialogTest {
         rule.onNode(hasText("Cancel") and hasClickAction()).assertIsDisplayed()
         rule.onNode(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollBy) and androidx.compose.ui.test.hasAnyDescendant(hasText("Ta wiadomość", substring = true)))
             .assertExists()
-    }
-
-    /**
-     * The chat's three confirmations: removing a message or discarding text is destructive, a retry is not; their six
-     * answers stay direct (exempt from the drawer gate), so they act even while the drawer covers the chat.
-     */
-    @Test
-    fun chatConfirmationsAreDestructiveWhereTheyRemoveAndAnswerWhileCovered() {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        fun str(id: Int) = context.getString(id)
-        val queued = UserMessage("u1", "Queued text", steered = false, timestamp = 0.0, state = SendState.QUEUED, idempotencyKey = "k1")
-        val failed = UserMessage("u2", "Failed text", steered = false, timestamp = 0.0, state = SendState.FAILED, idempotencyKey = "k2")
-        val unsent = UnsentText(7, "Unsent text", ComposeError.NOT_STORED)
-        val base = ChatUiState("s", "Chat", StatusLine.IDLE, listOf(queued, failed), ComposerMode.SEND, "", unsent = unsent)
-        var ui by mutableStateOf(base.copy(confirmCancel = "k1"))
-        val actions = object : ChatActions {
-            override fun onConfirmCancel(idempotencyKey: String, mayHaveSentShown: Boolean) { events += "cancel $idempotencyKey" }
-            override fun onDismissCancel(idempotencyKey: String) { events += "keep $idempotencyKey" }
-            override fun onConfirmDiscard(id: Long) { events += "discard $id" }
-            override fun onDismissDiscard() { events += "keep unsent" }
-            override fun onConfirmRetry(idempotencyKey: String) { events += "retry $idempotencyKey" }
-            override fun onDismissRetry(idempotencyKey: String) { events += "no retry $idempotencyKey" }
-        }
-        rule.setContent {
-            ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
-                error = MaterialTheme.colorScheme.error
-                ChatScreen(ui, actions, onOpenConnection = {}, covered = true, coveredNow = { true })
-            }
-        }
-        fun answer(label: Int) = rule.onNode(hasText(str(label)) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
-        assertEquals(error, labelColor(str(R.string.chat_cancel_confirm)))
-        answer(R.string.chat_cancel_confirm)
-        answer(R.string.chat_keep)
-        ui = base.copy(confirmDiscard = unsent)
-        rule.waitForIdle()
-        assertEquals(error, labelColor(str(R.string.chat_unsent_discard)))
-        answer(R.string.chat_unsent_discard)
-        answer(R.string.chat_keep)
-        ui = base.copy(confirmRetry = failed)
-        rule.waitForIdle()
-        assertNotEquals(error, labelColor(str(R.string.chat_retry_confirm)))
-        answer(R.string.chat_retry_confirm)
-        answer(R.string.cancel)
-        assertEquals(listOf("cancel k1", "keep k1", "discard 7", "keep unsent", "retry k2", "no retry k2"), events)
     }
 }

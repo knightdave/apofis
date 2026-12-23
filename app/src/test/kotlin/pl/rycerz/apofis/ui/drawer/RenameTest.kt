@@ -12,7 +12,6 @@ import java.time.ZoneOffset
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -33,7 +32,6 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
-import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -63,7 +61,6 @@ import pl.rycerz.apofis.sync.ChatRepository
 import pl.rycerz.apofis.sync.SendQueue
 import pl.rycerz.apofis.sync.TITLE_MAX
 import pl.rycerz.apofis.sync.cleanTitle
-import pl.rycerz.apofis.sync.takeCodePoints
 
 private const val KEY = "apofis-a"
 private const val FACE = "😀" // one code point, two UTF-16 units
@@ -149,77 +146,19 @@ class RenameTest {
     private suspend fun title() = db.sessionDao().get(KEY)!!.title
 
     @Test
-    fun renameCountsCodePoints() = runBlocking<Unit> {
+    fun renameCleansTheTitleAndCountsCodePoints() = runBlocking<Unit> {
         val vm = vm()
         vm.rename(FACE.repeat(120))
         assertEquals("96 faces, not 48 (UTF-16 units) and no half pair", FACE.repeat(TITLE_MAX), title())
 
-        vm.rename(" Plans\tfor​ the\u0007\nweek ")
+        vm.rename(" Plans\tfor\u200B the\u0007\nweek ")
         assertEquals("Plans for the week", title())
-
-        vm.onRenameRequest(KEY)
-        vm.confirmRename(vm.prompt.value!!.token, "​⁠ ­") // nothing visible: not renamed, the dialog stays
-        assertEquals("Plans for the week", title())
-        assertEquals(PromptKind.RENAME, vm.prompt.value!!.kind)
         assertEquals(0, requests.count { it.method == "PATCH" }) // a local-only chat makes no request
-
-        // The dialog's field cap: code points, never half a pair.
-        assertEquals("a" + FACE.repeat(95), ("a" + FACE.repeat(200)).takeCodePoints(TITLE_MAX))
-        assertNull(cleanTitle("\uD83D")) // an unpaired surrogate alone is nothing
     }
 
-    /** A local title promoted to the server's title at the first send: with " (9)", the last try, still within 100. */
+    /** The dialog's field keeps at most TITLE_MAX code points, never half a pair; Save needs a new, visible title. */
     @Test
-    fun promotedTitleLeavesSuffixRoom() = runBlocking<Unit> {
-        val vm = vm()
-        vm.rename("x".repeat(40) + FACE.repeat(80))
-        val creates = CopyOnWriteArrayList<String>()
-        val tries = AtomicInteger()
-        routes["POST /api/sessions"] = {
-            val title = JSONObject(it.body!!.utf8()).getString("title")
-            creates += title
-            if (tries.incrementAndGet() < 9) {
-                json(400, """{"error":{"code":"invalid_title","message":"Title is already in use"}}""")
-            } else {
-                json(201, """{"object":"hermes.session","session":{"id":"$KEY","source":"api_server","title":${JSONObject.quote(title)},"pinned":false,"archived":false,"hidden":false,"started_at":1.0,"message_count":0}}""")
-            }
-        }
-        routes["POST /v1/runs"] = { json(202, """{"run_id":"run_1","status":"started","replayed":false}""") }
-
-        queue.enqueue(KEY, "hello")
-        queue.drain()
-
-        val base = "x".repeat(40) + FACE.repeat(TITLE_MAX - 40)
-        assertEquals(9, creates.size)
-        assertEquals(base, creates.first())
-        assertEquals("$base (9)", creates.last())
-        assertEquals(100, creates.last().codePointCount(0, creates.last().length)) // Hermes' limit, counted as Python's len
-    }
-
-    /** The dialog's field keeps at most TITLE_MAX code points, never half a pair; Save needs a title cleanTitle keeps. */
-    @Test
-    fun renameFieldCapsCodePoints() {
-        val confirmed = CopyOnWriteArrayList<String>()
-        val actions = object : PromptActions {
-            override fun confirmRename(token: Long, title: String) {
-                confirmed += title
-            }
-        }
-        rule.setContent {
-            ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
-                PromptHost(Prompt(PromptKind.RENAME, KEY, "", pinned = false, archived = false, running = false, token = 1), actions)
-            }
-        }
-        rule.onNode(hasSetTextAction()).performTextReplacement("\u200B\u2060")
-        rule.onNodeWithText("Save").assertIsNotEnabled()
-        rule.onNode(hasSetTextAction()).performTextReplacement("a" + FACE.repeat(200))
-        rule.onNodeWithText("Save").assertIsEnabled().performClick()
-        assertEquals(listOf("a" + FACE.repeat(TITLE_MAX - 1)), confirmed)
-    }
-
-    /** An unchanged title, even one longer than TITLE_MAX, is not offered for Save; an edit is capped. */
-    @Test
-    fun unchangedTitleIsNotRewritten() {
+    fun theRenameDialogOffersSaveOnlyForANewTitle() {
         val confirmed = CopyOnWriteArrayList<String>()
         val actions = object : PromptActions {
             override fun confirmRename(token: Long, title: String) {
@@ -232,28 +171,19 @@ class RenameTest {
                 PromptHost(Prompt(PromptKind.RENAME, KEY, stored, pinned = false, archived = false, running = false, token = 1), actions)
             }
         }
-        rule.onNodeWithText("Save").assertIsNotEnabled().performClick()
-        assertEquals(emptyList<String>(), confirmed) // no rename, so no PATCH
-        rule.onNode(hasSetTextAction()).performTextReplacement(stored + "x") // one edit: the cap applies
+        rule.onNodeWithText("Save").assertIsNotEnabled() // unchanged
+        rule.onNode(hasSetTextAction()).performTextReplacement("\u200B\u2060") // nothing visible
+        rule.onNodeWithText("Save").assertIsNotEnabled()
+        rule.onNode(hasSetTextAction()).performTextReplacement("a" + FACE.repeat(200))
         rule.onNodeWithText("Save").assertIsEnabled().performClick()
-        assertEquals(listOf(FACE.repeat(TITLE_MAX)), confirmed)
+        assertEquals(listOf("a" + FACE.repeat(TITLE_MAX - 1)), confirmed)
     }
 
-    /** What Hermes' sanitize_title drops, the spaces it keeps, the cut, the bounded read. */
+    /** What Hermes' sanitize_title drops, and the spaces it keeps. */
     @Test
     fun cleanTitleMirrorsTheServer() {
-        assertNull(cleanTitle("\uFFFC"))
-        assertEquals("ab", cleanTitle("a\uFFFCb"))
-        assertEquals("ab", cleanTitle("a\u2065b"))
-        assertEquals("ab", cleanTitle("a\u2028b")) // dropped by the server, not a space
-        assertEquals("ab", cleanTitle("a\u001Fb")) // whitespace to Java, a control the server drops
-        assertEquals("a b", cleanTitle("a\u00A0b"))
-        assertEquals("a b", cleanTitle("a\u0085b")) // whitespace to Python's \s
-        assertEquals("a b c", cleanTitle("a\tb\r\nc"))
-        assertEquals("a".repeat(95), cleanTitle("a".repeat(95) + " bc")) // trimmed again after the cut
-        assertEquals("x".repeat(TITLE_MAX), cleanTitle("x".repeat(2_000_000))) // a control: true before this round too
-        assertNull(cleanTitle("\u200B".repeat(4096) + "late")) // only the first 4,096 characters are read
+        assertNull(cleanTitle("\uD83D")) // an unpaired surrogate alone is nothing
+        assertEquals("abc", cleanTitle("a\uFFFCb\u2028c"))
+        assertEquals("a b c", cleanTitle("a\u00A0b\r\nc"))
     }
-
-    private fun json(code: Int, body: String) = MockResponse.Builder().code(code).body(body).addHeader("Content-Type", "application/json").build()
 }

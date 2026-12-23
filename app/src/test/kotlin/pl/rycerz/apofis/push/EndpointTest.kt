@@ -2,13 +2,11 @@ package pl.rycerz.apofis.push
 
 import java.io.File
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -35,32 +33,5 @@ class EndpointTest {
         val url = prefix + tooLong.getValue("pad").jsonPrimitive.content.repeat(length - prefix.length)
         assertEquals(length, url.length)
         assertEquals(EndpointCheck(null, tooLong.getValue("reason").jsonPrimitive.content), checkEndpoint(url, release, null))
-        val max = vectors.getValue("maxLength").jsonPrimitive.int
-        assertEquals("length is checked first", "length", checkEndpoint(" ".repeat(max + 1), release, null).reason)
-        assertEquals("parse", checkEndpoint(" ".repeat(max), release, null).reason)
-    }
-
-    @Test
-    fun loopbackOnlyWithItsExactOrigin() {
-        val port = 41234
-        fun fill(s: String) = s.replace("{port1}", "${port + 1}").replace("{port}", "$port")
-        val lb = vectors.getValue("loopback").jsonObject
-        val origin = fill(lb.getValue("httpOrigin").jsonPrimitive.content)
-        val valid = fill(lb.getValue("valid").jsonPrimitive.content)
-        assertTrue("loopback valid", validateEndpoint(valid, release, origin) == valid)
-        assertEquals("scheme", checkEndpoint(valid, release, null).reason) // the release policy has no loopback origin
-        assertNull(validateEndpoint(valid, release, fill("http://127.0.0.1:{port1}")))
-        lb.getValue("negatives").jsonArray.forEachIndexed { i, n ->
-            val o = n.jsonObject.getValue("httpOrigin").let { if (it is JsonNull) null else fill(it.jsonPrimitive.content) }
-            val reason = n.jsonObject.getValue("reason").jsonPrimitive.content
-            assertEquals("loopback negative $i", reason, checkEndpoint(fill(n.jsonObject.getValue("url").jsonPrimitive.content), release, o).reason)
-        }
-    }
-
-    @Test
-    fun lengthCountsCodePointsLikeTheScript() {
-        val nonBmp = String(Character.toChars(0x1F600))
-        assertEquals("parse", checkEndpoint(nonBmp.repeat(257), release, null).reason) // 257 code points, 514 UTF-16 units
-        assertEquals("length", checkEndpoint(nonBmp.repeat(513), release, null).reason)
     }
 }

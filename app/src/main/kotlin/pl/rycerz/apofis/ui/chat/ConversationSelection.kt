@@ -33,20 +33,11 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import pl.rycerz.apofis.ui.theme.shortTapUp
 
-internal open class ActiveConversationSelection(val available: () -> Boolean = { true }) {
+internal class ActiveConversationSelection(val available: () -> Boolean = { true }) {
     var current by mutableStateOf<SelectionState?>(null)
     val hasSelection get() = current != null
 
     fun clear() { current?.clear() }
-
-    /**
-     * Hands one accessibility selection effect over (the excerpt Copy's platform write, the SetSelection apply); false when
-     * refused. Runs it at once; a read-only page overrides it with its commit point.
-     */
-    open fun commit(handoff: () -> Unit): Boolean {
-        handoff()
-        return true
-    }
 }
 
 internal val LocalConversationSelection = staticCompositionLocalOf<ActiveConversationSelection?> { null }
@@ -76,37 +67,31 @@ internal fun Modifier.accessibleExcerpt(layout: ExcerptLayout): Modifier {
         val id = leaf()?.selectableId ?: return null
         return selections[id]?.let { TextRange(it.start.offset, it.end.offset) }
     }
-    // The owner's commit point for an accessibility effect; a bare container (no owner) hands it over at once.
-    fun commit(handoff: () -> Unit): Boolean = owner?.commit(handoff) ?: run { handoff(); true }
     return semantics {
         val local = range()
         if (local != null) textSelectionRange = local
         setSelection { start, end, _ ->
             if (owner?.available?.invoke() == false) return@setSelection false
-            if (start == -1 && end == -1) return@setSelection commit { if (range() != null) state.clear() }
+            if (start == -1 && end == -1) {
+                if (range() != null) state.clear()
+                return@setSelection true
+            }
             val measured = layout.result ?: return@setSelection false
             val text = measured.layoutInput.text
             if (start !in 0..text.length || end !in 0..text.length) return@setSelection false
             val ordered = state.getSelectableTexts()
             val index = ordered.indices.singleOrNull { ordered[it] === text } ?: return@setSelection false
             val base = ordered.take(index).sumOf { it.length }
-            var placed = false
-            val applied = commit {
-                if (owner?.current !== state) owner?.clear()
-                if (index > 0 && (start == 0 || end == 0)) {
-                    // Global offset zero of a later leaf also denotes the end of its predecessor.
-                    val id = leaf()?.selectableId
-                    if (id != null) {
-                        fun anchor(offset: Int) = Selection.AnchorInfo(measured.getBidiRunDirection(offset), offset, id)
-                        state.manager?.setSelection(Selection(anchor(start), anchor(end), start > end))
-                        placed = true
-                    }
-                } else {
-                    state.select(TextRange(base + start, base + end))
-                    placed = true
-                }
+            if (owner?.current !== state) owner?.clear()
+            if (index > 0 && (start == 0 || end == 0)) {
+                // Global offset zero of a later leaf also denotes the end of its predecessor.
+                val id = leaf()?.selectableId ?: return@setSelection false
+                fun anchor(offset: Int) = Selection.AnchorInfo(measured.getBidiRunDirection(offset), offset, id)
+                state.manager?.setSelection(Selection(anchor(start), anchor(end), start > end))
+            } else {
+                state.select(TextRange(base + start, base + end))
             }
-            applied && placed && range() == TextRange(start, end)
+            range() == TextRange(start, end)
         }
         if (local != null && !local.collapsed) copyText {
             if (owner?.available?.invoke() == false || range()?.collapsed != false) return@copyText false
@@ -114,9 +99,7 @@ internal fun Modifier.accessibleExcerpt(layout: ExcerptLayout): Modifier {
             val excerpt = state.manager?.getSelectedText()?.text
             if (excerpt.isNullOrEmpty()) return@copyText false
             try {
-                val clipboard = context.getSystemService(ClipboardManager::class.java)
-                val clip = ClipData.newPlainText(null, excerpt) // built first: only the platform write is inside the commit
-                if (!commit { clipboard.setPrimaryClip(clip) }) return@copyText false
+                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(null, excerpt))
                 state.clear()
                 true
             } catch (_: RuntimeException) {

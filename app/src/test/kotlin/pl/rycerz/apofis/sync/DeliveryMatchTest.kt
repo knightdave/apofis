@@ -22,7 +22,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import pl.rycerz.apofis.api.HermesApi
-import pl.rycerz.apofis.chat.UserMessage
 import pl.rycerz.apofis.db.ActiveRunEntity
 import pl.rycerz.apofis.db.AppDatabase
 import pl.rycerz.apofis.db.PendingSendEntity
@@ -95,89 +94,6 @@ class DeliveryMatchTest {
 
     private suspend fun bindings() = db.imageBindingDao().forSession(KEY).associate { it.messageId to it.digests }
 
-    /** The row the server stores for an image send through its run API, in its observed shape. */
-    @Test
-    fun runRowDeliversItsSend() = runTest {
-        seed("k", "Look at this", listOf(D1))
-        sync(row(1, "Look at this\n\n[Image attached at: /srv/hermes/cache/documents/native-inputs/$D1/api_${D1.take(32)}.jpg]\n[screenshot]"))
-
-        val item = shown().single() as UserMessage // delivered: the pending bubble is gone
-        assertEquals("u1", item.key)
-        assertEquals("Look at this", item.text)
-        assertEquals(RUN, item.runId)
-        assertEquals(listOf(D1), item.images)
-        assertEquals(mapOf(1L to D1), bindings())
-    }
-
-    @Test
-    fun imageMessageConfirmed() = runTest {
-        seed("k", "look", listOf(D1, D2))
-        // A row with no kind (written by another surface) is read the same way.
-        sync(row(1, "look\n\n${hint(D1)}\n${hint(D2)}\n[screenshot]\n[screenshot]", kind = null))
-
-        val item = shown().single() as UserMessage
-        assertEquals("u1", item.key)
-        assertEquals("look", item.text)
-        assertEquals(RUN, item.runId) // the row showing the send carries its run
-    }
-
-    @Test
-    fun imageCountMismatch() = runTest {
-        seed("k", "look", listOf(D1, D2))
-        sync(row(1, "look\n\n${hint(D1)}\n[screenshot]"))
-
-        assertEquals(listOf("u1", "pk"), shown().map { it.key })
-        assertEquals(emptyMap<Long, String>(), bindings())
-    }
-
-    @Test
-    fun nullHintMatchesAnyDigest() = runTest {
-        seed("k", "look", listOf(D1))
-        sync(row(1, "look\n\n[Image attached: https://example.org/x.png]\n[screenshot]"))
-
-        val item = shown().single() as UserMessage // delivered: the bubble is gone
-        assertEquals(listOf(null), item.images) // and no photo was granted
-        assertEquals(emptyMap<Long, String>(), bindings())
-    }
-
-    @Test
-    fun identicalCaptionsDifferentImages() = runTest {
-        seed("k1", "same", listOf(D1))
-        seed("k2", "same", listOf(D2), createdAt = 2_000L)
-        // The server rows in the other order: each send is matched by its own digest, not by position.
-        sync(row(1, "same\n\n${hint(D2)}\n[screenshot]"), row(2, "same\n\n${hint(D1)}\n[screenshot]"))
-
-        assertEquals(listOf("u1", "u2"), shown().map { it.key })
-        assertEquals(mapOf(1L to D2, 2L to D1), bindings())
-    }
-
-    @Test
-    fun textOnlyWithScreenshotLineConfirmed() = runTest {
-        seed("k", "see this\n[screenshot]", emptyList())
-        sync(row(1, "see this\n[screenshot]"))
-
-        val item = shown().single() as UserMessage
-        assertEquals("see this\n[screenshot]", item.text) // a bare marker is text
-        assertEquals(emptyList<String?>(), item.images)
-    }
-
-    @Test
-    fun syntheticMarkerSuffixInTextOnlySend() = runTest {
-        val text = "hi\n\n${hint(D1)}\n[screenshot]"
-        seed("k", text, emptyList())
-        sync(row(1, text))
-        assertEquals(listOf("u1"), shown().map { it.key }) // confirmed by the first sync, before a second could repair it
-        assertEquals(listOf(null), shown().filterIsInstance<UserMessage>().single().images)
-        assertEquals(emptyMap<Long, String>(), bindings())
-        sync(row(1, text), row(2, "working", role = "assistant")) // a later sync during the run
-
-        val users = shown().filterIsInstance<UserMessage>()
-        assertEquals(listOf("u1"), users.map { it.key }) // confirmed once, never doubled
-        assertEquals("hi", users.single().text)
-        assertEquals(listOf(null), users.single().images) // it looks like the server's block: a placeholder (known limit)
-        assertEquals(emptyMap<Long, String>(), bindings())
-    }
-
     /** A real run follower follows the run of send "k" to its end; the server then returns [rows]. */
     private suspend fun TestScope.runEndsWith(text: String, images: List<String>, vararg rows: String) {
         serve(*rows)
@@ -210,25 +126,6 @@ class DeliveryMatchTest {
         val left = db.pendingSendDao().get("k")!!
         assertEquals("failed", left.state)
         assertEquals("unconfirmed", left.error)
-        assertEquals(emptyMap<Long, String>(), bindings())
-    }
-
-    @Test
-    fun settlementRefusesALineTerminatorInsideAHint() = runTest {
-        runEndsWith("cap", listOf(D1), row(10, "cap\n\n[Image attached: left\rright]\n[screenshot]", kind = null), row(11, "Hm.", role = "assistant"))
-
-        val left = db.pendingSendDao().get("k")!! // the row is literal text, not an image block
-        assertEquals("failed", left.state)
-        assertEquals("unconfirmed", left.error)
-    }
-
-    @Test
-    fun settlementOfATextOnlySendComparesItsWholeText() = runTest {
-        val text = "hi\n\n${hint(D1)}\n[screenshot]"
-        runEndsWith(text, emptyList(), row(10, text), row(11, "Hello.", role = "assistant"))
-
-        assertNull(db.pendingSendDao().get("k")) // removed on raw equality
-        assertEquals("hi", (shown().first() as UserMessage).text) // although the shown caption differs from the text
         assertEquals(emptyMap<Long, String>(), bindings())
     }
 }

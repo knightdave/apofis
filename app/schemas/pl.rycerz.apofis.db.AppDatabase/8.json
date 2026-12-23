@@ -1,12 +1,12 @@
 {
   "formatVersion": 1,
   "database": {
-    "version": 3,
-    "identityHash": "f66a5123eec6aaba12f391a581ec95ff",
+    "version": 8,
+    "identityHash": "837899328dbf3932a5842fb631ef4bbb",
     "entities": [
       {
         "tableName": "SessionEntity",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`key` TEXT NOT NULL, `currentId` TEXT NOT NULL, `lineageIds` TEXT NOT NULL, `title` TEXT, `pinned` INTEGER NOT NULL, `archived` INTEGER NOT NULL, `startedAt` REAL NOT NULL, `lastActiveAt` REAL, `messageCount` INTEGER NOT NULL, `preview` TEXT, `stale` INTEGER NOT NULL, `existsOnServer` INTEGER NOT NULL, `hidden` INTEGER NOT NULL, PRIMARY KEY(`key`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`key` TEXT NOT NULL, `currentId` TEXT NOT NULL, `lineageIds` TEXT NOT NULL, `title` TEXT, `pinned` INTEGER NOT NULL, `archived` INTEGER NOT NULL, `startedAt` REAL NOT NULL, `lastActiveAt` REAL, `messageCount` INTEGER NOT NULL, `preview` TEXT, `stale` INTEGER NOT NULL, `existsOnServer` INTEGER NOT NULL, `hidden` INTEGER NOT NULL, `model` TEXT, `provider` TEXT, `reasoning` TEXT, `fast` INTEGER, `createStarted` INTEGER NOT NULL DEFAULT 0, `toldAt` REAL, `readOnly` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`key`))",
         "fields": [
           {
             "fieldPath": "key",
@@ -82,6 +82,45 @@
             "columnName": "hidden",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "model",
+            "columnName": "model",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "provider",
+            "columnName": "provider",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "reasoning",
+            "columnName": "reasoning",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "fast",
+            "columnName": "fast",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "createStarted",
+            "columnName": "createStarted",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "toldAt",
+            "columnName": "toldAt",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "readOnly",
+            "columnName": "readOnly",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
           }
         ],
         "primaryKey": {
@@ -93,7 +132,7 @@
       },
       {
         "tableName": "MessageEntity",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionKey` TEXT NOT NULL, `position` INTEGER NOT NULL, `id` INTEGER NOT NULL, `role` TEXT NOT NULL, `displayKind` TEXT, `content` TEXT NOT NULL, `reasoning` TEXT, `toolCallsJson` TEXT, `toolCallId` TEXT, `toolName` TEXT, `timestamp` REAL NOT NULL, `finishReason` TEXT, PRIMARY KEY(`sessionKey`, `position`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionKey` TEXT NOT NULL, `position` INTEGER NOT NULL, `id` INTEGER NOT NULL, `role` TEXT NOT NULL, `displayKind` TEXT, `content` TEXT NOT NULL, `reasoning` TEXT, `toolCallsJson` TEXT, `toolCallId` TEXT, `toolName` TEXT, `timestamp` REAL NOT NULL, `finishReason` TEXT, `droppedToolCalls` INTEGER NOT NULL DEFAULT 0, `shortened` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`sessionKey`, `position`))",
         "fields": [
           {
             "fieldPath": "sessionKey",
@@ -160,6 +199,20 @@
             "fieldPath": "finishReason",
             "columnName": "finishReason",
             "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "droppedToolCalls",
+            "columnName": "droppedToolCalls",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "shortened",
+            "columnName": "shortened",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
           }
         ],
         "primaryKey": {
@@ -172,7 +225,7 @@
       },
       {
         "tableName": "PendingSendEntity",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`idempotencyKey` TEXT NOT NULL, `sessionKey` TEXT NOT NULL, `text` TEXT NOT NULL, `requestBody` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `state` TEXT NOT NULL, `runId` TEXT, `error` TEXT, `attempted` INTEGER NOT NULL, PRIMARY KEY(`idempotencyKey`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`idempotencyKey` TEXT NOT NULL, `sessionKey` TEXT NOT NULL, `text` TEXT NOT NULL, `requestBody` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `state` TEXT NOT NULL, `runId` TEXT, `error` TEXT, `attempted` INTEGER NOT NULL, `images` TEXT NOT NULL DEFAULT '', `steerOnly` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`idempotencyKey`))",
         "fields": [
           {
             "fieldPath": "idempotencyKey",
@@ -225,6 +278,20 @@
             "columnName": "attempted",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "images",
+            "columnName": "images",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "''"
+          },
+          {
+            "fieldPath": "steerOnly",
+            "columnName": "steerOnly",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
           }
         ],
         "primaryKey": {
@@ -431,11 +498,80 @@
             "sessionKey"
           ]
         }
+      },
+      {
+        "tableName": "ImageBindingEntity",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionKey` TEXT NOT NULL, `messageId` INTEGER NOT NULL, `digests` TEXT NOT NULL, PRIMARY KEY(`sessionKey`, `messageId`))",
+        "fields": [
+          {
+            "fieldPath": "sessionKey",
+            "columnName": "sessionKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "messageId",
+            "columnName": "messageId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "digests",
+            "columnName": "digests",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "sessionKey",
+            "messageId"
+          ]
+        }
+      },
+      {
+        "tableName": "AgentFileEntity",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionKey` TEXT NOT NULL, `messageId` INTEGER NOT NULL, `path` TEXT NOT NULL, `digest` TEXT NOT NULL, PRIMARY KEY(`sessionKey`, `messageId`, `path`))",
+        "fields": [
+          {
+            "fieldPath": "sessionKey",
+            "columnName": "sessionKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "messageId",
+            "columnName": "messageId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "path",
+            "columnName": "path",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "digest",
+            "columnName": "digest",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "sessionKey",
+            "messageId",
+            "path"
+          ]
+        }
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f66a5123eec6aaba12f391a581ec95ff')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '837899328dbf3932a5842fb631ef4bbb')"
     ]
   }
 }

@@ -30,6 +30,7 @@ data class SessionEntity(
     @ColumnInfo(defaultValue = "0") val createStarted: Boolean = false,
     // Server time up to which this chat's replies were told or needed no telling (see News); null until a stored list had it.
     val toldAt: Double? = null,
+    @ColumnInfo(defaultValue = "0") val readOnly: Boolean = false, // of another source: the server takes no run in it
 )
 
 fun SessionEntity.choice() = ChatModel(model, provider, reasoning, fast)
@@ -129,18 +130,3 @@ data class ImageBindingEntity(
 /** A picture the agent named in a stored reply ([messageId] of the reply key), bound to the digest of the bytes the app fetched for it. */
 @Entity(primaryKeys = ["sessionKey", "messageId", "path"])
 data class AgentFileEntity(val sessionKey: String, val messageId: Long, val path: String, val digest: String)
-
-/**
- * A chat of another source archived on this phone. The server's list leaves out an archived chat that is not pinned, so this
- * keeps it under Archived until it is unarchived. One row per conversation: [root], its first id, stays when a compression
- * gives it a new [id].
- */
-@Entity
-data class ArchivedOtherEntity(
-    @PrimaryKey val root: String,
-    val id: String,
-    val source: String,
-    val label: String,
-    val startedAt: Double,
-    val lastActive: Double?,
-)

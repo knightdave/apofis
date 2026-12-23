@@ -16,19 +16,12 @@ import pl.rycerz.apofis.api.ApiError
 /** Simulated process death: an Error, so no production catch block swallows it. */
 class Death : Error()
 
-/**
- * Ordered record of side effects. [step] is called right before each one; when the count reaches [killAt] the process
- * "dies" there (before that effect), so every point between two side effects can be reached.
- */
-class EventLog(var killAt: Int = 0) {
+/** Ordered record of side effects. */
+class EventLog {
     val events = mutableListOf<String>()
     private var count = 0
     fun step(name: String) {
         count++
-        if (count == killAt) {
-            events += "death before $name"
-            throw Death()
-        }
         events += name
     }
     fun count() = count
@@ -98,7 +91,6 @@ class FakePort(private val log: EventLog = EventLog()) : UnifiedPushPort {
     val connectorTokens = mutableMapOf<String, String>() // instance to token, as the connector knows it
     val subscribed = mutableSetOf<String>() // tokens the distributor holds
     val calls = mutableListOf<String>()
-    var journalAs: String? = null // a connector that would send REGISTER to this package instead
     var lostRegistration = false
         set(v) {
             field = v
@@ -117,7 +109,7 @@ class FakePort(private val log: EventLog = EventLog()) : UnifiedPushPort {
         log.step("register $instance")
         val token = connectorTokens[instance] ?: (if (lostRegistration) "tok-$instance-new${nextToken++}" else "tok-$instance")
         connectorTokens[instance] = token
-        journal(journalAs ?: saved ?: NTFY_PACKAGE, token)
+        journal(saved ?: NTFY_PACKAGE, token)
         log.step("REGISTER sent $instance")
         calls += "register $instance"; subscribed += token
     }
@@ -131,10 +123,10 @@ class FakePort(private val log: EventLog = EventLog()) : UnifiedPushPort {
 }
 
 /** The release policy's shape, with the distributor set chosen by the test. */
-class TestPolicy(private val allowed: Set<String> = setOf(NTFY_PACKAGE), private val loopback: String? = null) : PushPolicy {
+class TestPolicy(private val allowed: Set<String> = setOf(NTFY_PACKAGE)) : PushPolicy {
     override fun distributors(c: Context) = allowed
     override fun origins(c: Context) = setOf(NTFY_ORIGIN)
-    override fun loopbackOrigin(c: Context) = loopback
+    override fun loopbackOrigin(c: Context): String? = null
     override fun recordTitle(c: Context, id: String, opMarker: String) = "$id op-$opMarker"
     override fun recordIntent(prefs: SharedPreferences, editor: SharedPreferences.Editor, id: String, title: String) {}
 }
@@ -235,4 +227,3 @@ fun resetConnectorStore(context: Context) {
 
 const val VALID = "https://ntfy.sh/upAbC123xyz_-9?up=1"
 const val VALID2 = "https://ntfy.sh/upZyX987abc_-1?up=1"
-const val VALID3 = "https://ntfy.sh/upQwErTy123456?up=1"

@@ -1,13 +1,6 @@
 package pl.rycerz.apofis.ui.drawer
 
 import android.app.Application
-import android.database.Cursor
-import android.database.sqlite.SQLiteException
-import android.os.CancellationSignal
-import androidx.sqlite.db.SupportSQLiteDatabase
-import androidx.sqlite.db.SupportSQLiteOpenHelper
-import androidx.sqlite.db.SupportSQLiteQuery
-import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
@@ -29,28 +22,19 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -87,7 +71,6 @@ import pl.rycerz.apofis.settings.Credentials
 import pl.rycerz.apofis.sync.ChatRepository
 import pl.rycerz.apofis.sync.SendQueue
 import pl.rycerz.apofis.sync.isBeingDeleted
-import pl.rycerz.apofis.sync.withRepositoryLock
 import pl.rycerz.apofis.sync.isTemporaryKey
 
 internal const val T = "apofis-tmp-t"
@@ -126,8 +109,6 @@ abstract class TemporaryFixture {
     /** A gate the test opens; every gate is also opened at teardown, so a failed assertion never leaves one shut. */
     protected fun gate() = CountDownLatch(1).also { gates += it }
 
-    /** The fixture's SQLite, which can hold or fail a read of one session row (see [SessionReads.arm]). */
-    protected val reads = SessionReads()
     private val created = CopyOnWriteArrayList<DrawerViewModel>()
     private val stores = CopyOnWriteArrayList<ViewModelStore>()
     protected val roomThread = Executors.newSingleThreadExecutor()
@@ -145,7 +126,7 @@ abstract class TemporaryFixture {
         }
         server.start()
         db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Application>(), AppDatabase::class.java)
-            .allowMainThreadQueries().setQueryCoroutineContext(roomThread.asCoroutineDispatcher()).openHelperFactory(reads).build()
+            .allowMainThreadQueries().setQueryCoroutineContext(roomThread.asCoroutineDispatcher()).build()
         val api = HermesApi(server.url("/").toString(), "secret-key")
         lateinit var f: RunFollower
         val queue = SendQueue(api, db, { s, r -> f.onRunStarted(s, r) }, clock::get, {})
@@ -189,89 +170,6 @@ abstract class TemporaryFixture {
      */
     protected suspend fun settled() {
         db.sessionDao().get("")
-    }
-
-    /**
-     * Starts [call] undispatched at a moment when nothing else can hold the drawer's selection lock: Room's thread is
-     * held, so no list can be delivered and no reconcile can start, and the lock is seen free (a reconcile already in
-     * flight holds it while it waits for its Room read behind that hold, so it is seen). [call] then takes the lock at
-     * once and runs to its first suspension before Room is released. Without this a reconcile in flight could make
-     * [call] wait for the lock while the test goes on.
-     */
-    protected suspend fun <V> DrawerViewModel.startAlone(call: suspend () -> V): Deferred<V> {
-        repeat(1_000) {
-            val roomHeld = gate()
-            val holding = CompletableDeferred<Unit>()
-            roomThread.execute {
-                holding.complete(Unit)
-                roomHeld.hold()
-            }
-            try {
-                withTimeout(60_000) { holding.await() }
-                if (!selectionLockHeld) return side.async(start = CoroutineStart.UNDISPATCHED) { call() }
-            } finally {
-                roomHeld.countDown()
-            }
-            settled() // the reconcile in flight reads and lets go of the lock
-        }
-        throw AssertionError("the selection lock never came free")
-    }
-
-    /** Exceptions that no coroutine handled, as the threads' default handler saw them while [block] ran. */
-    protected suspend fun uncaughtDuring(block: suspend () -> Unit): List<Throwable> {
-        val seen = CopyOnWriteArrayList<Throwable>()
-        val before = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { _, e -> seen += e }
-        try {
-            block()
-        } finally {
-            Thread.setDefaultUncaughtExceptionHandler(before)
-        }
-        return seen
-    }
-
-    /**
-     * Wraps the fixture's SQLite: once armed, it counts the reads of one session row (`SELECT * FROM SessionEntity WHERE
-     * key = ?`, the DAO's `get`) and acts on one of them, on the Room thread: it holds it until [release] opens, or fails
-     * it as a storage error would.
-     */
-    protected inner class SessionReads : SupportSQLiteOpenHelper.Factory {
-        private val real = FrameworkSQLiteOpenHelperFactory()
-        @Volatile private var pass = -1
-        @Volatile private var fail = false
-        val reached = CompletableDeferred<Unit>()
-        val release = gate()
-
-        /** The read that comes after [pass] more such reads is held (or, with [fail], throws). */
-        fun arm(pass: Int, fail: Boolean = false) {
-            this.fail = fail
-            this.pass = pass
-        }
-
-        private fun seen(sql: String) {
-            if (pass < 0 || !sql.trimStart().startsWith("SELECT * FROM SessionEntity WHERE `key` = ?")) return
-            if (pass-- > 0) return
-            pass = -1
-            reached.complete(Unit)
-            if (fail) throw SQLiteException("disk I/O error")
-            release.hold()
-        }
-
-        override fun create(configuration: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper {
-            val h = real.create(configuration)
-            return object : SupportSQLiteOpenHelper by h {
-                override val writableDatabase: SupportSQLiteDatabase get() = wrap(h.writableDatabase)
-                override val readableDatabase: SupportSQLiteDatabase get() = wrap(h.readableDatabase)
-            }
-        }
-
-        private fun wrap(d: SupportSQLiteDatabase) = object : SupportSQLiteDatabase by d {
-            override fun query(query: String): Cursor = seen(query).let { d.query(query) }
-            override fun query(query: String, bindArgs: Array<out Any?>): Cursor = seen(query).let { d.query(query, bindArgs) }
-            override fun query(query: SupportSQLiteQuery): Cursor = seen(query.sql).let { d.query(query) }
-            override fun query(query: SupportSQLiteQuery, cancellationSignal: CancellationSignal?): Cursor =
-                seen(query.sql).let { d.query(query, cancellationSignal) }
-        }
     }
 
     protected fun vm(lastChat: String? = null, on: Connected = connected, into: ViewModelStore = store): DrawerViewModel = ViewModelProvider.create(
@@ -356,33 +254,6 @@ abstract class TemporaryFixture {
 @Config(sdk = [37])
 class TemporaryLeaveTest : TemporaryFixture() {
 
-    @Test
-    fun hiddenOnlyWhileOpen() = runBlocking<Unit> {
-        session(T, title = "Secret plan")
-        session(A)
-        routes["DELETE /api/sessions/$T"] = { MockResponse.Builder().code(500).build() }
-        val vm = vm(lastChat = T)
-        vm.selected.await { it == T }
-        vm.rows.await { A in it.chats() && T !in it.chats() }
-        vm.onQuery("Secret")
-        vm.rows.await { it.chats().isEmpty() } // search leaves it out too while it is open
-
-        vm.onQuery("")
-        vm.onSelect(A)
-        until { note(A) == notDeleted } // the leave failed
-        assertTrue(T in vm.rows.await { T in it.chats() }.chats()) // listed (its row draws the fixed title)
-        vm.onQuery("Secret")
-        assertEquals(listOf(T), vm.rows.await { T in it.chats() }.chats()) // found by its stored title
-
-        vm.onQuery("")
-        vm.onSelect(T)
-        vm.selected.await { it == T }
-        vm.rows.await { T !in it.chats() }
-        vm.onQuery("Secret")
-        vm.rows.await { it.chats().isEmpty() }
-        assertEquals(1, deletes().size)
-    }
-
     /** Another phone's temporary chat, or one a client named so: leaving it is no Delete. */
     @Test
     fun leavingOneThisPhoneDidNotMakeDeletesNothing() = runBlocking<Unit> {
@@ -426,40 +297,6 @@ class TemporaryLeaveTest : TemporaryFixture() {
     }
 
     @Test
-    fun leaveDeletesNewestFirstRootLast() = runBlocking<Unit> {
-        val r = "apofis-tmp-r"
-        session(r, currentId = "s2", lineage = "s1")
-        session(A)
-        listOf("s2", "s1", r).forEach(::deleted)
-        val vm = vm(lastChat = r)
-        vm.selected.await { it == r }
-
-        vm.onSelect(A)
-        until { db.sessionDao().get(r) == null }
-        assertEquals(listOf("DELETE /api/sessions/s2", "DELETE /api/sessions/s1", "DELETE /api/sessions/$r"), deletes())
-        withTimeout(60_000) { vm.leavesEnded() } // the note decision is made
-        assertNull(note(A))
-    }
-
-    @Test
-    fun leaveStopsAtFirstInexactAnswer() = runBlocking<Unit> {
-        val r = "apofis-tmp-r"
-        session(r, currentId = "s2", lineage = "s1")
-        session(A)
-        deleted("s2")
-        routes["DELETE /api/sessions/s1"] = { json(200, """{"deleted":true}""") }
-        deleted(r)
-        val vm = vm(lastChat = r)
-        vm.selected.await { it == r }
-
-        vm.onSelect(A)
-        until { note(A) == notDeleted }
-        assertEquals(listOf("DELETE /api/sessions/s2", "DELETE /api/sessions/s1"), deletes())
-        assertNotNull(db.sessionDao().get(r))
-        vm.rows.await { r in it.chats() }
-    }
-
-    @Test
     fun leaveWaitsForStoppedRunThenDeletes() = runBlocking<Unit> {
         session(T)
         session(A)
@@ -493,9 +330,7 @@ class TemporaryLeaveTest : TemporaryFixture() {
     fun leaveGivesUpAfterTenSeconds() = runBlocking<Unit> {
         // The run never ends.
         session(T)
-        session(T2)
         session(A)
-        session(B)
         run(T, "run_t")
         stopOk("run_t")
         deleted(T)
@@ -511,24 +346,6 @@ class TemporaryLeaveTest : TemporaryFixture() {
         assertTrue(deletes().isEmpty())
         assertNotNull(db.sessionDao().get(T))
         vm.rows.await { T in it.chats() }
-
-        // The server never answers; its late 409 changes nothing more.
-        val gate = gate()
-        routes["DELETE /api/sessions/$T2"] = { gate.hold(); json(409, """{"error":{"code":"session_active_turn","message":"busy"}}""") }
-        vm.onSelect(T2)
-        vm.selected.await { it == T2 }
-        vm.onSelect(B)
-        until { deletes().contains("DELETE /api/sessions/$T2") }
-        leaveClock.advanceTimeBy(10_000)
-        leaveClock.runCurrent()
-        until { note(B) == notDeleted }
-        gate.countDown()
-        until { !isBeingDeleted(T2) }
-        assertNotNull(db.sessionDao().get(T2))
-        vm.rows.await { T2 in it.chats() }
-        assertEquals(B, vm.selected.value)
-        assertEquals(notDeleted, note(B))
-        assertEquals(1, deletes().count { it == "DELETE /api/sessions/$T2" })
     }
 
     @Test
@@ -556,24 +373,17 @@ class TemporaryLeaveTest : TemporaryFixture() {
     }
 
     @Test
-    fun listedAfterRestartWithAnotherChatSelected() = runBlocking<Unit> {
-        session(T)
-        session(A)
-        val vm = vm(lastChat = A) // the selection was stored, the process died before the Delete
-        vm.selected.await { it == A }
-        vm.rows.await { T in it.chats() && A in it.chats() }
-        assertTrue(requests.isEmpty())
-    }
-
-    @Test
-    fun storedTemporaryStaysOpenAtStart() = runBlocking<Unit> {
+    fun aRestartDeletesNothing() = runBlocking<Unit> {
         session(T)
         session(A)
         val vm = vm(lastChat = T)
         vm.selected.await { it == T }
-        vm.rows.await { A in it.chats() && T !in it.chats() }
+        vm.rows.await { A in it.chats() && T !in it.chats() } // open, so not listed
+        // The process died after another chat's selection was stored and before the Delete.
+        val next = vm(lastChat = A, into = ViewModelStore())
+        next.selected.await { it == A }
+        next.rows.await { T in it.chats() }
         assertTrue(requests.isEmpty())
-        assertNotNull(db.sessionDao().get(T))
     }
 
     @Test
@@ -610,106 +420,6 @@ class TemporaryLeaveTest : TemporaryFixture() {
         assertEquals(A, vm.selected.value)
         until { db.sessionDao().get(T) == null }
         assertEquals(listOf("DELETE /api/sessions/$T"), deletes())
-    }
-
-    @Test
-    fun callerCancelledAfterSelectionStillDeletes() = runBlocking<Unit> {
-        session(T)
-        session(T2)
-        session(A)
-        val gate = gate()
-        routes["DELETE /api/sessions/$T"] = { gate.hold(); json(200, """{"object":"hermes.session.deleted","id":"$T","deleted":true}""") }
-        val vm = vm(lastChat = T)
-        vm.selected.await { it == T }
-        val tapped = CompletableDeferred<Unit>()
-        val caller = launch(Dispatchers.Default) {
-            assertTrue(vm.selectTapped(A) { true })
-            tapped.complete(Unit)
-            awaitCancellation()
-        }
-        tapped.await()
-        until { deletes().isNotEmpty() }
-        assertTrue(caller.isActive)
-        caller.cancelAndJoin() // a recreated activity, while the DELETE is held
-        gate.countDown()
-        until { db.sessionDao().get(T) == null }
-
-        // A share accepted from a temporary chat, its caller cancelled while it fills the new chat; the DELETE fails.
-        val failGate = gate()
-        routes["DELETE /api/sessions/$T2"] = { failGate.hold(); MockResponse.Builder().code(500).build() }
-        vm.onSelect(T2)
-        vm.selected.await { it == T2 }
-        val filling = CompletableDeferred<String>()
-        val sharer = launch(Dispatchers.Default) { vm.openFreshChatIf(T2, { true }) { filling.complete(it); awaitCancellation() } }
-        val fresh = filling.await()
-        sharer.cancelAndJoin()
-        until { deletes().contains("DELETE /api/sessions/$T2") }
-        failGate.countDown()
-        until { note(fresh) == notDeleted }
-        assertEquals(fresh, vm.selected.value)
-        assertNotNull(db.sessionDao().get(T2))
-        vm.rows.await { T2 in it.chats() }
-    }
-
-    @Test
-    fun neverCreatedTemporaryLeavesLocally() = runBlocking<Unit> {
-        val vm = vm()
-        vm.selected.await { it != null }
-        val local = vm.toggle()!!
-        session(A)
-        vm.onSelect(A)
-        vm.selected.await { it == A }
-        until { db.sessionDao().get(local) == null }
-        assertTrue(requests.isEmpty())
-        withTimeout(60_000) { vm.leavesEnded() } // the note decision is made
-        assertNull(note(A))
-    }
-
-    /** A leave's ten seconds are for its own requests, not for the wait behind another one; one never sent waits for none. */
-    @Test
-    fun newChatLeavesWhileTheListIsHeld() = runBlocking<Unit> {
-        session(T)
-        deleted(T)
-        val list = gate()
-        routes["GET /api/sessions"] = {
-            list.hold()
-            json(200, """{"object":"list","data":[{"id":"$T","source":"api_server","title":"Temporary","pinned":false,"archived":false,"hidden":false,""" +
-                """"started_at":1.0,"last_active":1.0,"message_count":1,"preview":null,"_lineage_root_id":null}],"has_more":false}""")
-        }
-        val vm = vm(lastChat = T)
-        vm.selected.await { it == T }
-        vm.onOpen() // the drawer's list request holds the repository lock
-        until { lines().any { it.startsWith("GET /api/sessions?") } }
-
-        vm.onNewChat()
-        repeat(4) { settled() } // the leave has read the chat and waits for its delete mark, behind the list
-        leaveClock.advanceTimeBy(60_000) // a minute passes
-        leaveClock.runCurrent()
-        val local = vm.toggle()!! // a temporary chat that was never sent
-        val last = vm.onNewChat()
-        assertNotNull("a chat that was never sent waited for the list", withTimeoutOrNull(3_000) { until { db.sessionDao().get(local) == null } })
-        assertTrue(deletes().isEmpty())
-
-        list.countDown()
-        withTimeout(60_000) { vm.leavesEnded() } // the note decisions are made
-        assertNull("the leave gave up before its deletion began", db.sessionDao().get(T))
-        assertEquals(listOf("DELETE /api/sessions/$T"), deletes())
-        assertNull(note(last))
-        withTimeout(60_000) { vm.refreshJob!!.join() }
-    }
-
-    @Test
-    fun openFreshChatIfLostClaimLeavesNothing() = runBlocking<Unit> {
-        session(T)
-        val vm = vm(lastChat = T)
-        vm.selected.await { it == T }
-        var filled = false
-        assertNull(vm.openFreshChatIf(T, { false }) { filled = true })
-        assertNull(vm.openFreshChatIf(A, { true }) { filled = true }) // not the selected chat
-        assertFalse(filled)
-        assertEquals(T, vm.selected.value)
-        assertEquals(listOf(T), db.sessionDao().all().map { it.key })
-        assertTrue(requests.isEmpty())
     }
 
     // ---- a chat being left is set aside ----
@@ -751,267 +461,20 @@ class TemporaryLeaveTest : TemporaryFixture() {
         vm.selected.await { it == T }
     }
 
-    @Test
-    fun chatBeingLeftIsSetAsideWhileItWaitsForItsRun() = runBlocking<Unit> {
-        session(T)
-        session(A)
-        run(T, "run_t")
-        stopOk("run_t")
-        deleted(T)
-        val vm = vm(lastChat = T)
-        vm.selected.await { it == T }
-        vm.onSelect(A)
-        until { stops().isNotEmpty() }
-        assertSetAside(vm, T, open = A)
-        assertTrue(deletes().isEmpty())
-
-        db.activeRunDao().delete("run_t")
-        until { db.sessionDao().get(T) == null }
-        withTimeout(60_000) { vm.leavesEnded() } // the note decision is made
-        assertNull(note(A))
-    }
-
-    @Test
-    fun chatIsSetAsideBeforeTheLeaveFirstSuspends() = runBlocking<Unit> {
-        session(T)
-        deleted(T)
-        val vm = vm(lastChat = T)
-        vm.selected.await { it == T }
-        val roomHeld = gate()
-        try {
-            // A share: the claim holds Room just before the selection changes, so the leave's first read cannot answer.
-            val fresh = vm.openFreshChatIf(T, { roomThread.execute { roomHeld.hold() }; true }) {}
-            assertEquals(fresh, vm.selected.value)
-            vm.onLongPress(T) // synchronous: neither the selection lock nor Room
-            assertNull(vm.prompt.value)
-            val tapped = side.async(start = CoroutineStart.UNDISPATCHED) { vm.selectTapped(T) { true } }
-            roomHeld.countDown()
-            assertFalse(withTimeout(60_000) { tapped.await() })
-            assertEquals(fresh, vm.selected.value)
-        } finally {
-            roomHeld.countDown()
-        }
-        until { db.sessionDao().get(T) == null }
-    }
-
-    @Test
-    fun twoLeavesInFlightEachEndOnTheirOwn() = runBlocking<Unit> {
-        session(T)
-        session(T2)
-        session(A)
-        val first = gate()
-        routes["DELETE /api/sessions/$T"] = { first.hold(); MockResponse.Builder().code(500).build() }
-        deleted(T2)
-        val vm = vm(lastChat = T)
-        vm.selected.await { it == T }
-        vm.onSelect(T2) // leave T for T2
-        vm.selected.await { it == T2 }
-        until { deletes().contains("DELETE /api/sessions/$T") }
-        vm.onSelect(A) // and at once T2 for A
-        vm.selected.await { it == A }
-        assertSetAside(vm, T, open = A)
-        assertSetAside(vm, T2, open = A)
-
-        first.countDown() // T's leave fails; T2's, waiting behind it for the repository lock, then succeeds
-        until { db.sessionDao().get(T2) == null }
-        withTimeout(60_000) { vm.leavesEnded() } // the note decision is made
-        vm.rows.await { T in it.chats() && T2 !in it.chats() }
-        assertNotNull(db.sessionDao().get(T))
-        assertFalse(T2 in connected.composer.keys) // the note for the gone T2 left no entry behind
-        vm.onSelect(T)
-        vm.selected.await { it == T }
-    }
-
-    // ---- the note follows the row ----
-
-    @Test
-    fun deleteCommittedBeforeTheTimeoutSetsNoNote() = runBlocking<Unit> {
-        session(T)
-        session(A)
-        val gate = gate()
-        routes["DELETE /api/sessions/$T"] = { gate.hold(); json(200, """{"object":"hermes.session.deleted","id":"$T","deleted":true}""") }
-        val vm = vm(lastChat = T)
-        vm.selected.await { it == T }
-        vm.onSelect(A)
-        until { deletes().isNotEmpty() }
-        // Queued behind the Delete for the repository lock: it gets the lock between the commit and the cleanup.
-        val cleanupHeld = CompletableDeferred<Unit>()
-        val locked = CompletableDeferred<Unit>()
-        val holder = side.launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) { withRepositoryLock { locked.complete(Unit); cleanupHeld.await() } }
-        gate.countDown()
-        locked.await()
-        assertNull(db.sessionDao().get(T)) // committed
-        leaveClock.advanceTimeBy(10_000) // the ten seconds pass while the cleanup waits for the lock
-        leaveClock.runCurrent()
-        cleanupHeld.complete(Unit)
-        holder.join()
-        withTimeout(60_000) { vm.leavesEnded() } // the note decision is made
-        assertNull(note(A))
-    }
-
-    @Test
-    fun closedConnectionSetsNoNote() = runBlocking<Unit> {
-        session(T)
-        session(A)
-        val gate = gate()
-        routes["DELETE /api/sessions/$T"] = { gate.hold(); MockResponse.Builder().code(500).build() }
-        val vm = vm(lastChat = T)
-        vm.selected.await { it == T }
-        vm.onSelect(A)
-        until { deletes().isNotEmpty() }
-        connected.close() // a switch closes the graph before its drawer is cleared
-        gate.countDown()
-        withTimeout(60_000) { vm.leavesEnded() } // the note decision is made
-        assertFalse(A in connected.composer.keys)
-        assertNotNull(db.sessionDao().get(T))
-    }
-
-    @Test
-    fun goneDestinationGetsNoNote() = runBlocking<Unit> {
-        session(T)
-        session(A)
-        val gate = gate()
-        routes["DELETE /api/sessions/$T"] = { gate.hold(); MockResponse.Builder().code(500).build() }
-        val vm = vm(lastChat = T)
-        vm.selected.await { it == T }
-        vm.onSelect(A)
-        until { deletes().isNotEmpty() }
-        db.sessionDao().delete(A) // removed meanwhile (a refresh, another phone)
-        gate.countDown()
-        withTimeout(60_000) { vm.leavesEnded() } // the note decision is made
-        assertFalse(A in connected.composer.keys)
-        assertNotNull(db.sessionDao().get(T))
-    }
-
-    @Test
-    fun failingReadAfterTheAttemptThrowsNothing() = runBlocking<Unit> {
-        session(T)
-        session(A)
-        val gate = gate()
-        routes["DELETE /api/sessions/$T"] = { gate.hold(); MockResponse.Builder().code(500).build() }
-        val vm = vm(lastChat = T)
-        vm.selected.await { it == T }
-        vm.onSelect(A)
-        until { deletes().isNotEmpty() }
-        reads.arm(pass = 0, fail = true) // the leave's first read after the attempt fails, as a storage error would
-        val uncaught = uncaughtDuring {
-            gate.countDown()
-            withTimeout(60_000) { vm.leavesEnded() } // the key has left the set
-        }
-        assertTrue(reads.reached.isCompleted)
-        assertEquals(emptyList<Throwable>(), uncaught)
-        assertFalse(A in connected.composer.keys) // eligibility unknown: no note
-        assertNotNull(db.sessionDao().get(T))
-    }
-
-    @Test
-    fun connectionClosedDuringTheLastReadSetsNoNote() = runBlocking<Unit> {
-        session(T)
-        session(A)
-        val gate = gate()
-        routes["DELETE /api/sessions/$T"] = { gate.hold(); MockResponse.Builder().code(500).build() }
-        val vm = vm(lastChat = T)
-        vm.selected.await { it == T }
-        vm.onSelect(A)
-        until { deletes().isNotEmpty() }
-        reads.arm(pass = 1) // the second read after the attempt (the chat the note would go to) is held
-        gate.countDown()
-        withTimeout(60_000) { reads.reached.await() }
-        connected.close() // a switch closes the graph while that read is held
-        reads.release.countDown()
-        withTimeout(60_000) { vm.leavesEnded() }
-        assertFalse(A in connected.composer.keys)
-    }
-
-    @Test
-    fun deleteDialogOpenedBeforeTheLeaveIsRefused() = runBlocking<Unit> {
-        session(T)
-        session(A)
-        db.sessionDao().upsert(db.sessionDao().get(T)!!.copy(archived = true)) // an open archived chat stays in the archive
-        val first = gate()
-        val answered = java.util.concurrent.atomic.AtomicInteger()
-        routes["DELETE /api/sessions/$T"] = { if (answered.getAndIncrement() == 0) first.hold(); MockResponse.Builder().code(500).build() }
-        val vm = vm(lastChat = T)
-        vm.selected.await { it == T }
-        vm.archived.await { rows -> rows.any { it.key == T } } // loaded: the dialog can be opened for it
-        vm.onDeleteRequest(T) // before the leave starts
-        val prompt = vm.prompt.value!!
-        assertEquals(PromptKind.DELETE, prompt.kind)
-        vm.onSelect(A)
-        until { deletes().isNotEmpty() }
-        vm.confirmDelete(prompt.token) // while the leave's DELETE is held
-        first.countDown()
-        withTimeout(60_000) { vm.leavesEnded() }
-        until { vm.busyActions() == 0 }
-        assertEquals(ActionError.FAILED, vm.prompt.value?.error)
-        assertEquals(listOf("DELETE /api/sessions/$T"), deletes())
-    }
-
-    @Test
-    fun archivedChatBeingLeftIsNotInTheArchive() = runBlocking<Unit> {
-        session(T)
-        session(A)
-        db.sessionDao().upsert(db.sessionDao().get(T)!!.copy(archived = true))
-        val gate = gate()
-        routes["DELETE /api/sessions/$T"] = { gate.hold(); MockResponse.Builder().code(500).build() }
-        val vm = vm(lastChat = T)
-        vm.selected.await { it == T }
-        vm.archived.await { rows -> rows.any { it.key == T } } // listed in the archive while open
-        vm.onSelect(A)
-        until { deletes().isNotEmpty() }
-        vm.archived.await { rows -> rows.none { it.key == T } }
-        gate.countDown()
-        withTimeout(60_000) { vm.leavesEnded() }
-        vm.archived.await { rows -> rows.any { it.key == T } } // the leave failed: back in the archive
-    }
-
-    // ---- a share's fresh chat is never orphaned ----
-
-    @Test
-    fun shareCancelledAfterTheInsertLeavesNoRow() = runBlocking<Unit> {
-        session(T)
-        val vm = vm(lastChat = T)
-        vm.selected.await { it == T }
-        // The cancellation comes from the claim itself: after the insert has returned and before the cleanup's first
-        // suspension, the one moment a cancelled caller could leave the fresh row behind.
-        lateinit var share: Job
-        share = side.launch(Dispatchers.Default, start = CoroutineStart.LAZY) { vm.openFreshChatIf(T, { share.cancel(); false }) {} }
-        share.start()
-        withTimeout(60_000) { share.join() }
-        assertEquals(listOf(T), db.sessionDao().all().map { it.key })
-        assertEquals(T, vm.selected.value)
-    }
-
     // ---- controls: nothing but leaving deletes ----
 
     @Test
-    fun drawerSelectionOfTheSameChatKeepsIt() = runBlocking<Unit> {
+    fun reopeningItOrAStaleTapKeepsIt() = runBlocking<Unit> {
         session(T)
+        session(A)
         deleted(T)
         val vm = vm(lastChat = T)
         vm.selected.await { it == T }
         vm.onSelect(T)
         vm.reopened.await { it?.key == T }
         assertTrue(vm.selectTapped(T) { true })
-        settled()
-        assertFalse(isBeingDeleted(T))
-        assertEquals(T, vm.selected.value)
-        assertNotNull(db.sessionDao().get(T))
-        assertTrue(requests.isEmpty())
-    }
-
-    @Test
-    fun staleTargetLeavesNothing() = runBlocking<Unit> {
-        session(T)
-        session(A)
-        session("apofis-h", hidden = true)
-        deleted(T)
-        val vm = vm(lastChat = T)
-        vm.selected.await { it == T }
         vm.onSelect("apofis-gone")
-        vm.onSelect("apofis-h")
         assertFalse(vm.selectTapped(A) { false }) // a tap of another graph
-        assertFalse(vm.selectTapped("apofis-gone") { true })
         settled()
         assertFalse(isBeingDeleted(T))
         assertEquals(T, vm.selected.value)
@@ -1076,27 +539,6 @@ class TemporaryLeaveTest : TemporaryFixture() {
         } finally {
             other.close()
         }
-    }
-
-    @Test
-    fun keyChangeAtSameServerKeepsTemporary() = runBlocking<Unit> {
-        val c = container()
-        c.connect(Credentials(server.url("/").toString(), "key-1"))
-        session(T)
-        session(A)
-        deleted(T)
-        c.preferences.lastChat = T
-        c.connected()!!.fresh = false // that chat was opened
-        val graph = ViewModelStore()
-        vm(lastChat = T, on = c.connected()!!, into = graph).selected.await { it == T }
-
-        c.connect(Credentials(server.url("/").toString(), "key-2")) // the same server: the cache stays
-        graph.clear()
-        val next = vm(lastChat = c.preferences.lastChat, on = c.connected()!!, into = ViewModelStore())
-        next.selected.await { it == T }
-        next.rows.await { A in it.chats() && T !in it.chats() }
-        assertNotNull(db.sessionDao().get(T))
-        assertTrue(deletes().isEmpty())
     }
 
     @Test

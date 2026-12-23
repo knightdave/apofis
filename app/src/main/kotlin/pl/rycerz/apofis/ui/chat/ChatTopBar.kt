@@ -46,7 +46,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import pl.rycerz.apofis.R
-import pl.rycerz.apofis.sync.isTemporaryKey
+import pl.rycerz.apofis.ui.drawer.chatTitle
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 import pl.rycerz.apofis.ui.theme.EaseOutCubic
 import pl.rycerz.apofis.ui.theme.Motion
@@ -124,7 +124,7 @@ private fun Title(state: ChatUiState, onOpenConnection: () -> Unit, onRetryLoad:
             .padding(horizontal = 4.dp),
         verticalArrangement = Arrangement.Center,
     ) {
-        val title = if (isTemporaryKey(state.sessionKey)) stringResource(R.string.chat_temporary_title) else state.title.ifEmpty { stringResource(R.string.chat_new_title) }
+        val title = chatTitle(state.sessionKey, state.title, state.readOnly)
         AnimatedContent(
             title,
             transitionSpec = {
@@ -145,7 +145,7 @@ private fun Title(state: ChatUiState, onOpenConnection: () -> Unit, onRetryLoad:
             )
         }
         val (icon, text, color) = when (state.status) {
-            StatusLine.IDLE -> Triple(null, state.host, ApofisTheme.colors.subtitle)
+            StatusLine.IDLE -> if (state.readOnly) Triple(R.drawable.lucide_lock, stringResource(R.string.chat_read_only), ApofisTheme.colors.subtitle) else Triple(null, state.host, ApofisTheme.colors.subtitle)
             StatusLine.WORKING -> Triple(null, stringResource(R.string.chat_status_working), scheme.primary)
             StatusLine.QUEUED -> Triple(null, stringResource(R.string.chat_status_queued), scheme.primary)
             StatusLine.OFFLINE -> Triple(R.drawable.lucide_wifi_off, stringResource(R.string.chat_status_offline), scheme.error)

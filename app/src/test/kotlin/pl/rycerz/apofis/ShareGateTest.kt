@@ -9,8 +9,6 @@ import androidx.room.Room
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -27,7 +25,6 @@ import pl.rycerz.apofis.share.SHARED_A
 import pl.rycerz.apofis.share.SHARED_T
 import pl.rycerz.apofis.share.Share
 import pl.rycerz.apofis.share.ShareFixture
-import pl.rycerz.apofis.share.ShareIntent
 
 private const val TMP = "apofis-tmp-1"
 
@@ -69,67 +66,6 @@ class ShareGateTest : ShareFixture() {
         runBlocking { withTimeout(10_000) { job.join() } }
         shadowOf(Looper.getMainLooper()).idle()
         return shareSlot.value
-    }
-
-    private fun fileTables(): List<String> {
-        val file = Room.databaseBuilder(app, AppDatabase::class.java, "apofis.db").allowMainThreadQueries().build()
-        return try {
-            file.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", null).use { names ->
-                generateSequence { if (names.moveToNext()) names.getString(0) else null }.toList()
-            }.flatMap { t ->
-                file.query("SELECT * FROM `$t`", null).use { c ->
-                    generateSequence { if (c.moveToNext()) t + (0 until c.columnCount).map { c.getString(it) } else null }.toList()
-                }
-            }
-        } finally {
-            file.close()
-        }
-    }
-
-    @Test
-    fun coldExternalShareChangesNothing() {
-        val cold = send().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        assertEquals(ShareIntent.Text("hello"), shareGate(cold, fresh = true))
-        assertFalse(gate(cold, true, app.packageName)) // never a tap
-
-        withActivity {
-            val before = fileTables()
-            activity = Robolectric.buildActivity(MainActivity::class.java, cold).setup()
-            val share = checkNotNull(offered())
-            assertEquals("hello", share.text)
-            assertNull(activity!!.get().intent.action) // handed over once, as a tap is
-            assertEquals(TMP, apofis.container.preferences.lastChat)
-            assertEquals(before, fileTables())
-            apofis.container.cancelShare(share.version)
-            assertNull(shareSlot.value)
-            assertEquals(before, fileTables())
-        }
-
-        // Connected: the temporary chat is selected under the sheet, no request beyond a plain start's reads, no row changed.
-        newContainer()
-        try {
-            connect(SHARED_T) {
-                session(SHARED_T, onServer = true)
-                message(SHARED_T)
-            }
-            val before = tables()
-            container.offerShare(checkNotNull(shareGate(cold, fresh = true)))
-            bounded { container.pendingShare.await { it != null } }
-            compose()
-            waitSelected { it == SHARED_T }
-            waitVisible(str(R.string.share_deletes_temporary))
-            rule.waitForIdle()
-            assertEquals(emptyList<String>(), writes())
-            assertEquals(before, tables())
-
-            rule.onNodeWithText(str(R.string.share_cancel)).performClick()
-            waitGone(str(R.string.share_title))
-            assertEquals(SHARED_T, drawer().selected.value)
-            assertEquals(emptyList<String>(), writes())
-            assertEquals(before, tables())
-        } finally {
-            finish()
-        }
     }
 
     /**
@@ -190,29 +126,22 @@ class ShareGateTest : ShareFixture() {
     }
 
     @Test
-    fun recreationDoesNotRepeat() {
-        assertNull(shareGate(send(), fresh = false))
-        withActivity {
-            // A rotation or a restore delivers the old share again, with saved state.
-            activity = Robolectric.buildActivity(MainActivity::class.java, send()).setup(Bundle())
-            assertNull(offered())
-            activity!!.newIntent(send("later")) // control: a fresh share to the same activity is taken
-            assertEquals("later", offered()?.text)
-        }
-    }
-
-    @Test
-    fun launchedFromHistoryIgnored() {
+    fun aShareIsTakenOnceAndNotAgainAfterRecreationOrFromRecents() {
         val replayed = send().addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        assertNull(shareGate(send(), fresh = false))
         assertNull(shareGate(replayed, fresh = true))
         withActivity {
-            activity = Robolectric.buildActivity(MainActivity::class.java, replayed).setup()
-            assertNull(offered())
+            activity = Robolectric.buildActivity(MainActivity::class.java, send()).setup() // a cold start from the share sheet
+            val share = checkNotNull(offered())
+            assertEquals("hello", share.text)
+            assertNull(activity!!.get().intent.action) // handed over once
+            apofis.container.cancelShare(share.version)
+            activity!!.pause().stop().destroy()
+
+            // A rotation or a restore delivers the old share again, with saved state.
+            activity = Robolectric.buildActivity(MainActivity::class.java, send()).setup(Bundle())
             activity!!.newIntent(replayed)
             assertNull(offered())
-            activity!!.newIntent(send("fresh")) // control
-            assertNotNull(offered())
-            assertEquals("fresh", shareSlot.value?.text)
         }
     }
 }

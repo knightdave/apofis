@@ -98,7 +98,7 @@ class SendWorkerTest {
         assertFalse(row.attempted)
     }
 
-    // Issue 16 row 7: a new send replaces the worker (REPLACE cancels its coroutine); a steer in flight still completes.
+    // A new send replaces the worker (REPLACE cancels it); a steer in flight still completes.
     @Test
     fun storeDoesNotCancelSteer() = runTest {
         addSession("apofis-a")
@@ -127,7 +127,7 @@ class SendWorkerTest {
         assertEquals(1, server.requestCount)
     }
 
-    // Issue 16 row 8: a steer deferred by a delete in progress is work left, so the worker retries.
+    // A steer deferred by a delete in progress is work left.
     @Test
     fun deferredSteerRetries() = runTest {
         addSession("apofis-a")
@@ -149,8 +149,7 @@ class SendWorkerTest {
         assertFalse(row.attempted)
     }
 
-    // Control (issue 16 row 8): passes before the change. A settled run whose notice was not posted makes the worker
-    // retry even though its drain then leaves nothing queued.
+    // A settled run whose notice was not posted is retried, even with nothing left queued.
     @Test
     fun undeliveredNoticeRetriesWithEmptyQueue() = runTest {
         addSession("apofis-a")
@@ -169,7 +168,7 @@ class SendWorkerTest {
         assertEquals("sending", rows("apofis-a").single().state)
     }
 
-    // Issue 16 row 9: a refused key met by the drain nested in a background settle stops the worker's own drain.
+    // A refused key met while a background settle drains stops the worker's own drain too.
     @Test
     fun nested401StopsOuterDrain() = runTest {
         addSession("apofis-a")
