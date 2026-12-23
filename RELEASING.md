@@ -59,6 +59,7 @@ Only the release job's `Build` step receives the signing secrets.
 
 - A run failed: rerun its failed jobs (`gh run rerun <run id> --failed`). A run that already published changes nothing.
 - A leftover draft is visible to the owner only and may be deleted.
+- A release page made by hand before its job got there has no APK and stops the run: delete the page, not the tag, and rerun.
 - A published release is never replaced: publish the next one.
 
 ## Verify

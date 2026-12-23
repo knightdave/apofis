@@ -57,6 +57,8 @@ run "a main run behind the notes of a release skips" branch pre-7 0.1.1-pre.7 \
     '{"tag_name":"v0.2.0","draft":false,"body":"versionCode: 8"}' 0 ""
 run "a tag run behind a pre-release fails" tag v0.2.0 0.2.0 '{"tag_name":"pre-8","draft":false,"body":""}' 1 ""
 run "a published release of this tag is left alone" branch pre-7 0.1.1-pre.7 \
-    '{"tag_name":"pre-7","draft":false,"body":"versionCode: 7"}' 0 ""
+    '{"tag_name":"pre-7","draft":false,"body":"versionCode: 7","assets":[{}]}' 0 ""
+run "a release page of this tag without an APK stops the run" tag v0.2.0 0.2.0 \
+    '{"tag_name":"v0.2.0","draft":false,"body":"By hand.","assets":[]}' 1 ""
 run "releases that cannot be read stop the run" branch pre-7 0.1.1-pre.7 "" 1 ""
 exit "$fail"

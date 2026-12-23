@@ -9,7 +9,7 @@ die() { echo "::error::Release tag refused: $*" >&2; exit 1; }
 [ $# -eq 2 ] || die "usage: check-release-tag.sh <ref name> <commit>"
 name=$1 commit=$2
 case $name in *[!v0-9.]*) die "$name is not vX.Y.Z" ;; esac # no newline can reach grep
-printf '%s\n' "$name" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+' || die "$name is not vX.Y.Z"
+printf '%s\n' "$name" | grep -Eqx 'v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}' || die "$name is not vX.Y.Z"
 git merge-base --is-ancestor "$commit" origin/main || die "$commit is not on origin/main"
 [ "$(git cat-file -t "refs/tags/$name")" = tag ] || die "$name is not an annotated tag"
 [ "$(git cat-file tag "refs/tags/$name" | sed -n '/^$/q; s/^tag //p')" = "$name" ] || die "the object at $name is a tag of another name"

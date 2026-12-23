@@ -93,6 +93,7 @@ git -C "$w" tag -s v0.5.0 "$main_sha" -m t
 git -C "$w" tag -s v0.1 "$main_sha" -m t
 git -C "$w" update-ref refs/tags/v0.1.1 "$(git -C "$w" rev-parse v0.5.0)"
 check "guard refuses v0.1" "$(st guard v0.1 "$main_sha")" 1
+check "guard refuses v0.10.08, which would stop every later pre-release" "$(st guard v0.10.08 "$main_sha")" 1
 check "guard refuses a commit not on origin/main" "$(st guard v0.1.0 "$side")" 1
 check "guard refuses a lightweight tag" "$(st guard v0.2.0 "$main_sha")" 1
 check "guard refuses an unsigned tag" "$(st guard v0.2.1 "$main_sha")" 1

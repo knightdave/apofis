@@ -4,8 +4,12 @@
 # a "versionCode: N" line of its notes: a main run then does nothing, a tag run fails.
 set -eu
 releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-    --jq '.[] | select(.draft | not) | [.tag_name, (.body // "")] | @json')
-if printf '%s\n' "$releases" | jq -es --arg t "$RELEASE_TAG" 'any(.[]; .[0] == $t)' > /dev/null; then
+    --jq '.[] | select(.draft | not) | [.tag_name, (.body // ""), (.assets | length)] | @json')
+files=$(printf '%s\n' "$releases" | jq -s --arg t "$RELEASE_TAG" 'map(select(.[0] == $t) | .[2]) | first')
+if [ "$files" = 0 ]; then
+    echo "::error::$RELEASE_TAG has a release page without an APK, made by hand: delete the page, not the tag, and rerun"
+    exit 1
+elif [ "$files" != null ]; then
     echo "::notice::$RELEASE_TAG is already published; nothing changed"
     exit 0
 fi

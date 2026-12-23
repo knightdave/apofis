@@ -177,6 +177,36 @@ class FenceTest(Base):
         self.assertRefused(self.get(self.put("cache/images/a.png", PNG.ljust(cap + 1, b"0"))), 413, "too_large")
         self.assertRefused(self.get(self.put("cache/images/b.png", b"<svg/>")), 415, "not_a_picture")
 
+    def test_no_more_than_the_limits_is_read(self):
+        asked = []
+
+        class Counted:
+            def __init__(self, *args, **kw):
+                self.file = open(*args, **kw)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.file.close()
+
+            def read(self, n=-1):
+                asked.append(n)
+                return self.file.read(n)
+        self.core.open = Counted
+        self.get(self.put("cache/images/a.png"))
+        self.assertEqual(asked, [self.core.MAX_BYTES + 1])
+        request = Request(body=b" " * 100000)
+        self.ask(FILE, request)
+        self.assertEqual(len(request.body), 100000 - self.core.BODY_LIMIT - 1)
+
+    def test_a_hermes_home_behind_a_link(self):
+        path, real = self.put("cache/images/a.png"), self.home
+        self.home = os.path.join(self.top, "link")
+        os.symlink(real, self.home)
+        self.wire()
+        self.assertEqual(self.get(path).status, 200)
+
     def test_request_body(self):
         good = self.put("cache/images/a.png")
         pad = b" " * self.core.BODY_LIMIT

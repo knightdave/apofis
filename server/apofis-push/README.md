@@ -90,7 +90,8 @@ tail -n 5 ~/.hermes/agent-hooks/apofis-push.log
 shows `on_session_end matched regs=1 https://ntfy.sh=200`. Instead of `200` there can be another
 status or the name of an error; `refused:<reason>=skipped` is a record whose address is not allowed;
 `skipped session` is a chat that is not a visible chat of the API; `skipped db` is a database that
-could not be read; `skipped error` is any other failure.
+could not be read; `skipped error` is any other failure. No line at all means that the hook did not run,
+or that ntfy did not answer within 25 seconds.
 
 Do not use `hermes hooks test` for this: it runs every hook configured for the event, approved or not.
 
