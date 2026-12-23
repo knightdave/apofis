@@ -24,6 +24,7 @@ import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.WorkManagerTestInitHelper
 import androidx.work.workDataOf
 import java.io.File
+import java.io.IOException
 import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -153,7 +154,7 @@ class WakeWorkerTest {
             }
         }
         server.start()
-        container = observedContainer() // before connect: the table is empty and no publication has posted
+        container = newContainer()
         container.connect(Credentials(url(), "key"))
         Wake.idle()
     }
@@ -163,7 +164,7 @@ class WakeWorkerTest {
         wakeStep = {}
         Wake.laneStep = {}
         Wake.beforeInstall = {}
-        // Joined before the shared database closes, and before the drain: no collector posts into the next test's lane.
+        // Joined before the shared database closes, and before the drain: nothing posts into the next test's lane.
         runBlocking { withTimeout(10_000) { containers.forEach { it.scope.coroutineContext[Job]!!.cancelAndJoin() } } }
         Wake.idle()
         wm.cancelAllWork().result.get()
@@ -174,21 +175,12 @@ class WakeWorkerTest {
     private fun url() = server.url("/").toString()
     private fun newContainer() = AppContainer(app, store) { db }.also { containers += it }
 
-    /**
-     * A container whose collector's first request has reached the lane, so its first observation comes before every
-     * write that follows. A new container posts nothing else on its own (a cold load does not publish).
-     */
-    private suspend fun observedContainer(): AppContainer {
-        val first = Channel<Unit>(Channel.CONFLATED)
-        Wake.laneStep = { if (it is WakeRequest.Reconcile) first.trySend(Unit) }
-        return newContainer().also { real { first.receive() }; Wake.laneStep = {} }
-    }
-
-    /** A new process on the same disk: the old container's scope (its collector among it) ends, joined, first. */
+    /** A new process on the same disk: the old container's scope ends, joined, first; the new one loads the stored connection. */
     private suspend fun restart() {
         real { container.scope.coroutineContext[Job]!!.cancelAndJoin() }
         Wake.newProcess()
-        container = observedContainer()
+        container = newContainer().also { it.connected() }
+        Wake.idle()
     }
 
     private fun epoch() = connectionEpoch(app)
@@ -254,6 +246,17 @@ class WakeWorkerTest {
         routes["/api/sessions/$key/messages"] = { json("""{"session_id":"$key","data":[{"id":10,"role":"user","content":"hi","timestamp":1.0}]}""") }
     }
 
+    /** The server's chats, each with the time of its last activity. */
+    private fun listed(vararg chats: Pair<String, Double>) {
+        routes["/api/sessions"] = {
+            json("""{"data":[${chats.joinToString(",") { (key, at) -> """{"id":"$key","source":"api_server","title":"Chat $key","pinned":false,"archived":false,"hidden":false,"started_at":1.0,"last_active":$at,"message_count":2,"preview":"p"}""" }}],"has_more":false}""")
+        }
+    }
+
+    private fun says(key: String, vararg rows: String) {
+        routes["/api/sessions/$key/messages"] = { json("""{"session_id":"$key","data":[${rows.joinToString(",")}]}""") }
+    }
+
     private suspend fun session(key: String) = db.sessionDao().upsert(
         SessionEntity(key, key, "", "Chat $key", pinned = false, archived = false, startedAt = 1.0, lastActiveAt = null, messageCount = 0, preview = null, stale = false, existsOnServer = true),
     )
@@ -278,26 +281,38 @@ class WakeWorkerTest {
     }
 
     @Test
-    fun wakeForUnknownSessionRunsOnlyOwnCheck() = runTest {
-        // (a) Nothing stored: a wake (whatever chat it named) makes no request and posts nothing.
+    fun aWakeSettlesOwnRunsAndTellsWhatOtherProgramsDid() = runTest {
+        // (a) The first list is the baseline: nothing in it is told, and no chat is read.
+        listed(A to 10.0, B to 11.0)
         runWake()
-        assertTrue(requests.isEmpty())
+        assertEquals(listOf("/api/sessions"), requests.distinct())
         assertTrue(nm.activeNotifications.isEmpty())
-        // (b) One stored run of chat A, finished; the push would have named chat B, which this phone never stored.
-        stored("run_a")
+        // (b) A run of this phone ended in A, another program's reply in B: both are told alike.
+        db.activeRunDao().upsert(ActiveRunEntity("run_a", A, null, "running", 1L))
         on("run_a", A, "completed")
+        listed(A to 20.0, B to 21.0)
+        val asked = """{"id":20,"role":"user","content":"q","timestamp":20.0}"""
+        says(B, asked, """{"id":21,"role":"assistant","content":"done","finish_reason":"stop","timestamp":21.0}""")
         runWake()
-        awaitRequests(3) // status, transcript, and the list refresh after the finish
-        assertEquals(listOf("/api/sessions", "/api/sessions/$A/messages", "/v1/runs/run_a"), requests.sorted())
-        assertEquals(1, shown(A).size)
-        assertTrue(shown(B).isEmpty())
-        // (c) No stored run, a pending outbox row of A: the replay posts it silently, nothing else.
+        assertEquals(listOf("run_a"), statusReads())
+        for (key in listOf(A, B)) {
+            assertEquals(app.getString(R.string.notif_reply_finished), text(key))
+            assertFalse("a normal alert", silent(shown(key).single().notification))
+        }
+        // (c) A pending outbox row: the replay posts it silently, and nothing else is posted.
         nm.cancelAll()
-        requests.clear()
-        db.noticeOutboxDao().upsert(NoticeOutboxEntity("run:run_old", A, "run_old", 5L, "FINISHED", epoch(), 0))
+        db.noticeOutboxDao().upsert(NoticeOutboxEntity("run:run_old", A, "run_old", Long.MAX_VALUE, "FINISHED", epoch(), 0))
         runWake()
         assertTrue("silent replay", silent(shown(A).single().notification))
-        assertTrue(requests.isEmpty())
+        assertTrue(shown(B).isEmpty())
+        // (d) A reply of another program goes on in B: the check comes back in 10 s, as for an own run.
+        val now = System.currentTimeMillis() / 1000.0
+        listed(A to 20.0, B to now)
+        says(B, asked, """{"id":22,"role":"user","content":"more","timestamp":$now}""")
+        push()
+        runJob()
+        assertEquals(Input(epoch(), CAUSE_RECHECK, 1) to 10_000L, live().single().let { input(it.id) to it.initialDelayMillis })
+        assertTrue(shown(B).isEmpty())
     }
 
     @Test
@@ -562,7 +577,7 @@ class WakeWorkerTest {
         assertEquals(WorkInfo.State.SUCCEEDED, runJob().state)
         assertEquals("the mark is gone before the check's first request", null to 0, atEntry)
         awaitRequests(3)
-        assertEquals(listOf("/api/sessions", "/api/sessions/$A/messages", "/v1/runs/run_a"), requests.sorted())
+        assertEquals(listOf("/api/sessions", "/api/sessions/$A/messages", "/v1/runs/run_a"), requests.distinct().sorted())
         assertEquals(app.getString(R.string.notif_reply_finished), text(A))
         assertTrue("nothing left to do", live().isEmpty())
         assertEquals(listOf(Input(epoch(), CAUSE_PUSH, 0)), started)
@@ -610,10 +625,6 @@ class WakeWorkerTest {
     @Test
     fun aFailedInstallIsTriedOnceMoreThenTheMarkStays() = runTest {
         stored("run_a")
-        // The stored row's reconcile installs the timer before any failure is armed. Until runJob() the row and the epoch
-        // stay unchanged, so a repeated reconcile is skipped without an install and cannot use an armed failure.
-        awaitWork(CHECK_WORK) { it.any { w -> !w.state.isFinished } }
-        Wake.idle()
         on("run_a", A, "completed")
         var failures = 1
         Wake.beforeInstall = { if (failures-- > 0) throw IllegalStateException("database full") }
@@ -843,24 +854,25 @@ class WakeWorkerTest {
     }
 
     @Test
-    fun periodicLifecycle() = runTest {
-        stored("run_a")
-        val w = awaitWork(CHECK_WORK) { it.any { w -> !w.state.isFinished } }.single { !it.state.isFinished }
+    fun theCheckExistsAsLongAsAConnectionDoes() = runTest {
+        val w = live(CHECK_WORK).single() // no run is stored
         assertEquals(TimeUnit.MINUTES.toMillis(15), w.periodicityInfo!!.repeatIntervalMillis)
         assertEquals(TimeUnit.MINUTES.toMillis(15), w.initialDelayMillis)
         assertEquals(NetworkType.CONNECTED, w.constraints.requiredNetworkType)
         assertEquals(Input(epoch(), CAUSE_TICK, 0), input(w.id))
-        db.activeRunDao().delete("run_a")
-        awaitWork(CHECK_WORK) { it.none { w -> !w.state.isFinished } }
-        stored("run_b", B)
-        awaitWork(CHECK_WORK) { it.any { w -> !w.state.isFinished } }
-        // Cold start: a run is stored, no check is scheduled (lost with the last process).
+        // Cold start without one (an update from a version that had it only during a run): loading the connection brings it.
         wm.cancelUniqueWork(CHECK_WORK).result.get()
         restart()
-        awaitWork(CHECK_WORK) { it.any { w -> !w.state.isFinished } }
-        // A switch to another server clears the stored runs, and with them the check.
+        assertEquals(Input(epoch(), CAUSE_TICK, 0), input(live(CHECK_WORK).single().id))
+        // Another server: its own check.
         container.connect(Credentials("https://b.example/", "key-b"))
         Wake.idle()
+        assertEquals(Input(epoch(), CAUSE_TICK, 0), input(live(CHECK_WORK).single().id))
+        // A switch that failed leaves no connection, so no check.
+        container.afterSwitchMarker = { throw IOException("disk full") }
+        runCatching { container.connect(Credentials(url(), "key")) }
+        Wake.idle()
+        assertNull("stimulus: disconnected", container.connected())
         assertTrue(live(CHECK_WORK).isEmpty())
     }
 
@@ -912,9 +924,6 @@ class WakeWorkerTest {
         on("run_a", A, "completed")
         push() // an old job, queued
         val old = live().single().id
-        // The collector's request for the stored run is handled first, so the old recover is the gate's first arrival.
-        awaitWork(CHECK_WORK) { it.any { w -> !w.state.isFinished } }
-        Wake.idle()
         // Every lane step is held. An old recover is at the head while the key changes and the new push lands.
         val gate = LaneGate { true }
         Wake.recover(app)
@@ -986,22 +995,6 @@ class WakeWorkerTest {
     }
 
     @Test
-    fun aTransientEmptyReadIsCorrectedByTheNextEmission() = runTest {
-        stored("run_a")
-        awaitWork(CHECK_WORK) { it.any { w -> !w.state.isFinished } }
-        Wake.idle()
-        // The lane reads the table empty for an instant and cancels the timer; the observer never saw it empty.
-        Wake.post(app, WakeRequest.Reconcile { false })
-        Wake.idle()
-        assertTrue(live(CHECK_WORK).isEmpty())
-        // The run is written again: the observer's value is unchanged (true), its emission still reconciles.
-        db.activeRunDao().upsert(ActiveRunEntity("run_a", A, 3L, "running", 1L))
-        awaitWork(CHECK_WORK) { it.any { w -> !w.state.isFinished } }
-        Wake.idle()
-        assertEquals("the timer is back, with no push", Input(epoch(), CAUSE_TICK, 0), input(live(CHECK_WORK).single().id))
-    }
-
-    @Test
     fun anOlderMarkClearedByANewConnectionsJobIsNoConsumedPush() = runTest {
         stored("run_a")
         on("run_a", A, "running")
@@ -1031,18 +1024,10 @@ class WakeWorkerTest {
 
     @Test
     fun aFailedPeriodicInstallIsNotRememberedAsApplied() = runTest {
-        stored("run_a")
-        awaitWork(CHECK_WORK) { it.any { w -> !w.state.isFinished } }
-        // The only producer of reconciles, the container's collector, stops here (its scope ends and is joined), so
-        // nothing but this test posts until the fresh collector below; the row, the epoch and the lane's memory stay.
-        real { container.scope.coroutineContext[Job]!!.cancelAndJoin() }
-        Wake.idle()
-        // The timer is removed (through the lane, so its memory says "removed"; a removal behind the lane's back would
-        // leave it remembering "installed" and skip the install this test is about).
+        // Removed through the lane, so its memory says "removed": behind its back it would remember "installed" and skip.
         Wake.post(app, WakeRequest.Reconcile { false })
         Wake.idle()
         assertTrue(live(CHECK_WORK).isEmpty())
-        // Its install fails twice: this is the only request while the hook throws.
         var failures = 2
         Wake.beforeInstall = { if (failures-- > 0) throw IllegalStateException("database full") }
         Wake.post(app, WakeRequest.Reconcile { true })
@@ -1050,10 +1035,7 @@ class WakeWorkerTest {
         Wake.beforeInstall = {}
         assertEquals("both tries failed", 0, failures)
         assertTrue("not installed", live(CHECK_WORK).isEmpty())
-        // A fresh collector on the same database: its first emission carries the same decision (runs stored), and the
-        // lane must not treat the failed install as applied.
-        newContainer()
-        awaitWork(CHECK_WORK) { it.any { w -> !w.state.isFinished } }
+        Wake.post(app, WakeRequest.Reconcile { true }) // the same decision again
         Wake.idle()
         assertEquals(Input(epoch(), CAUSE_TICK, 0), input(live(CHECK_WORK).single().id))
     }
@@ -1070,14 +1052,11 @@ class WakeWorkerTest {
     }
 
     @Test
-    fun aStaleCollectorDecisionLastStillLeavesTheNewEpochsCheck() = runTest {
+    fun aRequestPostedUnderTheOldEpochLeavesTheNewEpochsCheck() = runTest {
         stored("run_a")
-        awaitWork(CHECK_WORK) { it.any { w -> !w.state.isFinished } }
-        Wake.idle()
-        // The collector's request is held at the lane while the key changes (the run is kept). The held request
-        // decides from what is current when it runs, not when it was posted.
+        // Held at the lane while the key changes (the run is kept): it decides from what is current when it runs.
         val gate = LaneGate { it is WakeRequest.Reconcile }
-        Wake.post(app, WakeRequest.Reconcile { db.activeRunDao().any() })
+        Wake.post(app, WakeRequest.Reconcile { container.connected() != null })
         gate.next()
         container.connect(Credentials(url(), "key-2"))
         gate.release()
@@ -1097,24 +1076,6 @@ class WakeWorkerTest {
         runJob()
         assertEquals(listOf("run_a"), statusReads())
         assertEquals(listOf("Bearer key-2"), auth.distinct())
-    }
-
-    @Test
-    fun aStalePublicationCancelLastStillLeavesTheCheck() = runTest {
-        assertTrue(live(CHECK_WORK).isEmpty())
-        // Publication's reconcile is held at the lane while no run is stored; a run is inserted meanwhile. The held
-        // request reads the stored runs when it runs, so it installs the timer itself (before the collector's own).
-        val gate = LaneGate { it is WakeRequest.Reconcile }
-        container.connect(Credentials(url(), "key-2"))
-        gate.next()
-        stored("run_a")
-        gate.release()
-        gate.next() // the collector's: the held one is done
-        assertEquals(Input(epoch(), CAUSE_TICK, 0), input(live(CHECK_WORK).single().id))
-        gate.release()
-        Wake.idle()
-        Wake.laneStep = {}
-        assertEquals(Input(epoch(), CAUSE_TICK, 0), input(live(CHECK_WORK).single().id))
     }
 
     @Test

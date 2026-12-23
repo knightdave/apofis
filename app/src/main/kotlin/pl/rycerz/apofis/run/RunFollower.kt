@@ -706,6 +706,8 @@ class RunFollower(
                         // Each page request's success is recorded as it returns, before mapping, the database phase and the drain.
                         repo.syncMessages(key, onResponse = { recordKey(accepted = true) }, afterCommit = { handOff(settled) }) { rows ->
                             settled = write(status, buildTranscript(rows), verified)
+                            // This end is told, or needs no telling (a stop); of a run the server forgot, only the rows can tell.
+                            if (settled && status != null) rows.maxOfOrNull { it.timestamp }?.let { db.sessionDao().setTold(key, it) }
                             wrote = true
                         }
                     } catch (e: ApiError) {
@@ -723,7 +725,12 @@ class RunFollower(
                     if (wrote) return true
                 }
                 withContext(NonCancellable) {
-                    val settled = withRepositoryLock { db.withTransaction { write(status, items = null, verified) } }
+                    val settled = withRepositoryLock {
+                        db.withTransaction {
+                            // Told without its rows, so without their time: the next list is this chat's new baseline.
+                            write(status, items = null, verified).also { if (it && status != null) db.sessionDao().forgetTold(key) }
+                        }
+                    }
                     handOff(settled) // reached only when the transaction returned normally
                 }
                 return true

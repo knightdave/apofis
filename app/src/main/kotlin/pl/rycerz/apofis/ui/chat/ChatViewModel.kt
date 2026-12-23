@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -325,6 +326,10 @@ class ChatViewModel(
         viewModelScope.launch {
             combine(repo.refreshed, repo.session(sessionKey).map { it?.stale == true }.distinctUntilChanged()) { _, _ -> }
                 .collect { onOpened() }
+        }
+        // While the app looks for what other programs wrote: only a chat still stale, whose last fetch failed, is fetched again.
+        viewModelScope.launch {
+            repo.looked.drop(1).collect { if (repo.session(sessionKey).first()?.stale == true) onOpened() }
         }
         // The answer buffer follows the clarify request the live run displays.
         viewModelScope.launch {

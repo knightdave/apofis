@@ -10,7 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 /** Cache of the server transcript plus the user's unsent messages. */
 @Database(
     entities = [SessionEntity::class, MessageEntity::class, PendingSendEntity::class, ActiveRunEntity::class, ReplyOutcomeEntity::class, NoticeOutboxEntity::class, NoticeStateEntity::class, ImageBindingEntity::class, AgentFileEntity::class, ArchivedOtherEntity::class],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -99,8 +99,15 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
     }
 }
 
+/** Version 7 adds the time up to which a chat was told; null, so the next list is the baseline and nothing old is told. */
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `SessionEntity` ADD COLUMN `toldAt` REAL")
+    }
+}
+
 /** Every migration, oldest first: an upgrade from any released version keeps unsent work and runs. */
-val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+val ALL_MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
 
 /** The app's database as users get it; no destructive fallback, so a missing migration fails instead of wiping data. */
 fun openAppDatabase(context: Context, name: String = "apofis.db", migrations: Array<Migration> = ALL_MIGRATIONS): AppDatabase =

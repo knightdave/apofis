@@ -61,6 +61,9 @@ internal val LISTING_TABLES = arrayOf(
     "ImageBindingEntity", "AgentFileEntity", "NoticeOutboxEntity", "NoticeStateEntity",
 )
 
+/** Chats this phone has a run in, or a message on its way to one: that run's end tells about them. */
+private const val BUSY = "SELECT sessionKey FROM ActiveRunEntity UNION SELECT sessionKey FROM PendingSendEntity WHERE state != 'failed'"
+
 /** One row of the drawer's list and whether PRISTINE holds for it, from the same SELECT. */
 data class SessionListing(@Embedded val session: SessionEntity, val pristine: Boolean)
 
@@ -91,6 +94,27 @@ interface SessionDao {
 
     @Query("UPDATE SessionEntity SET existsOnServer = 1, title = :title WHERE `key` = :key")
     suspend fun setCreated(key: String, title: String?)
+
+    /** True once a list of this server was stored: only then can a chat be new. */
+    @Query("SELECT EXISTS(SELECT 1 FROM SessionEntity WHERE toldAt IS NOT NULL)")
+    suspend fun listed(): Boolean
+
+    /** The listed chats that moved after the time they were told up to, the longest unmoved first; none that is [BUSY]. */
+    @Query(
+        "SELECT * FROM SessionEntity WHERE existsOnServer = 1 AND hidden = 0 AND archived = 0 AND lastActiveAt > toldAt" +
+            " AND `key` NOT IN (" + BUSY + ") ORDER BY lastActiveAt",
+    )
+    suspend fun untold(): List<SessionEntity>
+
+    @Query(BUSY)
+    suspend fun busyKeys(): List<String>
+
+    /** Never moves back, and never starts: a chat no stored list had yet gets its baseline from the next one. */
+    @Query("UPDATE SessionEntity SET toldAt = :at WHERE `key` = :key AND toldAt < :at")
+    suspend fun setTold(key: String, at: Double)
+
+    @Query("UPDATE SessionEntity SET toldAt = NULL WHERE `key` = :key")
+    suspend fun forgetTold(key: String)
 
     /** The models this phone's chats were set to, each once, by the latest activity of a chat that has it. */
     @Query(
@@ -316,9 +340,6 @@ interface ActiveRunDao {
 
     @Query("SELECT * FROM ActiveRunEntity ORDER BY startedAt")
     suspend fun all(): List<ActiveRunEntity>
-
-    @Query("SELECT EXISTS(SELECT 1 FROM ActiveRunEntity)")
-    fun observeAny(): Flow<Boolean>
 
     @Query("SELECT EXISTS(SELECT 1 FROM ActiveRunEntity)")
     suspend fun any(): Boolean

@@ -19,10 +19,12 @@ import androidx.work.workDataOf
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.runBlocking
 import pl.rycerz.apofis.connectionEpoch
 
-/** While a stored run is unfinished, follow-up checks come this many seconds after the check before, at most three. */
+/**
+ * While a stored run is unfinished, or another program's reply goes on, follow-up checks come this many seconds after the
+ * check before, at most three.
+ */
 val RECHECK_DELAYS_S = intArrayOf(10, 30, 90)
 const val MAX_RUNS_PER_CHECK = 8
 
@@ -88,23 +90,24 @@ internal sealed interface WakeRequest {
     data object Tick : WakeRequest
     /** Follow-up [n] of the sequence, asked by the job [from] at its end; dropped once [from] was replaced. */
     data class FollowUp(val n: Int, val from: UUID) : WakeRequest
-    /** The periodic check, from whether runs are stored when the lane gets to it. */
-    class Reconcile(val runsStored: suspend () -> Boolean) : WakeRequest
+    /** The periodic check, from whether the app is connected when the lane gets to it. */
+    class Reconcile(val connected: () -> Boolean) : WakeRequest
 }
 
 /**
  * The sink of delivered pushes. A push carries nothing this app reads: its one effect is the stored mark "a wake is
- * pending for this epoch" and a request for the one wake job, which checks this phone's own outbox and stored runs.
+ * pending for this epoch" and a request for the one wake job, which checks this phone's outbox and stored runs and looks
+ * at the server's newest chats.
  *
  * Every scheduling request goes through one serial lane. In one step the lane reads the current epoch, the mark and
- * (for the periodic check) whether runs are stored, and submits for that state, waiting for WorkManager's answer. So a
- * request formed under an old connection, or by a job already replaced, can only submit for the current state. A
+ * (for the periodic check) whether the app is connected, and submits for that state, waiting for WorkManager's answer.
+ * So a request formed under an old connection, or by a job already replaced, can only submit for the current state. A
  * pending mark always wins: it gets an immediate, expedited job with a fresh follow-up budget, whatever the cause.
  */
 object Wake : PushSink {
     private val lane = Executors.newSingleThreadExecutor { Thread(it, "apofis-wake").apply { isDaemon = true } }
 
-    // The periodic decision (epoch, runs stored) the lane applied last; lane only. Nothing else changes that work.
+    // The periodic decision (epoch, connected) the lane applied last; lane only. Nothing else changes that work.
     private var periodicApplied: Pair<Long, Boolean>? = null
 
     /** Test-only: a new process (the lane's memory of what it applied is gone). */
@@ -136,7 +139,7 @@ object Wake : PushSink {
         val epoch = connectionEpoch(c)
         when (r) {
             is WakeRequest.Reconcile -> {
-                val decision = epoch to runBlocking { r.runsStored() }
+                val decision = epoch to r.connected()
                 if (decision == periodicApplied) return
                 if (reconcile(wm, decision)) periodicApplied = decision
             }
@@ -158,11 +161,11 @@ object Wake : PushSink {
 
     /** Installs (UPDATE: the running schedule is kept and takes the epoch) or cancels the periodic check; true when done. */
     private fun reconcile(wm: WorkManager, decision: Pair<Long, Boolean>): Boolean {
-        val (epoch, runsStored) = decision
-        if (!runsStored) return install { wm.cancelUniqueWork(CHECK_WORK) }
+        val (epoch, connected) = decision
+        if (!connected) return install { wm.cancelUniqueWork(CHECK_WORK) }
         val periodic = PeriodicWorkRequestBuilder<WakeWorker>(15, TimeUnit.MINUTES)
             .setInitialDelay(15, TimeUnit.MINUTES)
-            .setConstraints(connected)
+            .setConstraints(networked)
             .setInputData(workDataOf(EPOCH to epoch, CAUSE to CAUSE_TICK))
             .build()
         return install { wm.enqueueUniquePeriodicWork(CHECK_WORK, ExistingPeriodicWorkPolicy.UPDATE, periodic) }
@@ -174,7 +177,7 @@ object Wake : PushSink {
                 if (expedited) setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 if (delayS > 0) setInitialDelay(delayS.toLong(), TimeUnit.SECONDS)
             }
-            .setConstraints(connected)
+            .setConstraints(networked)
             .setInputData(input)
             .build()
 
@@ -195,4 +198,4 @@ object Wake : PushSink {
     }
 }
 
-private val connected = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+private val networked = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()

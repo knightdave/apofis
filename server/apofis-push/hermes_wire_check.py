@@ -1,5 +1,5 @@
 """Opt-in named check (Task 1 Step 5): the README's hook command, rendered for a throwaway home, run
-through Hermes' own shell-hook runner (agent.shell_hooks.run_once) for both events.
+through Hermes' own shell-hook runner (agent.shell_hooks.run_once) for each of its events.
 
 Run with the Python environment of the installation under test:
   "${HERMES_HOME:-$HOME/.hermes}/hermes-agent/venv/bin/python" -I -B server/apofis-push/hermes_wire_check.py [--keep]
@@ -57,16 +57,17 @@ EVENTS = [
                         "platform": "api_server"}, "finished"),
     ("on_human_input_request", {"kind": "approval", "request_id": "r", "session_id": APP, "session_key": "",
                                 "platform": "api_server", "prompt": ""}, "needs_input"),
+    ("on_session_open", {"session_id": APP, "platform": "api_server", "reason": "cron_delivery"}, "posted"),
 ]
 
 
 def readme_command():
-    """The one command the README installs: identical in all four places (two hooks, two approvals)."""
+    """The one command the README installs: identical in all six places (three hooks, three approvals)."""
     with open(os.path.join(HERE, "README.md"), encoding="utf-8") as f:
         text = f.read()
     yaml_cmds = re.findall(r'- command: "([^"]+)"', text)
     json_cmds = re.findall(r'"command": "([^"]+)"', text)
-    assert len(yaml_cmds) == 2 and len(json_cmds) == 2 and len(set(yaml_cmds + json_cmds)) == 1, \
+    assert len(yaml_cmds) == 3 and len(json_cmds) == 3 and len(set(yaml_cmds + json_cmds)) == 1, \
         (yaml_cmds, json_cmds)
     cmd = yaml_cmds[0]
     assert cmd == "python3 -I %s hook %s" % (INSTALLED, RELEASE_OPTS), cmd

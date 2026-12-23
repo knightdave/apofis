@@ -797,6 +797,35 @@ class ChatViewModelTest {
         assertEquals(2, requests.count { it.target.startsWith(MESSAGES) })
     }
 
+    /** The look every few seconds: it repairs a chat whose fetch failed, and it takes no warning of anything else away. */
+    @Test
+    fun aLookFetchesAgainWhatFailedAndKeepsAnotherWarning() = runTest {
+        val main = ownMain()
+        addSession(onServer = true, stale = true)
+        db.sessionDao().upsert(db.sessionDao().get(KEY)!!.copy(toldAt = 2.0)) // a list was stored before
+        routes[MESSAGES] = json("{}", 500)
+        val vm = vm()
+        vm.await { it.status == StatusLine.SERVER_ERROR }
+        routes[MESSAGES] = json(serverRows)
+        routes["/api/sessions"] = json(
+            """{"object":"list","data":[{"id":"$KEY","source":"api_server","title":"Plans","pinned":false,"archived":false,""" +
+                """"hidden":false,"started_at":1.0,"last_active":2.0,"message_count":2,"preview":"p"}],"has_more":false}""",
+        )
+        assertTrue(connected.repo.refreshNewest())
+        vm.await { it.status == StatusLine.IDLE && it.items.any { i -> i.key == "r11" } }
+
+        routes[STATUS] = status("running")
+        routes["/v1/runs/$RUN/stop"] = json("{}", 500)
+        db.activeRunDao().upsert(ActiveRunEntity(RUN, KEY, null, "running", 1L))
+        vm.onStopClick(RUN)
+        vm.await { it.status == StatusLine.SERVER_ERROR }
+        val opened = vm.opening
+        assertTrue(connected.repo.refreshNewest())
+        drainMain(main)
+        assertSame("nothing to repair, so no open that would clear the stop's failure", opened, vm.opening)
+        assertEquals(StatusLine.SERVER_ERROR, vm.state.value.status)
+    }
+
     @Test
     fun shownChatMarkedStaleIsFetchedWithoutReopening() = runTest {
         addSession(onServer = true)

@@ -134,6 +134,7 @@ class MigrationTest {
             3 to arrayOf(MIGRATION_1_2, MIGRATION_2_3),
             4 to arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4),
             5 to arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5),
+            6 to arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6),
         )
         for ((version, chain) in chains) {
             create(version)
@@ -332,7 +333,8 @@ class MigrationTest {
         assertEquals(listOf(2, 1, 1, 1, 1, 1, 1, 1), before.values.map { it.size }) // the seed reached every table
         val db = openAppDatabase(app, NAME)
         try {
-            assertEquals(before, v4Rows { sql -> db.openHelper.readableDatabase.query(sql) })
+            // Every value as it was; the column a later version added is null.
+            assertEquals(before, v4Rows { sql -> db.openHelper.readableDatabase.query(sql) }.mapValues { (_, rows) -> rows.map { it - ("toldAt" to null) } })
             val dao = db.sessionDao()
             assertEquals(session("apofis-a").copy(title = "Chat", messageCount = 1, model = "m1", provider = "p1", reasoning = "high", fast = true), dao.get("apofis-a"))
             assertEquals(session("apofis-n").copy(startedAt = 2.0, existsOnServer = false, createStarted = true), dao.get("apofis-n"))

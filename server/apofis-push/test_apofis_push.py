@@ -463,8 +463,8 @@ class ReadmeProcedureTest(unittest.TestCase):
     against each install and rollback state; each must print ok exactly when the state is done."""
     C = "python3 -I /path/to/hermes-home/agent-hooks/apofis_push.py hook --allow-origin https://ntfy.sh"
     OTHER = 'model: x\nhooks:\n  on_session_start:\n    - command: "other"\n      timeout: 5\n'
-    OURS = ('  on_session_end:\n    - command: "%s"\n      timeout: 5\n'
-            '  on_human_input_request:\n    - command: "%s"\n      timeout: 5\n') % (C, C)
+    EVENTS = ("on_session_end", "on_human_input_request", "on_session_open")
+    OURS = "".join('  %s:\n    - command: "%s"\n      timeout: 5\n' % e for e in zip(EVENTS, (C,) * 3))
 
     @classmethod
     def setUpClass(cls):
@@ -494,7 +494,7 @@ class ReadmeProcedureTest(unittest.TestCase):
 
     def allowlist(self, ours=True, other=False):
         a = [{"event": "pre_tool_call", "command": "other"}] if other else []
-        a += [{"event": e, "command": self.C} for e in ("on_session_end", "on_human_input_request")] if ours else []
+        a += [{"event": e, "command": self.C} for e in self.EVENTS] if ours else []
         return json.dumps({"approvals": a}, indent=2, sort_keys=True)
 
     def ok(self, i):
@@ -674,8 +674,9 @@ class StartupTest(unittest.TestCase):
     def test_send_only_contract_bodies(self):
         fx = Fixture(self)
         opener = FakeOpener()
-        code, _ = fx.run(["send", "--session", "", "--kind", "finished", "--state-db", fx.db, *ORIGIN], opener=opener)
-        self.assertEqual(code, 2)
+        for kind in ("finished", "posted"):
+            code, _ = fx.run(["send", "--session", "", "--kind", kind, "--state-db", fx.db, *ORIGIN], opener=opener)
+            self.assertEqual(code, 2)
         self.assertEqual(opener.calls, [])
         self.assertEqual(os.listdir(fx.state), [])
 
@@ -716,6 +717,11 @@ class HookParentTest(unittest.TestCase):
             (payload("on_human_input_request", APP, kind="approval", platform="discord"), None),
             (payload("on_human_input_request", APP, kind="sudo", platform="api_server"), None),
             (payload("on_human_input_request", APP, kind="future-kind", platform="api_server"), None),
+            (payload("on_session_open", APP, reason="cron_delivery", platform="api_server"), (APP, "posted")),
+            (payload("on_session_open", "", reason="cron_delivery", platform="api_server"), None),
+            (payload("on_session_open", APP, reason="cron_delivery", platform=""), None),
+            (payload("on_session_open", APP, reason="create", platform="api_server"), None),
+            (payload("on_session_open", APP, reason="resume", platform="cli"), None),
             (payload("pre_tool_call", APP, platform="api_server"), None),
         ]
         for i, (data, want) in enumerate(cases):

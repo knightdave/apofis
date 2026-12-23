@@ -62,7 +62,7 @@ DB_BUSY = 0.5  # SQLite busy timeout
 LOG_MAX = 256 * 1024
 LOG_KEEP = 128 * 1024
 LOG_LOCK_WAIT = 1.0
-HOOKS = {"finished": "on_session_end", "needs_input": "on_human_input_request"}
+HOOKS = {"finished": "on_session_end", "needs_input": "on_human_input_request", "posted": "on_session_open"}
 CHILD_ENV = ("HERMES_HOME", "PATH", "SSL_CERT_FILE", "LANG")
 VALUE_OPTS = {"--allow-origin", "--allow-http-origin", "--state-db", "--log", "--timeout", "--delay",
               "--only-install", "--cafile", "--session", "--kind", "--slot-fd"}
@@ -134,7 +134,7 @@ def parse_args(argv: list[str]) -> dict:
         raise Usage
     if o["cmd"] == "send":
         # Only bodies inside the contract: an anonymous wake exists only for needs_input.
-        if o.get("--kind") not in HOOKS or "--session" not in o or (o["--kind"] == "finished" and not o["--session"]):
+        if o.get("--kind") not in HOOKS or "--session" not in o or (o["--kind"] != "needs_input" and not o["--session"]):
             raise Usage
         o["slot_fd"] = int(o["--slot-fd"]) if "--slot-fd" in o else None
     elif SEND_ONLY & set(o):
@@ -218,6 +218,9 @@ def hook_target(event: dict) -> tuple[str, str] | None:
             return sid, "needs_input"
         if kind == "clarify" and sid:
             return sid, "needs_input"
+    elif name == "on_session_open":  # a scheduled job's result, posted as a new chat; no turn ends for it
+        if sid and platform == "api_server" and extra.get("reason") == "cron_delivery":
+            return sid, "posted"
     return None
 
 
