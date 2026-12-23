@@ -1,6 +1,5 @@
 package pl.rycerz.apofis.ui.chat
 
-import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -22,42 +21,26 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import androidx.room.Room
-import androidx.test.core.app.ApplicationProvider
 import java.time.ZoneOffset
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
-import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
-import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -71,25 +54,19 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import pl.rycerz.apofis.Connected
-import pl.rycerz.apofis.api.HermesApi
+import pl.rycerz.apofis.LocalChat
+import pl.rycerz.apofis.plansChat
+import pl.rycerz.apofis.send
 import pl.rycerz.apofis.api.PendingControl
 import org.json.JSONObject
 import pl.rycerz.apofis.chat.Answer
 import pl.rycerz.apofis.chat.ComposeError
-import pl.rycerz.apofis.chat.Composer
 import pl.rycerz.apofis.chat.Question
 import pl.rycerz.apofis.chat.UserMessage
 import pl.rycerz.apofis.db.ActiveRunEntity
-import pl.rycerz.apofis.db.AppDatabase
-import pl.rycerz.apofis.db.SessionEntity
 import pl.rycerz.apofis.run.Connection
 import pl.rycerz.apofis.run.LiveReply
-import pl.rycerz.apofis.run.RunFollower
-import pl.rycerz.apofis.settings.Credentials
 import pl.rycerz.apofis.settings.ThemeMode
-import pl.rycerz.apofis.sync.ChatRepository
-import pl.rycerz.apofis.sync.SendQueue
 import pl.rycerz.apofis.ui.FIXED_NOW
 import pl.rycerz.apofis.ui.FIXED_TODAY
 import pl.rycerz.apofis.ui.shot
@@ -112,15 +89,13 @@ class ClarifyComposerTest {
     @get:Rule
     val rule = createComposeRule()
 
-    private lateinit var server: MockWebServer
-    private lateinit var db: AppDatabase
-    private lateinit var connected: Connected
-    private lateinit var follower: RunFollower
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val routes = ConcurrentHashMap<String, (RecordedRequest) -> MockResponse>()
-    private val requests = CopyOnWriteArrayList<RecordedRequest>()
-    private val stores = CopyOnWriteArrayList<ViewModelStore>()
-    private val chats = CopyOnWriteArrayList<ChatViewModel>()
+    @get:Rule(order = 0)
+    val chat = LocalChat()
+    private val routes = chat.routes
+    private val requests = chat.requests
+    private val db get() = chat.db
+    private val connected get() = chat.connected
+    private val follower get() = chat.follower
     private val holds = CopyOnWriteArrayList<CompletableFuture<() -> MockResponse>>()
     private val frames = LinkedBlockingQueue<Pair<String, String?>>() // an event's body and the pending_controls from it on
     private val seq = AtomicLong(0)
@@ -132,40 +107,15 @@ class ClarifyComposerTest {
     @Before
     fun setUp() {
         rule.mainClock.autoAdvance = false
-        Dispatchers.setMain(UnconfinedTestDispatcher())
-        server = MockWebServer()
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                requests += request
-                return routes["${request.method} ${request.target.substringBefore('?')}"]?.invoke(request) ?: MockResponse.Builder().code(500).build()
-            }
-        }
-        server.start()
-        db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).allowMainThreadQueries().build()
-        val api = HermesApi(server.url("/").toString(), "secret-key")
-        lateinit var f: RunFollower
-        val queue = SendQueue(api, db, { s, r -> f.onRunStarted(s, r) }, System::currentTimeMillis, readImage = { ByteArray(10) }, imageSize = { 10L })
-        val repo = ChatRepository(api, db, System::currentTimeMillis, queue)
-        f = RunFollower(api, db, repo, scope, delayMs = { delay(minOf(it, 20L)) })
-        follower = f
-        val composer = Composer(CoroutineScope(SupervisorJob(scope.coroutineContext.job) + Dispatchers.IO))
-        connected = Connected(Credentials(server.url("/").toString(), "secret-key"), api, db, repo, queue, f, AtomicBoolean(true), scope, composer)
         routes["POST /v1/runs/$RUN/clarify"] = { onClarify(it) }
         routes["POST /v1/runs/$RUN/stop"] = json(200, """{"run_id":"$RUN","status":"stopping"}""")
     }
 
+    /** Before the rule ends the world: every held answer goes, and every open event stream ends its run. */
     @After
-    fun tearDown() {
+    fun release() {
         holds.forEach { it.complete { MockResponse.Builder().code(500).build() } }
         repeat(4) { frames.put("id: 999\ndata: {\"event\":\"run.completed\",\"seq\":999}\n\n" to null) }
-        val jobs = chats.map { it.viewModelScope.coroutineContext.job }
-        stores.forEach { it.clear() }
-        runBlocking { withTimeout(60_000) { jobs.joinAll() } }
-        follower.pauseAll()
-        runBlocking { withTimeout(60_000) { scope.coroutineContext.job.cancelAndJoin() } }
-        db.close()
-        server.close()
-        Dispatchers.resetMain()
     }
 
     // ---- the stand-in server ----
@@ -215,16 +165,10 @@ class ClarifyComposerTest {
 
     // ---- the chat ----
 
-    private fun vm(): ChatViewModel {
-        val store = ViewModelStore().also { stores += it }
-        return ViewModelProvider.create(store, viewModelFactory { initializer { ChatViewModel(KEY, connected) } })[ChatViewModel::class].also { chats += it }
-    }
+    private fun vm(): ChatViewModel = chat.model(ChatViewModel::class) { ChatViewModel(KEY, connected) }
 
     private fun composer() = connected.composer.current(KEY)
     private suspend fun rows() = db.pendingSendDao().rows(KEY)
-
-    /** The screen's Send, for the run it shows. */
-    private fun ChatViewModel.send() = onSendClick(state.value.live?.runId, state.value.answer?.question)
 
     /** A user edit of the field as it is now, as the screen makes it. */
     private fun ChatViewModel.type(text: String) = onDraftChange(composer().let { it.answer?.text ?: it.draft }, text)
@@ -257,12 +201,7 @@ class ClarifyComposerTest {
         chat(pending, before).also { it.await { s -> s.composer == ComposerMode.ANSWER } }
 
     private suspend fun chat(pending: String, before: () -> Unit): ChatViewModel {
-        db.sessionDao().upsert(
-            SessionEntity(
-                key = KEY, currentId = KEY, lineageIds = "", title = "Plans", pinned = false, archived = false, startedAt = 1.0,
-                lastActiveAt = null, messageCount = 0, preview = null, stale = false, existsOnServer = false,
-            ),
-        )
+        db.sessionDao().upsert(plansChat(KEY))
         before()
         run(pending)
         return vm()

@@ -16,8 +16,10 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -37,7 +39,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.ChatItem
+import pl.rycerz.apofis.chat.ComposeError
 import pl.rycerz.apofis.chat.SendState
+import pl.rycerz.apofis.chat.UnsentText
 import pl.rycerz.apofis.chat.UserMessage
 import pl.rycerz.apofis.run.Connection
 import pl.rycerz.apofis.run.LiveReply
@@ -142,6 +146,35 @@ class MessagesUiTest {
             assertEquals(2, at.size)
             assertTrue("$at", at[0] > 0f && at[0] == at[1])
         }
+    }
+
+    @Test
+    fun eachConfirmationDialogActsOnWhatItAskedAboutAndItsOtherButtonOnlyCloses() {
+        val calls = ArrayList<String>()
+        val actions = object : ChatActions {
+            override fun onConfirmRetry(idempotencyKey: String) { calls += "send $idempotencyKey" }
+            override fun onDismissRetry(idempotencyKey: String) { calls += "close $idempotencyKey" }
+            override fun onConfirmCancel(idempotencyKey: String, mayHaveSentShown: Boolean) { calls += "remove $idempotencyKey" }
+            override fun onDismissCancel(idempotencyKey: String) { calls += "close $idempotencyKey" }
+            override fun onConfirmDiscard(id: Long) { calls += "discard $id" }
+            override fun onDismissDiscard() { calls += "close discard" }
+        }
+        val failed = UserMessage("p1", "big", false, FIXED_NOW, SendState.FAILED, idempotencyKey = "k1")
+        val chat = ChatUiState("s", "Chat", StatusLine.IDLE, listOf(failed), ComposerMode.SEND_DISABLED, "")
+        var ui by mutableStateOf(chat)
+        rule.setContent { Themed { ChatScreen(ui, actions, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY) } }
+        fun tap(label: String) = rule.onNode(hasText(label) and hasAnyAncestor(isDialog())).performClick()
+        for ((asked, confirm, close) in listOf(
+            Triple(chat.copy(confirmRetry = failed), "Send again", "Cancel"),
+            Triple(chat.copy(confirmCancel = "k1"), "Remove", "Keep"),
+            Triple(chat.copy(confirmDiscard = UnsentText(7, "lost", ComposeError.NOT_STORED)), "Discard", "Keep"),
+        )) {
+            ui = asked
+            rule.waitForIdle()
+            tap(close)
+            tap(confirm)
+        }
+        assertEquals(listOf("close k1", "send k1", "close k1", "remove k1", "close discard", "discard 7"), calls)
     }
 
     @Test

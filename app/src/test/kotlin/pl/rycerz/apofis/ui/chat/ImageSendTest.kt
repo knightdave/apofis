@@ -3,8 +3,6 @@ package pl.rycerz.apofis.ui.chat
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Paint
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
@@ -46,46 +44,26 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityOptionsCompat
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.ZoneOffset
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.job
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
-import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -93,8 +71,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.apofis.chat.Question
-import pl.rycerz.apofis.Connected
-import pl.rycerz.apofis.api.HermesApi
+import pl.rycerz.apofis.LocalChat
+import pl.rycerz.apofis.plansChat
+import pl.rycerz.apofis.send
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.ChatItem
 import pl.rycerz.apofis.chat.Composer
@@ -104,19 +83,13 @@ import pl.rycerz.apofis.chat.NoteKind
 import pl.rycerz.apofis.chat.SendState
 import pl.rycerz.apofis.chat.UserMessage
 import pl.rycerz.apofis.db.ActiveRunEntity
-import pl.rycerz.apofis.db.AppDatabase
 import pl.rycerz.apofis.db.PendingSendEntity
-import pl.rycerz.apofis.db.SessionEntity
 import pl.rycerz.apofis.images.Decoded
 import pl.rycerz.apofis.images.Encoded
 import pl.rycerz.apofis.images.ImageStore
 import pl.rycerz.apofis.run.Connection
 import pl.rycerz.apofis.run.LiveReply
-import pl.rycerz.apofis.run.RunFollower
-import pl.rycerz.apofis.settings.Credentials
 import pl.rycerz.apofis.settings.ThemeMode
-import pl.rycerz.apofis.sync.ChatRepository
-import pl.rycerz.apofis.sync.SendQueue
 import pl.rycerz.apofis.ui.FIXED_NOW
 import pl.rycerz.apofis.ui.FIXED_TODAY
 import pl.rycerz.apofis.ui.image.LocalImageOpen
@@ -124,6 +97,7 @@ import pl.rycerz.apofis.ui.image.LocalImageStore
 import pl.rycerz.apofis.ui.image.LocalThumbCache
 import pl.rycerz.apofis.ui.image.ThumbCache
 import pl.rycerz.apofis.ui.image.ViewerImage
+import pl.rycerz.apofis.ui.picture
 import pl.rycerz.apofis.ui.shot
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 
@@ -131,19 +105,6 @@ import pl.rycerz.apofis.ui.theme.ApofisTheme
 private fun digest(i: Int) = "%064x".format(i)
 
 private fun ready(n: Int, from: Int = 1) = List(n) { DraftImage(from + it.toLong(), digest(from + it)) }
-
-/** Four colored quarters and a white diagonal, so the crop shows. */
-private fun picture(w: Int, h: Int): Bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { b ->
-    val canvas = Canvas(b)
-    val paint = Paint()
-    listOf(0xFF1E88E5, 0xFFE53935, 0xFF43A047, 0xFFFDD835).forEachIndexed { i, color ->
-        paint.color = color.toInt()
-        canvas.drawRect((i % 2) * w / 2f, (i / 2) * h / 2f, (i % 2 + 1) * w / 2f, (i / 2 + 1) * h / 2f, paint)
-    }
-    paint.color = android.graphics.Color.WHITE
-    paint.strokeWidth = h / 20f
-    canvas.drawLine(0f, 0f, w.toFloat(), h.toFloat(), paint)
-}
 
 private fun jpeg(bitmap: Bitmap) = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
 
@@ -452,65 +413,24 @@ private const val RUN = "run_1"
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ImageSendViewModelTest {
     private val app = ApplicationProvider.getApplicationContext<Application>()
-    private lateinit var server: MockWebServer
-    private lateinit var db: AppDatabase
-    private lateinit var connected: Connected
-    private lateinit var follower: RunFollower
-    private lateinit var store: ImageStore
-    private lateinit var api: HermesApi
-    private lateinit var queue: SendQueue
-    private lateinit var repo: ChatRepository
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val routes = ConcurrentHashMap<String, (RecordedRequest) -> MockResponse>()
-    private val requests = java.util.concurrent.CopyOnWriteArrayList<RecordedRequest>()
-    private val vms = ViewModelStore()
-    private val created = ArrayList<ChatViewModel>()
-    private val release = CountDownLatch(1) // opened by the test only (in tearDown at the latest)
+    private val store = ImageStore(File(app.filesDir, "vm-images-${System.nanoTime()}"), System::currentTimeMillis)
+
+    @get:Rule
+    val chat = LocalChat(store) { convert(it) }
+    private val routes = chat.routes
+    private val requests = chat.requests
+    private val db get() = chat.db
+    private val connected get() = chat.connected
+    private val follower get() = chat.follower
+    private val release = chat.latch() // holds a followed run's stream until the test ends
     private val watchdog = java.util.concurrent.atomic.AtomicInteger() // held streams whose wait ran out: each fails the test
 
     @Volatile private var convert: suspend (Uri) -> Encoded = { Encoded.Ok(jpeg(picture(64, 48))) }
 
-    @Before
-    fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
-        server = MockWebServer()
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                requests += request
-                return routes[request.target.substringBefore('?')]?.invoke(request) ?: MockResponse.Builder().code(500).build()
-            }
-        }
-        server.start()
-        db = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java).allowMainThreadQueries().build()
-        store = ImageStore(File(app.filesDir, "vm-images-${System.nanoTime()}"), System::currentTimeMillis)
-        api = HermesApi(server.url("/").toString(), "secret-key")
-        lateinit var f: RunFollower
-        queue = SendQueue(api, db, { s, r -> f.onRunStarted(s, r) }, System::currentTimeMillis, readImage = store::read, imageSize = store::size)
-        repo = ChatRepository(api, db, System::currentTimeMillis, queue)
-        f = RunFollower(api, db, repo, scope, delayMs = { delay(minOf(it, 20L)) })
-        follower = f
-        connected = Connected(
-            Credentials(server.url("/").toString(), "secret-key"), api, db, repo, queue, f, AtomicBoolean(true), scope,
-            Composer(scope), 0, store, { convert(it) },
-        )
-    }
-
     @After
-    fun tearDown() {
-        release.countDown()
-        val jobs = created.map { it.viewModelScope.coroutineContext.job }
-        vms.clear()
-        runBlocking { withTimeout(60_000) { jobs.joinAll() } }
-        follower.pauseAll()
-        runBlocking { withTimeout(60_000) { scope.coroutineContext.job.cancelAndJoin() } }
-        db.close()
-        server.close()
-        Dispatchers.resetMain()
-        assertEquals("held streams whose watchdog fired", 0, watchdog.get())
-    }
+    fun noStreamTimedOut() = assertEquals("held streams whose watchdog fired", 0, watchdog.get())
 
-    private fun vm(): ChatViewModel = ViewModelProvider.create(vms, viewModelFactory { initializer { ChatViewModel(KEY, connected, kotlinx.coroutines.flow.flowOf(true)) } })
-        .get("vm${created.size}", ChatViewModel::class).also { created += it }
+    private fun vm(): ChatViewModel = chat.model(ChatViewModel::class) { ChatViewModel(KEY, connected, kotlinx.coroutines.flow.flowOf(true)) }
 
     private fun <T> wait(block: suspend () -> T): T = runBlocking { withTimeout(10_000) { block() } }
 
@@ -519,17 +439,7 @@ class ImageSendViewModelTest {
 
     private fun ChatViewModel.type(text: String) = onDraftChange(connected.composer.current(KEY).draft, text)
 
-    /** The screen's Send, for the run it shows. */
-    private fun ChatViewModel.send() = onSendClick(state.value.live?.runId, state.value.answer?.question)
-
-    private fun addSession() = wait {
-        db.sessionDao().upsert(
-            SessionEntity(
-                key = KEY, currentId = KEY, lineageIds = "", title = "Plans", pinned = false, archived = false, startedAt = 1.0,
-                lastActiveAt = null, messageCount = 0, preview = null, stale = false, existsOnServer = false,
-            ),
-        )
-    }
+    private fun addSession() = wait { db.sessionDao().upsert(plansChat(KEY)) }
 
     /** A ready draft photo whose file is in the store. */
     private fun readyPhoto(): String {

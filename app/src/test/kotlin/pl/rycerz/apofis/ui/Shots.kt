@@ -1,5 +1,8 @@
 package pl.rycerz.apofis.ui
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -50,6 +53,19 @@ fun ComposeContentTestRule.shot(name: String, mode: ThemeMode = ThemeMode.LIGHT,
 }
 
 private const val GOLDEN = "golden"
+
+/** A test picture: four colored quarters and a white diagonal, so crop, fit and orientation show. */
+fun picture(w: Int, h: Int): Bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { b ->
+    val canvas = Canvas(b)
+    val paint = Paint()
+    listOf(0xFF1E88E5, 0xFFE53935, 0xFF43A047, 0xFFFDD835).forEachIndexed { i, color ->
+        paint.color = color.toInt()
+        canvas.drawRect((i % 2) * w / 2f, (i / 2) * h / 2f, (i % 2 + 1) * w / 2f, (i / 2 + 1) * h / 2f, paint)
+    }
+    paint.color = android.graphics.Color.WHITE
+    paint.strokeWidth = h / 20f
+    canvas.drawLine(0f, 0f, w.toFloat(), h.toFloat(), paint)
+}
 
 /**
  * Captures every window after [act], so dialogs and bottom sheets are in the image. The rule owns the activity, the composition and

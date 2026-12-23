@@ -345,6 +345,13 @@ class ChatRepositorySyncTest {
         val replies = repo.transcript("apofis-s").first().filterIsInstance<AssistantReply>()
         assertEquals(listOf("r2", "r4"), replies.map { it.key })
         assertEquals(listOf(ReplyOutcome.INTERRUPTED, null), replies.map { it.outcome })
+
+        // A row of no reply (the notice): the reply before it. A row that is not stored: the last reply.
+        db.sessionDao().deleteReplyOutcomes("apofis-s")
+        db.replyOutcomeDao().upsert(ReplyOutcomeEntity("apofis-s", 3L, "failed", null))
+        db.replyOutcomeDao().upsert(ReplyOutcomeEntity("apofis-s", 99L, "stopped", null))
+        val moved = repo.transcript("apofis-s").first().filterIsInstance<AssistantReply>()
+        assertEquals(listOf(ReplyOutcome.FAILED, ReplyOutcome.STOPPED), moved.map { it.outcome })
     }
 
     @Test

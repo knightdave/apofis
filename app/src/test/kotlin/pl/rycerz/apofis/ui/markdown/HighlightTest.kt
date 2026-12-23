@@ -53,6 +53,9 @@ class HighlightTest {
         assertEquals(listOf("'O\\'Brien'" to S, "echo" to K), marks("n=\$'O\\'Brien'; echo ok", Lang.SHELL))
         assertEquals(listOf("let" to K, "r\"C:\\\"" to S, "// c" to C), marks("let p = r\"C:\\\"; // c", Lang.RUST))
         assertEquals(listOf("if" to K, "return" to K, "true" to K), marks("if (/^https?:\\/\\//.test(url)) return true;", Lang.JAVASCRIPT))
+        assertEquals(listOf("var" to K, "r'C:\\'" to S, "// c" to C), marks("var p = r'C:\\'; // c", Lang.DART))
+        assertEquals(listOf("var" to K, "@\"C:\\\"" to S, "// c" to C), marks("var p = @\"C:\\\"; // c", Lang.CSHARP))
+        assertEquals(listOf("'\"'" to S, "// c" to C), marks("f::<'a>('\"'); // c", Lang.RUST))
         for (lang in Lang.entries) {
             val open = marks("x = \"open\nreturn 1", lang)
             assertTrue("$lang: an unclosed string ends at its line", ("1" to N) in open)
