@@ -307,6 +307,16 @@ class ChromeLayoutTest {
         assertTrue("a whole Send above the keyboard: $send", send.height >= px(48) - 0.5f && send.bottom <= keyboardTop + 0.5f)
     }
 
+    /** On its side the keyboard can take the whole window: with no room at all nothing may fail, and everything is back after. */
+    @Test
+    @Config(qualifiers = "w760dp-h360dp-land-xhdpi")
+    fun aKeyboardOverTheWholeWindowIsSurvived() {
+        show(withDraft(chat(failed), 1))
+        insets(ime = 720)
+        insets()
+        assertTrue(bounds(hasTestTag("composer.send")).height >= px(48) - 0.5f)
+    }
+
     @Test
     fun theExpandedEditorStaysBelowTheBarAndAboveTheKeyboard() {
         show(withDraft(chat(failed), 3))

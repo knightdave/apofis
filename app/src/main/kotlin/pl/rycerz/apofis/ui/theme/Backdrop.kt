@@ -157,7 +157,8 @@ private class GlassNode(var state: BackdropState?, var shape: Shape, var fill: C
         }
         drawOutline(outline, fill)
         val stroke = 1.dp.toPx()
-        inset(stroke / 2) { drawOutline(shape.createOutline(size, layoutDirection, this), border, style = Stroke(stroke)) }
+        // A keyboard over the whole window leaves no height, and an inset into less than nothing throws.
+        if (size.minDimension > stroke) inset(stroke / 2) { drawOutline(shape.createOutline(size, layoutDirection, this), border, style = Stroke(stroke)) }
         drawContent()
     }
 }
