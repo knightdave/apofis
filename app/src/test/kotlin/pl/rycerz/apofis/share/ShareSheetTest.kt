@@ -13,8 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ComposeUiTestConfig
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
-import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.junit4.v2.createComposeRule as createQueuedComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -111,12 +110,10 @@ internal const val SHARED_B = "apofis-b"
 /**
  * The app's chat route over [TemporaryFixture]'s database and server, through a real container connected to it: as
  * AppNav does, one route and one view model owner per connection, so a switch shows the new connection's chat.
- * [composeRule] is the rule; the default is the plain rule, whose composition runs unconfined. [ShareSheetTest] passes
- * one whose composition is queued on its own clock (see there).
  */
-abstract class ShareFixture(composeRule: ComposeContentTestRule = createComposeRule()) : TemporaryFixture() {
+abstract class ShareFixture : TemporaryFixture() {
     @get:Rule
-    val rule = composeRule
+    val rule = queuedRule()
 
     protected val app: Application = ApplicationProvider.getApplicationContext()
     private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
@@ -299,19 +296,19 @@ abstract class ShareFixture(composeRule: ComposeContentTestRule = createComposeR
 }
 
 /**
- * The rule of [ShareSheetTest]: a standard dispatcher with a scheduler of its own, on the v2 entry point, whose idling
+ * The rule of [ShareFixture]: a standard dispatcher with a scheduler of its own, on the v2 entry point, whose idling
  * and waits drain that scheduler. Only the rule's clock advances it, on the test thread (the main looper thread), so a
  * share published from the app's Default scope reaches the composition when the clock steps and never on the publishing
  * worker. The plain rule runs its composition unconfined, and that publication used to recompose the route and construct
  * the sheet's dialog on the worker (issue #104). The plain rule's runTest bound is kept.
  */
 private fun queuedRule(): ComposeContentTestRule =
-    createQueuedComposeRule(ComposeUiTestConfig(StandardTestDispatcher(TestCoroutineScheduler()), testTimeout = Duration.INFINITE))
+    createComposeRule(ComposeUiTestConfig(StandardTestDispatcher(TestCoroutineScheduler()), testTimeout = Duration.INFINITE))
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [37])
-class ShareSheetTest : ShareFixture(queuedRule()) {
+class ShareSheetTest : ShareFixture() {
     private val accept get() = str(R.string.share_accept)
     private val cancel get() = str(R.string.share_cancel)
     private val title get() = str(R.string.share_title)

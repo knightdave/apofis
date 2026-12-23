@@ -44,8 +44,9 @@ internal data class Expansion(val progress: Float, val lines: Int, val cap: Int 
 /**
  * The heights of every part, px, in the safe band (status inset to keyboard or navigation inset). The composer is, top
  * to bottom: [marginTop], the card ([paddingTop], the draft photos' [strip], the [row] holding the [field] and the
- * action column [actions], [paddingBottom]) and [marginBottom]. The slash [palette] sits between the notes and the
- * composer. [bar] + [notes] + [palette] + [composer] + [transcript] is the band's height.
+ * action column [actions], the second line [tools] while typing, [paddingBottom]) and [marginBottom]. The slash
+ * [palette] sits between the notes and the composer. [bar] + [notes] + [palette] + [composer] + [transcript] is the
+ * band's height.
  */
 internal data class BottomShares(
     val barShown: Boolean,
@@ -61,8 +62,9 @@ internal data class BottomShares(
     val transcript: Int,
     val strip: Int = 0,
     val palette: Int = 0,
+    val tools: Int = 0,
 ) {
-    val card: Int get() = paddingTop + strip + row + paddingBottom
+    val card: Int get() = paddingTop + strip + row + tools + paddingBottom
     val composer: Int get() = marginTop + card + marginBottom
 }
 
@@ -82,6 +84,10 @@ internal data class BottomShares(
  *     cut its 48 dp remove targets;
  *  9. the slash [palette] (its natural height, 0 when hidden), at most half the band; it may be cut partway, as it
  *     scrolls inside its share.
+ * [tools] is the height of the second line, the plus, the model and the actions under the text while typing: 0 without it,
+ * else at most one target. The caller asks for it only where [secondLineFits], so every share above is the same with it.
+ * The actions then have their own line, and Expand needs no second target in the row.
+ *
  * The transcript gets what is left. Expanded ([expansion]), the layout is the collapsed one with the transcript's surplus
  * over its 64 dp moved into the field (growing with the expansion's progress, at most its cap), so expanding never makes
  * anything smaller and Collapse stands where Expand stood; where the collapsed layout has no room for Expand, an
@@ -97,21 +103,22 @@ internal fun bottomShares(
     d: BottomDims,
     strip: Int = 0,
     palette: Int = 0,
+    tools: Int = 0,
     field: (room: Int) -> Int,
 ): BottomShares {
     // Expanded, the collapsed field is the text's 1 to 5 lines (the field itself is measured once, at the result).
     val collapsedField: (Int) -> Int = if (expansion == null) field else { room -> minOf(room, d.field(expansion.lines.coerceIn(1, 5))) }
-    val c = collapsedShares(available, bar, notes, unsent, wantsExpand, d, strip, palette, collapsedField)
+    val c = collapsedShares(available, bar, notes, unsent, wantsExpand, d, strip, palette, tools, collapsedField)
     if (expansion == null || c.actions < 2 * d.target) return c
     val surplus = minOf((c.transcript - d.transcriptMin).coerceAtLeast(0), (expansion.cap - c.row).coerceAtLeast(0))
     val grow = (surplus * expansion.progress.coerceIn(0f, 1f)).toInt()
     return c.copy(row = c.row + grow, field = c.row + grow, transcript = c.transcript - grow)
 }
 
-private fun collapsedShares(available: Int, bar: Int, notes: Int, unsent: Boolean, wantsExpand: Boolean, d: BottomDims, strip: Int, palette: Int, field: (room: Int) -> Int): BottomShares {
+private fun collapsedShares(available: Int, bar: Int, notes: Int, unsent: Boolean, wantsExpand: Boolean, d: BottomDims, strip: Int, palette: Int, tools: Int, field: (room: Int) -> Int): BottomShares {
     val total = available.coerceAtLeast(0)
     var row = minOf(total, d.row1)
-    var left = total - row
+    var left = total - row - tools
     val barShown = barFits(available, bar, d)
     if (barShown) left -= bar
     val noticeRow = if (unsent) minOf(notes, d.noticeRow, left) else 0
@@ -121,7 +128,7 @@ private fun collapsedShares(available: Int, bar: Int, notes: Int, unsent: Boolea
     val moreNotes = minOf(notes - noticeRow, left).coerceAtLeast(0)
     left -= moreNotes
     val fieldHeight = field(row + left).coerceIn(0, row + left) // 1 to 5 lines, measured once
-    val wanted = maxOf(fieldHeight, if (wantsExpand) 2 * d.target else d.target)
+    val wanted = maxOf(fieldHeight, if (wantsExpand && tools == 0) 2 * d.target else d.target)
     val grow = (minOf(wanted, row + left) - row).coerceAtLeast(0)
     row += grow
     left -= grow
@@ -133,12 +140,19 @@ private fun collapsedShares(available: Int, bar: Int, notes: Int, unsent: Boolea
     left -= stripShare
     val paletteShare = minOf(palette, left, total / 2)
     left -= paletteShare
-    val actions = if (wantsExpand && row >= 2 * d.target) 2 * d.target else minOf(row, d.target)
+    val actions = if (wantsExpand && (tools > 0 || row >= 2 * d.target)) 2 * d.target else minOf(row, d.target)
     return BottomShares(
         barShown, if (barShown) bar else 0, noticeRow + moreNotes,
-        margin / 2, padding / 2, row, minOf(fieldHeight, row), actions, padding - padding / 2, margin - margin / 2, reserve + left, stripShare, paletteShare,
+        margin / 2, padding / 2, row, minOf(fieldHeight, row), actions, padding - padding / 2, margin - margin / 2, reserve + left, stripShare, paletteShare, tools,
     )
 }
+
+/**
+ * Whether the typing composer's second line has room: only after every other part has its full share, the [palette] one
+ * row, for a text of [lines] lines. A low window (landscape with the keyboard) keeps the one line.
+ */
+internal fun secondLineFits(available: Int, bar: Int, notes: Int, strip: Int, palette: Int, lines: Int, d: BottomDims): Boolean =
+    available - (if (barFits(available, bar, d)) bar else 0) - notes - d.transcriptMin - d.cardInsets - strip - minOf(palette, d.target) - d.field(lines.coerceIn(1, 5)) >= d.target
 
 /** Step 2 of [bottomShares]: the bar is shown exactly when it fits beside the bare row in the [available] safe band. */
 internal fun barFits(available: Int, bar: Int, d: BottomDims): Boolean = available.coerceAtLeast(0) - d.row1 >= bar

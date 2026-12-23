@@ -64,6 +64,9 @@ internal val LISTING_TABLES = arrayOf(
 /** One row of the drawer's list and whether PRISTINE holds for it, from the same SELECT. */
 data class SessionListing(@Embedded val session: SessionEntity, val pristine: Boolean)
 
+/** A model some chat of this phone was set to. */
+data class UsedModel(val model: String, val provider: String)
+
 @Dao
 interface SessionDao {
     // Sessions never active sort by their start time. Hidden rows are kept only for their unsent work, never shown.
@@ -81,6 +84,13 @@ interface SessionDao {
 
     @Query("UPDATE SessionEntity SET startedAt = :at WHERE `key` = :key AND " + PRISTINE)
     suspend fun restamp(key: String, at: Double): Int
+
+    /** The models this phone's chats were set to, each once, by the latest activity of a chat that has it. */
+    @Query(
+        "SELECT model, provider FROM SessionEntity WHERE model IS NOT NULL AND provider IS NOT NULL" +
+            " GROUP BY provider, model ORDER BY MAX(COALESCE(lastActiveAt, startedAt)) DESC",
+    )
+    suspend fun usedModels(): List<UsedModel>
 
     @Query("SELECT * FROM SessionEntity WHERE `key` = :key")
     suspend fun get(key: String): SessionEntity?

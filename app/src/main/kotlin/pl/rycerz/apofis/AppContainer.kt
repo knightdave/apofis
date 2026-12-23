@@ -39,6 +39,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import pl.rycerz.apofis.api.HermesApi
+import pl.rycerz.apofis.api.ModelOptions
 import pl.rycerz.apofis.api.RUN_INSTRUCTIONS
 import pl.rycerz.apofis.api.RUN_INSTRUCTIONS_READY
 import pl.rycerz.apofis.chat.Composer
@@ -121,6 +122,9 @@ class Connected internal constructor(
     @Volatile internal var fresh: Boolean = false,
 ) {
     private val liveApi = api
+
+    /** The server's models as last read, in memory only; null until the first read that succeeds. */
+    val models = MutableStateFlow<ModelOptions?>(null)
 
     /** The picture add-on status and the agent picture bindings of this connection; null without an image store. */
     val agentFiles: AgentFiles? = imageStore?.let { AgentFiles(liveApi, db, it, scope, isOpen = open::get) }

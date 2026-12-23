@@ -13,6 +13,8 @@ import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 
 @Serializable
 data class Capabilities(val platform: String, val features: JsonObject = JsonObject(emptyMap()))
@@ -131,20 +133,39 @@ internal object JsonTextSerializer : KSerializer<String> {
     override fun serialize(encoder: Encoder, value: String) = (encoder as JsonEncoder).encodeString(value)
 }
 
-/** One provider's model ids from `GET /api/model/options`; its capabilities are not read. */
-data class ProviderModels(val slug: String, val models: List<String>)
+/**
+ * One provider of `GET /api/model/options`: its [name] for people and its model ids, among them those that cannot think
+ * ([noThinking]) and those that cannot stop thinking ([alwaysThinking]), as far as the server says.
+ */
+data class ProviderModels(
+    val slug: String,
+    val models: List<String>,
+    val name: String = slug,
+    val noThinking: Set<String> = emptySet(),
+    val alwaysThinking: Set<String> = emptySet(),
+)
 
 /** The server's default model and provider, and the usable models by provider. Nothing else of the response is kept. */
 data class ModelOptions(val defaultModel: String?, val defaultProvider: String?, val providers: List<ProviderModels>)
 
 /**
- * The keys the model sheet reads: `model`, `provider`, and each provider's `slug`, `models` and `authenticated`;
- * `usage`, `warning`, `key_env`, `capabilities` and every other key are skipped.
+ * The keys the model sheet reads: `model`, `provider`, and each provider's `slug`, `name`, `models`, `authenticated` and,
+ * of its `capabilities`, whether a model thinks and can stop; `usage`, `warning`, `key_env` and every other key are
+ * skipped. A name or a capability of another shape counts as not given: it never fails the list.
  */
 @Serializable
 internal data class ModelOptionsDto(val model: String? = null, val provider: String? = null, val providers: List<ProviderDto>? = null) {
     @Serializable
-    data class ProviderDto(val slug: String? = null, val models: List<String>? = null, val authenticated: Boolean? = null)
+    data class ProviderDto(
+        val slug: String? = null,
+        val models: List<String>? = null,
+        val authenticated: Boolean? = null,
+        val name: JsonElement? = null,
+        val capabilities: JsonElement? = null,
+    ) {
+        fun says(model: String, capability: String): Boolean? =
+            (((capabilities as? JsonObject)?.get(model) as? JsonObject)?.get(capability) as? JsonPrimitive)?.booleanOrNull
+    }
 
     /**
      * Drops a provider marked not authenticated, every name that is blank or that setChoice would refuse, a model listed
@@ -155,7 +176,13 @@ internal data class ModelOptionsDto(val model: String? = null, val provider: Str
         provider.usable(),
         providers.orEmpty().filter { it.authenticated != false }.mapNotNull { p ->
             val models = p.models.orEmpty().filter { it.usable() != null }.distinct()
-            p.slug.usable()?.takeIf { models.isNotEmpty() }?.let { ProviderModels(it, models) }
+            p.slug.usable()?.takeIf { models.isNotEmpty() }?.let { slug ->
+                ProviderModels(
+                    slug, models, (p.name as? JsonPrimitive)?.contentOrNull.usable() ?: slug,
+                    noThinking = models.filterTo(HashSet()) { p.says(it, "reasoning") == false },
+                    alwaysThinking = models.filterTo(HashSet()) { p.says(it, "can_disable_reasoning") == false },
+                )
+            }
         }.distinctBy { it.slug },
     )
 }
