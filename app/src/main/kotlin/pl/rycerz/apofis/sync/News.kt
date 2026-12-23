@@ -2,6 +2,8 @@ package pl.rycerz.apofis.sync
 
 import androidx.room.withTransaction
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import pl.rycerz.apofis.api.ApiError
 import pl.rycerz.apofis.api.HermesApi
 import pl.rycerz.apofis.api.MessageDto
@@ -90,7 +92,8 @@ class News(
         return again
     }
 
-    private suspend fun settle(row: SessionEntity, word: LastWord) {
+    /** Not cancellable: what is marked as told is also handed to the notifier, not left for a later, silent replay. */
+    private suspend fun settle(row: SessionEntity, word: LastWord): Unit = withContext(NonCancellable) {
         val dao = db.sessionDao()
         val event = db.withTransaction {
             val told = dao.get(row.key)?.toldAt
@@ -101,7 +104,7 @@ class News(
             val id = "msg:${word.id}"
             // The phone's clock, as for own runs: later than every run of this chat that was told before.
             NoticeOutboxEntity(id, row.key, id, now(), word.notice.name, generation, now()).also { db.noticeOutboxDao().upsert(it) }
-        } ?: return
+        } ?: return@withContext
         notices.notice(event.sessionKey, event.runId, event.runStartedAt, Notice.valueOf(event.notice), event.eventId, generation, replay = false)
     }
 }

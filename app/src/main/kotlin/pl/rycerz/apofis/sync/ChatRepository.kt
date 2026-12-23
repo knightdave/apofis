@@ -343,6 +343,12 @@ class ChatRepository(
         stored
     }
 
+    private var newest = 0.0 // under the lock
+
+    /** The newest activity a list had so far, chats gone since included: an older one that turns up now came back, it is not new. */
+    private fun newestActivity(rows: List<SessionEntity>): Double =
+        maxOf(newest, rows.maxOfOrNull { it.lastActiveAt ?: 0.0 } ?: 0.0).also { newest = it }
+
     /** True when server rows of this chat are cached on the phone. */
     suspend fun hasCachedMessages(sessionKey: String): Boolean = db.messageDao().hasRows(sessionKey)
 
@@ -859,10 +865,7 @@ private class CachedRows(rows: List<SessionEntity>) {
     fun of(dto: SessionDto): SessionEntity? = (listOf(sessionKeyOf(dto), dto.id) + dto.lineageIds).firstNotNullOfOrNull { index[it] }
 }
 
-/** The newest activity of the chats a stored list had: an older chat that turns up later came back, it is not new. */
-private fun newestActivity(rows: List<SessionEntity>): Double = rows.maxOfOrNull { it.lastActiveAt ?: 0.0 } ?: 0.0
-
-/** [since]: [newestActivity] before this list, from which on a chat without a row is told; null: the first list, none of it is new. */
+/** [since]: the newest activity before this list, from which on a chat without a row is told; null: the first list, none of it is new. */
 private fun SessionDto.toEntity(cached: SessionEntity?, since: Double?): SessionEntity {
     val base = cached?.movedTo(id, lineageIds) ?: SessionEntity(
         key = sessionKeyOf(this), currentId = id, lineageIds = lineageIds.filter { it != id && ',' !in it }.joinToString(","),

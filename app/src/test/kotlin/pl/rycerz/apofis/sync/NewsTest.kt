@@ -22,6 +22,7 @@ import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -194,6 +195,12 @@ class NewsTest {
         repo.refreshSessions()
         look()
         assertEquals(listOf("post" to Notice.MESSAGE), news())
+        chats["post"]!!.archived = true // by another program, and back at once: it was the newest chat, and its row is gone meanwhile
+        repo.refreshSessions()
+        assertNull("stimulus", db.sessionDao().get("post"))
+        chats["post"]!!.archived = false
+        look()
+        assertEquals("told before", emptyList<Any>(), news())
         finished("mine", 5000.0)
         finished("theirs", 5001.0)
         look()
