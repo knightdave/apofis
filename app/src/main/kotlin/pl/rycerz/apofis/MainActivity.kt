@@ -21,6 +21,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import pl.rycerz.apofis.share.ShareIntent
 import pl.rycerz.apofis.share.validateShare
@@ -97,7 +98,9 @@ class MainActivity : ComponentActivity() {
         val share = shareGate(intent, fresh)
         when {
             share != null -> container.offerShare(share) // read now, while the grant lasts; shown in a sheet until accepted
-            gate(intent, fresh, packageName) -> container.scope.launch { container.openChat(intent) } // only a chat of the current connection; outlives this activity
+            // Only a chat of the current connection. In the container's scope, so it outlives this activity; on the main
+            // thread, so taps are looked up in order.
+            gate(intent, fresh, packageName) -> container.scope.launch(Dispatchers.Main.immediate) { container.openChat(intent) }
             else -> return
         }
         setIntent(Intent(this, MainActivity::class.java)) // handed over once: a later reader sees a plain start

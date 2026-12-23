@@ -5,6 +5,7 @@ import android.app.Application
 import android.app.NotificationManager
 import android.content.Intent
 import android.net.Uri
+import android.os.Looper
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.testing.WorkManagerTestInitHelper
@@ -137,7 +138,10 @@ class OpenChatIntentTest {
         runBlocking { stored.sessionDao().upsert(db.sessionDao().get("apofis-a")!!) }
         stored.close()
         Robolectric.buildActivity(MainActivity::class.java, view(chatUri(chats.epoch(), "apofis-a"))).create().destroy()
-        repeat(300) { if (chats.chatToOpen.value == null) Thread.sleep(10) }
+        repeat(1_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (chats.chatToOpen.value == null) Thread.sleep(10)
+        }
         assertEquals(chats.epoch() to "apofis-a", chats.chatToOpen.value)
     }
 
