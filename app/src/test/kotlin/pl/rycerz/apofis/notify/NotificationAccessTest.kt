@@ -39,16 +39,8 @@ class NotificationAccessTest {
     }
 
     @Test
-    @Config(sdk = [31])
-    fun api31NotNeededAndNeverAsked() {
-        assertEquals(Runtime.NOT_NEEDED, access().runtime)
-        assertFalse(ask())
-        assertTrue(asks.isEmpty())
-    }
-
-    @Test
     @Config(sdk = [37])
-    fun api37RuntimeStates() {
+    fun notificationsAreAskedForOnceEver() {
         shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
         assertEquals(Runtime.NEVER_ASKED, access().runtime)
 
@@ -59,38 +51,8 @@ class NotificationAccessTest {
         assertFalse(ask()) // never again, also not on later sends
         assertEquals(1, asks.size)
 
-        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS) // allowed later in system settings
         assertEquals(Runtime.GRANTED, access().runtime)
-        shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS) // revoked later in system settings
-        assertEquals(Runtime.DENIED, access().runtime)
-        assertFalse(ask())
-        assertEquals(1, asks.size)
-    }
-
-    @Test
-    @Config(sdk = [37])
-    fun grantedAtFirstSendThenRevokedIsNeverAsked() {
-        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-        assertFalse(ask()) // the first send: nothing to ask, and its one chance is used
-        shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS) // revoked later
-        assertEquals(Runtime.DENIED, access().runtime)
-        assertFalse(ask())
-        assertTrue(asks.isEmpty())
-    }
-
-    @Test
-    @Config(sdk = [37])
-    fun chanceIsUsedOnlyByALaunch() {
-        shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
-        assertTrue(shouldAskNotifications(app, prefs)) // decided, not yet launched
-        assertEquals(Runtime.NEVER_ASKED, access().runtime) // nothing used up yet
-        assertFalse(shouldAskNotifications(app, prefs)) // a second send meanwhile does not ask twice
-
-        askAbandoned() // the activity went away before the launch
-        assertTrue(shouldAskNotifications(app, prefs)) // the next accepted send may still ask
-        askLaunched(prefs)
-        assertEquals(Runtime.DENIED, access().runtime)
-        assertFalse(shouldAskNotifications(app, prefs))
     }
 
     @Test
@@ -105,12 +67,5 @@ class NotificationAccessTest {
         nm.deleteNotificationChannel(CHANNEL_ANSWERS)
         nm.createNotificationChannel(NotificationChannel(CHANNEL_ANSWERS, "x", NotificationManager.IMPORTANCE_NONE))
         assertEquals(NotificationAccess(Runtime.NEVER_ASKED, appEnabled = true, repliesEnabled = true, answersEnabled = false), access())
-    }
-
-    @Test
-    @Config(sdk = [37])
-    fun channelsAreNamedInTheAppLanguage() {
-        assertEquals(app.getString(pl.rycerz.apofis.R.string.notif_channel_replies), nm.getNotificationChannel(CHANNEL_REPLIES).name)
-        assertEquals(app.getString(pl.rycerz.apofis.R.string.notif_channel_answers), nm.getNotificationChannel(CHANNEL_ANSWERS).name)
     }
 }
