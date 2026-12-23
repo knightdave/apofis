@@ -100,6 +100,59 @@ class ComposerTest {
     }
 
     @Test
+    fun aPhotoAddedWhileAFailingSendIsStoredStays() = runBlocking {
+        type(K, "look")
+        ready(K, D1)
+        val release = CompletableDeferred<Unit>()
+        val send = composer.send(K) { _, _ -> release.await(); throw OutOfMemoryError() }!!
+        ready(K, D2)
+        release.complete(Unit)
+        withTimeout(10_000) { send.join() }
+        val s = composer.current(K)
+        assertFalse(s.sending)
+        assertEquals(listOf(D2), s.images.map { it.digest })
+        assertEquals("look" to listOf(D1), s.unsent!!.text to s.unsent.images)
+    }
+
+    @Test
+    fun theLateEndOfOneSendDoesNotEndTheNext() = runBlocking {
+        type(K, "one")
+        val stored = CompletableDeferred<Unit>()
+        val late = CompletableDeferred<Unit>()
+        val first = composer.send(K) { _, _ -> stored(); stored.complete(Unit); late.await(); throw IllegalStateException("not delivered") }!!
+        withTimeout(10_000) { stored.await() }
+        type(K, "two")
+        val release = CompletableDeferred<Unit>()
+        val second = composer.send(K) { _, _ -> release.await() }!!
+        val during = composer.current(K)
+        late.complete(Unit)
+        withTimeout(10_000) { first.join() }
+        assertEquals(during, composer.current(K))
+        release.complete(Unit)
+        withTimeout(10_000) { second.join() }
+        assertEquals(ComposerState(), composer.current(K))
+    }
+
+    @Test
+    fun whatIsBeingSentIsNotTakenApart() = runBlocking {
+        fail(K, "earlier")
+        type(K, "look")
+        val photo = ready(K, D1).single()
+        val release = CompletableDeferred<Unit>()
+        val send = composer.send(K) { _, _ -> release.await() }!!
+        val during = composer.current(K)
+        composer.removeImage(K, photo)
+        composer.putBack(K)
+        assertFalse(composer.move(K, "apofis-b"))
+        assertEquals(during, composer.current(K))
+        release.complete(Unit)
+        withTimeout(10_000) { send.join() }
+        composer.showQuestion(K, Question("run-1", "req-1", 1))
+        composer.putBack(K) // the answer hides the draft
+        assertEquals("earlier", composer.current(K).unsent?.text)
+    }
+
+    @Test
     fun discardNeedsTheEntryTheUserSaw() {
         fail(K, "one")
         val seen = composer.current(K).unsent!!.id

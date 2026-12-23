@@ -171,7 +171,7 @@ class Composer(private val scope: CoroutineScope) {
         val photos = if (answer == null) sent.images else emptyList() // failed ones included: they leave with the send
         val digests = photos.mapNotNull { it.digest }
         var open = true // the outcome applies once: a later send of this chat is not this one's to end
-        fun end(failure: Exception?) {
+        fun end(failure: Throwable?) {
             change(sessionKey) { s ->
                 if (!open || !s.sending) return@change s // removed or cleared meanwhile: nothing comes back
                 val done = s.copy(sending = false)
@@ -191,7 +191,7 @@ class Composer(private val scope: CoroutineScope) {
             val failure = try {
                 Stored { end(null) }.store(text, digests)
                 null
-            } catch (e: Exception) {
+            } catch (e: Throwable) { // an OutOfMemoryError too must not leave the chat locked
                 e
             }
             ensureActive() // cleared meanwhile: nothing of this send is touched

@@ -407,7 +407,7 @@ class AppContainer(
             }
         }
         return open(token.selectedKey, { claimShare(token) }) { k ->
-            composer.edit(k, "", share.text) // a blank chat
+            composer.edit(k, composer.current(k).draft, share.text) // blank, but for a key pressed this moment
             composer.addImages(k, digests.size).zip(digests).forEach { (id, digest) -> composer.setImage(id, digest) }
             SHARE_NOTE_ORDER.firstOrNull { it in notes }?.let { composer.setNote(k, ComposerNote(it)) }
         } != null
