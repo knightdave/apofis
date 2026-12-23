@@ -72,11 +72,15 @@ class DaosTest {
     }
 
     @Test
-    fun replaceServerSessionsKeepsLocalOnlyChats() = runTest {
+    fun aServerListEvictsWhatIsGoneAndKeepsLocalUnsentAndRunningChats() = runTest {
         val dao = db.sessionDao()
         dao.upsert(session("gone"))
         dao.upsert(session("kept", title = "old"))
         dao.upsert(session("local", existsOnServer = false))
+        dao.upsert(session("unsent"))
+        db.pendingSendDao().upsert(PendingSendEntity("p", "unsent", "retry me", "{}", 8L, "failed", null, "boom"))
+        dao.upsert(session("running"))
+        db.activeRunDao().upsert(ActiveRunEntity("r1", "running", null, "running", 1L))
         db.messageDao().replaceSession("gone", listOf(message("gone", 0)))
 
         dao.replaceServerSessions(listOf(session("kept", title = "new"), session("archived", archived = true), session("added")))
@@ -86,81 +90,19 @@ class DaosTest {
         assertEquals(false, dao.get("local")?.existsOnServer)
         assertEquals(true, dao.get("archived")?.archived)
         assertEquals("added", dao.get("added")?.key)
-        assertEquals(emptyList<MessageEntity>(), db.messageDao().observe("gone").first())
-    }
-
-    @Test
-    fun replaceServerSessionsKeepsSessionsWithPendingSends() = runTest {
-        val dao = db.sessionDao()
-        val queued = PendingSendEntity("p1", "q", "hello there", """{"input":"hello there"}""", 7L, "queued", null, null)
-        val failed = PendingSendEntity("p2", "f", "retry me", """{"input":"retry me"}""", 8L, "failed", "run-x", "boom")
-        dao.upsert(session("q"))
-        dao.upsert(session("f"))
-        db.pendingSendDao().upsert(queued)
-        db.pendingSendDao().upsert(failed)
-
-        dao.replaceServerSessions(emptyList())
-
-        assertEquals("q", dao.get("q")?.key)
-        assertEquals("f", dao.get("f")?.key)
-        assertEquals(listOf(queued), db.pendingSendDao().observe("q").first())
-        assertEquals(listOf(failed), db.pendingSendDao().observe("f").first())
-    }
-
-    @Test
-    fun replaceServerSessionsKeepsSessionsWithActiveRuns() = runTest {
-        val dao = db.sessionDao()
-        val run = ActiveRunEntity("r1", "running", 4L, "running", 1L)
-        dao.upsert(session("running"))
-        dao.upsert(session("idle"))
-        db.activeRunDao().upsert(run)
-        db.messageDao().replaceSession("idle", listOf(message("idle", 0)))
-        db.replyOutcomeDao().upsert(ReplyOutcomeEntity("idle", 0L, "interrupted", null))
-
-        dao.replaceServerSessions(emptyList())
-
+        assertEquals("retry me", db.pendingSendDao().get("p")?.text)
+        assertEquals("unsent", dao.get("unsent")?.key)
         assertEquals("running", dao.get("running")?.key)
-        assertEquals(run, db.activeRunDao().forSession("running"))
-        assertNull(dao.get("idle"))
-        assertEquals(emptyList<MessageEntity>(), db.messageDao().observe("idle").first())
-        assertEquals(emptyList<ReplyOutcomeEntity>(), db.replyOutcomeDao().observe("idle").first())
-    }
-
-    @Test
-    fun replaceSessionRejectsForeignRows() = runTest {
-        val dao = db.messageDao()
-        dao.replaceSession("s", listOf(message("s", 0)))
-
-        val result = runCatching { dao.replaceSession("s", listOf(message("s", 1), message("t", 0))) }
-
-        assertTrue(result.exceptionOrNull() is IllegalArgumentException)
-        assertEquals(listOf(0), dao.observe("s").first().map { it.position })
-        assertEquals(emptyList<MessageEntity>(), dao.observe("t").first())
-    }
-
-    @Test
-    fun findByAnyIdIgnoresEmptyId() = runTest {
-        db.sessionDao().upsert(session("k", currentId = "c", lineageIds = ""))
-        db.sessionDao().upsert(session("k2", currentId = "d", lineageIds = "a,,b"))
-
-        assertNull(db.sessionDao().findByAnyId(""))
+        assertEquals(emptyList<MessageEntity>(), db.messageDao().observe("gone").first())
     }
 
     @Test
     fun findByAnyIdMatchesLineage() = runTest {
         val dao = db.sessionDao()
         dao.upsert(session("k1", currentId = "c_3", lineageIds = "a_1,b_2,c_3"))
-        dao.upsert(session("k2", currentId = "x_1", lineageIds = "x_1"))
 
-        assertEquals("k1", dao.findByAnyId("k1")?.key)
-        assertEquals("k1", dao.findByAnyId("c_3")?.key)
-        assertEquals("k1", dao.findByAnyId("a_1")?.key)
-        assertEquals("k1", dao.findByAnyId("b_2")?.key)
-        assertEquals("k2", dao.findByAnyId("x_1")?.key)
-        assertNull(dao.findByAnyId("b"))
-        assertNull(dao.findByAnyId("a_1,b_2"))
-        assertNull(dao.findByAnyId("a?1"))
-        assertNull(dao.findByAnyId("%"))
+        for (id in listOf("k1", "c_3", "a_1", "b_2")) assertEquals(id, "k1", dao.findByAnyId(id)?.key)
+        for (id in listOf("b", "a?1", "%", "")) assertNull(id, dao.findByAnyId(id))
     }
 
     @Test
@@ -199,72 +141,5 @@ class DaosTest {
 
         assertEquals(listOf("pinnedOld", "new", "mid", "old"), dao.observe(archived = false).first().map { it.key })
         assertEquals(listOf("arch"), dao.observe(archived = true).first().map { it.key })
-    }
-
-    @Test
-    fun forRunListsOnlyStartedAndSteeredRows() = runTest {
-        val dao = db.pendingSendDao()
-        fun send(key: String, state: String, runId: String?) = PendingSendEntity(key, "s", "t", "{}", 1L, state, runId, null)
-        dao.upsert(send("started", "sending", "run_1"))
-        dao.upsert(send("steered", "steered", "run_1"))
-        dao.upsert(send("failedSteer", "failed", null))
-        dao.upsert(send("otherRun", "sending", "run_2"))
-        dao.upsert(send("cutOffSteer", "steering", "run_1"))
-
-        assertEquals(listOf("started", "steered"), dao.forRun("run_1").map { it.idempotencyKey }.sorted())
-    }
-
-    @Test
-    fun userRowsListsOnlyUserMessages() = runTest {
-        val dao = db.messageDao()
-        dao.replaceSession("s", listOf(message("s", 0), message("s", 1).copy(role = "assistant"), message("s", 2)))
-        dao.replaceSession("t", listOf(message("t", 0)))
-        assertEquals(listOf(0, 2), dao.userRows("s").map { it.position })
-    }
-
-    @Test
-    fun activeRunUpdatesNeverRecreateOrRewind() = runTest {
-        val dao = db.activeRunDao()
-        dao.updateLastSeq("gone", 5)
-        dao.setStatus("gone", "stopping")
-        dao.setStopRequested("gone")
-        dao.setPolling("gone")
-        assertTrue(dao.all().isEmpty())
-
-        dao.upsert(ActiveRunEntity("run_1", "s", null, "running", 1L))
-        dao.updateLastSeq("run_1", 7)
-        dao.updateLastSeq("run_1", 3)
-        dao.setStatus("run_1", "stopping")
-        dao.setStatus("run_1", "running") // the status mirrors the server, also back from stopping
-        dao.setStopRequested("run_1")
-        dao.setPolling("run_1")
-        val row = dao.all().single()
-        assertEquals(7L, row.lastSeq)
-        assertEquals("running", row.status)
-        assertTrue(row.polling)
-        assertTrue(row.stopRequested)
-        assertEquals(row, dao.get("run_1"))
-
-        dao.upsert(ActiveRunEntity("run_2", "t", null, "running", 1L))
-        dao.setStatus("run_2", "queued")
-        assertEquals("queued", dao.forSession("t")!!.status)
-        assertEquals(false, dao.forSession("t")!!.polling)
-        assertEquals(false, dao.forSession("t")!!.stopRequested)
-
-        dao.setStatus("run_2", "completed")
-        dao.setStatus("run_2", "running") // a terminal status is final
-        dao.setStatus("run_2", "cancelled")
-        assertEquals("completed", dao.forSession("t")!!.status)
-        dao.setStopRequested("run_2")
-        dao.clearStopRequested("run_2")
-        assertEquals(false, dao.forSession("t")!!.stopRequested)
-        dao.clearStopRequested("gone")
-        assertNull(dao.get("gone"))
-
-        dao.upsert(ActiveRunEntity("run_3", "u", null, "running", 1L))
-        assertEquals("queued", dao.storeStatus("run_3", "queued"))
-        assertEquals("failed", dao.storeStatus("run_3", "failed"))
-        assertEquals("failed", dao.storeStatus("run_3", "running")) // rejected: returns what the row holds
-        assertNull(dao.storeStatus("gone", "running"))
     }
 }

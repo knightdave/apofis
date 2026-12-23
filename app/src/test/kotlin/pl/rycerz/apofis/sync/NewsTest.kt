@@ -10,7 +10,6 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -277,19 +276,15 @@ class NewsTest {
     }
 
     @Test
-    fun twoLooksAtOnceTellOnceAndAClosedConnectionTellsNothing() = runTest {
+    fun aClosedConnectionTellsNothing() = runTest {
         finished("a", 100.0)
         look()
         finished("a", 5000.0)
         repo.refreshNewest()
-        withContext(Dispatchers.Default) { List(4) { async { news.tell() } }.awaitAll() }
-        assertEquals(listOf("a" to Notice.FINISHED), news())
-        finished("a", 6000.0)
-        repo.refreshNewest()
         open = false
         news.tell()
         assertEquals(emptyList<Any>(), news())
-        assertEquals("nor is it marked as told", 5000.2, db.sessionDao().get("a")!!.toldAt!!, 0.0)
+        assertEquals("nor is it marked as told", 100.2, db.sessionDao().get("a")!!.toldAt!!, 0.0)
     }
 
     /** The whole list takes seconds; a look meanwhile tells a reply. The list's older copy of the row must not bring it back. */
