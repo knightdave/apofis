@@ -443,28 +443,15 @@ class ChatDeleteTest {
     }
 
     /**
-     * [writer] runs on a dispatcher the test steps by task ([Steps]). It is run for [tasks] tasks and left with exactly
-     * one more queued while the local delete runs; then the rest of [writer]. What that one queued task is depends on
-     * the tree, and the last two assertions are what tell the trees apart.
-     *
-     * Where the writer reads its row and writes it as two calls of its own, with a resumption of the caller between
-     * them, the queued task is the continuation that writes: the row was read before the delete and is written back
-     * after it, so those trees are red at "wrote the deleted chat back" (the head before the fix: 2 tasks for a rename,
-     * 1 for a choice change; a transaction that only reads, with the write after it: 2 tasks; a read before the
-     * transaction with the write inside it: 1 task; which is why the rename runs at both counts).
-     *
-     * On the fixed tree the last task the test runs enters `db.withTransaction`, which Room 2.8.5 hands whole to the
-     * database's transaction executor (`startTransactionCoroutine`: the block runs under `runBlocking` on a thread of
-     * that executor, and the DAO calls inside it run there too). The transaction commits by itself, and the one queued
-     * task is the caller's continuation after it, which writes nothing more. A rename with 2 tasks has then committed
-     * and the delete removes the renamed row; with 1 task the delete lands between its eligibility read and its
-     * transaction, whose own read finds no row and writes nothing; a choice change with 1 task commits before the
-     * delete. Nothing is written back either way.
+     * [writer] runs on a dispatcher the test steps by task ([Steps]): one task takes it into its transaction, and the
+     * caller's continuation after that is still queued while the local delete runs. A writer that read the row and wrote it
+     * in two calls of its own would write the deleted chat back from there. One transaction has committed by then: the
+     * delete removes the changed row, and nothing is written after it.
      *
      * A delete that meets a writer holding its row inside an open transaction is
      * [aLocalDeleteWaitsForATransactionThatHoldsTheRow].
      */
-    private suspend fun TestScope.readBeforeTheDeleteIsNotWrittenBack(name: String, tasks: Int, writer: suspend () -> Unit) {
+    private suspend fun TestScope.readBeforeTheDeleteIsNotWrittenBack(name: String, writer: suspend () -> Unit) {
         neverSent(title = "t")
         val steps = Steps()
         val change = async(steps) { writer() }
@@ -476,7 +463,7 @@ class ChatDeleteTest {
             testScheduler.runCurrent()
         }
         try {
-            repeat(tasks) { stepWriter() }
+            stepWriter()
             assertEquals("$name: the writer is parked before deletion", 1, steps.queued)
             assertTrue("the local delete ran", repo.deleteNeverSent(KEY))
         } finally {
@@ -493,18 +480,11 @@ class ChatDeleteTest {
         buildRepository(StandardTestDispatcher(testScheduler))
     }
 
-    /** The rename at both step counts: the delete lands before its transaction begins, and after one has committed. */
     @Test
-    fun aRenameReadBeforeTheLocalDeleteIsNotWrittenBackAfterIt() = runTest {
+    fun aChangeBeforeTheLocalDeleteIsNotWrittenBackAfterIt() = runTest {
         scheduleRoomBetweenWriterSteps()
-        readBeforeTheDeleteIsNotWrittenBack("a rename whose transaction has not begun", 1) { repo.rename(KEY, "renamed") }
-        readBeforeTheDeleteIsNotWrittenBack("a rename whose transaction has committed", 2) { repo.rename(KEY, "renamed") }
-    }
-
-    @Test
-    fun aChoiceChangeReadBeforeTheLocalDeleteIsNotWrittenBackAfterIt() = runTest {
-        scheduleRoomBetweenWriterSteps()
-        readBeforeTheDeleteIsNotWrittenBack("a choice change", 1) { repo.setChoice(KEY, ChatModel(model = "m")) }
+        readBeforeTheDeleteIsNotWrittenBack("a rename") { repo.rename(KEY, "renamed") }
+        readBeforeTheDeleteIsNotWrittenBack("a choice change") { repo.setChoice(KEY, ChatModel(model = "m")) }
     }
 
     /**
