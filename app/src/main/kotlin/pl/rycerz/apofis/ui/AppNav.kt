@@ -285,8 +285,8 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
                         val state by vm.state.collectAsState()
                         // Its notification is never posted while it is on screen in a started activity.
                         LifecycleStartEffect(conn, sessionKey) {
-                            container.chatShown(conn.generation, sessionKey, true)
-                            onStopOrDispose { container.chatShown(conn.generation, sessionKey, false) }
+                            container.chatShown(conn.generation, sessionKey, true, lifecycle)
+                            onStopOrDispose { container.chatShown(conn.generation, sessionKey, false, lifecycle) }
                         }
                         ChatScreen(state, vm, onOpenConnection = onConnection, navigationIcon = drawerButton, appBarActions = newChatButton, currentState = { vm.state.value }, enterToSend = prefs.enterToSend.collectAsState().value, chatFontScale = prefs.chatFontScale.collectAsState().value, dragArea = dragArea, covered = drawerState.covered, coveredNow = { drawerState.covered })
                     }
