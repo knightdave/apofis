@@ -239,8 +239,7 @@ fun ChatScreen(
     // The objects the slots use, read through a holder too: replacing the list state (and with it the follower), the
     // backdrop (the blur setting) or the link handler reaches the screen; equal identities notify nothing.
     val objects = rememberUpdatedState(Objects(listState, follow, backdrop, uriHandler))
-    // Read by the transcript slot, and by the palette only inside a tap: the app passes a new lambda with every state,
-    // which must not reach the composer.
+    // Read by the transcript slot.
     val drag = rememberUpdatedState(dragArea)
     val fontScale = rememberUpdatedState(chatFontScale) // read by the transcript slot only: never the header or the composer
 
