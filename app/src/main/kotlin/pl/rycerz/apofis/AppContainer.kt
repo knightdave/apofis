@@ -14,7 +14,6 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -62,14 +61,11 @@ import pl.rycerz.apofis.notify.Notifier
 import pl.rycerz.apofis.notify.chatUri
 import pl.rycerz.apofis.push.HermesRecordApi
 import pl.rycerz.apofis.push.PublishWorker
-import pl.rycerz.apofis.push.PushStore
 import pl.rycerz.apofis.push.PushRegistrar
 import pl.rycerz.apofis.push.RealUnifiedPush
 import pl.rycerz.apofis.push.UnifiedPushPort
 import pl.rycerz.apofis.push.Wake
-import pl.rycerz.apofis.push.WakeRequest
 import pl.rycerz.apofis.push.TestPush
-import pl.rycerz.apofis.ui.settings.PushCommands
 import pl.rycerz.apofis.push.pushPolicy
 import pl.rycerz.apofis.push.pushPrefs
 import pl.rycerz.apofis.push.validateEndpoint
@@ -218,8 +214,8 @@ private const val TAG = "Apofis"
 internal const val CACHE_PREFS = "cache"
 private const val CACHE_URL = "cache_base_url" // the server the cached rows came from
 internal const val SWITCH_MARKER = "switch_in_progress" // present from the first write of a switch until its last
-// +1 in the one commit that writes SWITCH_MARKER (in AppContainer.connect, inside the notifier's lane and the push lock):
-// every connection gets a new epoch. Notices, taps, push registrations and wakes carry it.
+// +1 in the one commit that writes SWITCH_MARKER (in AppContainer.connect, in the notifier's turn):
+// every connection gets a new epoch. Notices and taps carry it.
 internal const val CONNECTION_EPOCH = "connection_epoch"
 
 /** The one reader of the persisted connection epoch. */
@@ -264,7 +260,6 @@ class AppContainer(
     // One database for the app's lifetime; it outlives credential changes.
     private val db by lazy(openDatabase)
     private val cachePrefs = app.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
-    private val reconcile = WakeRequest.Reconcile { connected() != null } // read by the wake lane when it acts
 
     /** Image files: part of the cache, emptied only with the cached tables (see [connect]). */
     val imageStore = ImageStore(File(app.filesDir, "images"), System::currentTimeMillis)
@@ -283,17 +278,12 @@ class AppContainer(
     private val published = MutableStateFlow<Connected?>(null)
     private val switchLock = Mutex()
 
-    // Incremented when a switch starts: push work begun on the old connection stops at its next step.
-    private val connectionGeneration = AtomicLong()
-
-    /** Push registration on the current server; its records live there, revocation debt per server. */
+    /** Push registration; its record lives on the connected server. */
     val push by lazy {
-        PushRegistrar(app, pushStore, api = { connected()?.let { HermesRecordApi(it.credentials.baseUrl, it.api) } },
-            connectionGeneration = connectionGeneration::get, clock = System::currentTimeMillis, scope = scope, port = pushPort,
-            scheduleWork = { PublishWorker.recover(app, pushStore) }, epoch = { connectionEpoch(app) })
+        PushRegistrar(app, pushStore, api = { connected()?.let { HermesRecordApi(it.api) } }, clock = System::currentTimeMillis,
+            port = pushPort, scheduleWork = { PublishWorker.recover(app, pushStore) }, cleared = { testPush.clear() })
     }
-    val testPush by lazy { TestPush(SystemClock::elapsedRealtime, OkHttpClient()) { validateEndpoint(it, pushPolicy.origins(app), pushPolicy.loopbackOrigin(app)) } }
-    val pushCommands = PushCommands(scope) // Settings' one push command at a time, for the life of the running job
+    val testPush by lazy { TestPush(OkHttpClient(), scope) { validateEndpoint(it, pushPolicy.origins(app), pushPolicy.loopbackOrigin(app)) } }
 
     /** The current connection's generation: persisted, so a restart keeps it; every switch moves it on. */
     fun epoch(): Long = connectionEpoch(app)
@@ -304,7 +294,7 @@ class AppContainer(
 
     /**
      * From the UI: [key]'s chat screen of the graph built under [generation] is shown in a started activity ([shown])
-     * or no longer is. Showing it cancels its notification, in the notifier's lane: nothing here waits for disk or the
+     * or no longer is. Showing it cancels its notification, in the notifier's turn: nothing here waits for disk or the
      * notification service. A late callback of an old graph never touches the new one's chat of the same key. Each activity
      * has its own entry, [by] its lifecycle: two overlap when the system starts the app again, in any order.
      */
@@ -477,23 +467,13 @@ class AppContainer(
         }
     }
 
-    /**
-     * Test hooks: [beforeResume] runs on the lifecycle path after the started check, before the follower opens its gate;
-     * [afterResume] once it has opened it; [beforeSwitch] at the start of a switch; [afterSwitchMarker] right after its marker.
-     */
-    internal var beforeResume: suspend () -> Unit = {}
-    internal var afterResume: suspend () -> Unit = {}
-    internal var beforeSwitch: () -> Unit = {}
+    /** Test hook: runs in a switch right after its marker. */
     internal var afterSwitchMarker: () -> Unit = {}
 
-    private val foreground = Foreground(scope, resume = { stillStarted ->
-        val c = connected()
-        if (c != null && stillStarted()) {
-            beforeResume()
-            c.resume()
-            afterResume()
-        }
-    }, pause = { current?.pause() }, onError = ::logFailure)
+    // Started activities, main thread only. Two for a moment when the system starts the app again after an update: the new
+    // one is visible before the old one stops.
+    @Volatile private var visible = 0
+    private val resuming = Mutex()
 
     /** The current graph for the UI; null when not connected. Changes only when a switch has finished. */
     val connection: StateFlow<Connected?> = published.asStateFlow()
@@ -537,35 +517,34 @@ class AppContainer(
      */
     suspend fun connect(c: Credentials): Unit = withContext(NonCancellable + Dispatchers.IO) {
         switchLock.withLock {
+            // From here no push step reaches the old server: connected() is null while switching.
+            val old = synchronized(this@AppContainer) {
+                loadLocked()
+                switching = true
+                current
+            }
             // The old registration's revocation is committed first. If that fails, nothing else has changed: the old
             // connection stays as it was.
-            push.prepareSwitch()
-            var old: Connected? = null
+            try {
+                push.prepareSwitch()
+            } catch (e: Throwable) {
+                synchronized(this@AppContainer) { switching = false }
+                throw e
+            }
             var next: Connected? = null
             var done = false
             try {
-                old = synchronized(this@AppContainer) {
-                    loadLocked()
-                    switching = true
-                    current
-                }
-                PushStore.locked { connectionGeneration.incrementAndGet() } // ordered with the receiver's wake hand-off
-                beforeSwitch()
                 composer.settle() // sends being stored finish (or come back as unsent) before the old graph closes
                 old?.close()
                 WorkManager.getInstance(app).cancelUniqueWork(SendWorker.WORK_NAME)
-                // The one place the epoch advances: with the marker, in one commit, inside the notifier's lane (so no
-                // notice, clear or tap of the old one is accepted afterwards, and its notifications and rows go) and
-                // under the push lock (so no wake or registration check falls between). A death here is finished by
-                // the start sweep and by push recovery.
+                // The one place the epoch advances: with the marker, in one commit, in the notifier's turn (so no notice,
+                // clear or tap of the old one is accepted afterwards, and its notifications and rows go). A death here is
+                // finished by the start sweep and by push recovery.
                 notifier.switchEpoch {
-                    PushStore.locked { commitOrThrow(cachePrefs.edit().putBoolean(SWITCH_MARKER, true).putLong(CONNECTION_EPOCH, epoch() + 1)) }
+                    commitOrThrow(cachePrefs.edit().putBoolean(SWITCH_MARKER, true).putLong(CONNECTION_EPOCH, epoch() + 1))
                 }
                 chatRequest.value = null
                 afterSwitchMarker()
-                // Only now, under the new epoch, push work: the local job unregisters the old registration (never this
-                // switch itself) and registers anew; the switch does not claim a revocation it has not done.
-                runCatching { PublishWorker.recover(app, pushStore) }.onFailure(::logFailure)
                 val fresh = cachePrefs.getString(CACHE_URL, null) != c.baseUrl
                 if (fresh) {
                     commitOrThrow(cachePrefs.edit().remove(CACHE_URL))
@@ -607,10 +586,18 @@ class AppContainer(
     }
 
     /** App is visible: follow active runs, then send what is queued. Failures are logged, never thrown. */
-    fun onStart() = foreground.start()
+    fun onStart(): Job {
+        visible++
+        return resumeSoon()
+    }
 
-    /** Returns once all lifecycle work queued so far has run; for tests. */
-    internal suspend fun awaitLifecycle() = foreground.idle()
+    /** One resume at a time; a stop that came in meanwhile pauses again. */
+    private fun resumeSoon() = scope.launch {
+        resuming.withLock {
+            if (visible > 0) connected()?.resume()
+            if (visible == 0) current?.pause()
+        }
+    }
 
     /** Test hook: the pause before each look of [keepLooking]. */
     internal var lookEveryMs = 10_000L
@@ -633,8 +620,10 @@ class AppContainer(
         }
     }
 
-    /** App left the screen: stop every stream; the runs continue on the server. */
-    fun onStop() = foreground.stop()
+    /** App left the screen: stop every stream before returning; the runs continue on the server. */
+    fun onStop() {
+        if (--visible == 0) current?.pause()
+    }
 
     private fun loadLocked() {
         if (loaded) return
@@ -647,9 +636,9 @@ class AppContainer(
             credentials.load()?.let(::build)?.also {
                 scope.launch { scheduleQueuedSends() }
                 scope.launch { notifier.replayOutbox(it.generation) } // notices a process death left between the commit and the post
-                Wake.post(app, reconcile) // the periodic check exists as long as a connection does, push on or off
             }
         }
+        periodicCheck()
         // Another epoch's leftovers (a switch a death interrupted); reads nothing about chats, posts nothing.
         scope.launch { notifier.cleanup() }
     }
@@ -672,12 +661,15 @@ class AppContainer(
 
     /** Durable send work was cancelled for the switch: schedule it again for what is still queued, then resume. */
     private suspend fun afterSwitch() {
-        runCatching { PublishWorker.recover(app) }.onFailure(::logFailure) // push work skipped while the switch ran
+        runCatching { PublishWorker.recover(app, pushStore) }.onFailure(::logFailure) // unregisters and registers anew
         if (current != null) scheduleQueuedSends()
-        if (current != null) Wake.recover(app) // a wake pending for the new epoch is served now, with no further push
-        Wake.post(app, reconcile) // the periodic check of the new epoch, or none
+        periodicCheck()
         collectImages()
-        foreground.refresh()
+        resumeSoon()
+    }
+
+    private fun periodicCheck() {
+        runCatching { Wake.periodic(app, current != null) }.onFailure(::logFailure)
     }
 
     // On every start with a connection and after every switch, so a process death between cancelling the durable
@@ -716,8 +708,8 @@ class AppContainer(
                 queue.drain()
                 connected.refresh() // not on the follower's own, non-cancellable path
             }
-        }, active = open::get, onNotice = notifier, onControlsCleared = { key, run, ended ->
-            notifier.clearNeedsAnswer(key, run, generation, ended)
+        }, active = open::get, onNotice = notifier, onControlsCleared = { key, run, _ ->
+            notifier.clearNeedsAnswer(key, run, generation)
         }, generation = { generation })
         return Connected(c, api, db, repo, queue, follower, open, runScope, composer, generation, imageStore, {
             startup.join() // the start-up sweep of decode temps finishes before the first conversion makes one

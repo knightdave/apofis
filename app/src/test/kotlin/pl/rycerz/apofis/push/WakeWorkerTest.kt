@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -48,8 +49,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import pl.rycerz.apofis.AppContainer
+import pl.rycerz.apofis.CACHE_PREFS
+import pl.rycerz.apofis.SWITCH_MARKER
 import pl.rycerz.apofis.R
-import pl.rycerz.apofis.connectionEpoch
 import pl.rycerz.apofis.db.ActiveRunEntity
 import pl.rycerz.apofis.db.AppDatabase
 import pl.rycerz.apofis.db.SessionEntity
@@ -67,7 +69,7 @@ private class WakeCtx(base: Context, private val target: () -> WakeTarget?) : Co
 }
 
 /** A queued wake job's input. */
-private data class Input(val epoch: Long, val cause: String?, val followUp: Int)
+private data class Input(val cause: String?, val followUp: Int)
 
 /** The wake against a real container, a fake server that records every request, and the test WorkManager running the real work. */
 @RunWith(RobolectricTestRunner::class)
@@ -86,9 +88,8 @@ class WakeWorkerTest {
     private val containers = CopyOnWriteArrayList<AppContainer>()
     @Volatile private var barrier: suspend (String) -> Unit = {}
     @Volatile private lateinit var container: AppContainer
-    @Volatile private var disconnected = false
     private val ctx = WakeCtx(app) {
-        if (disconnected) null else container.let { c -> c.connected()?.let { WakeTarget(it, it.generation, c.notifier) } }
+        container.let { c -> c.connected()?.let { WakeTarget(it, it.generation, c.notifier) } }
     }
     private val wm get() = WorkManager.getInstance(app)
     private val driver get() = WorkManagerTestInitHelper.getTestDriver(app)!!
@@ -105,7 +106,6 @@ class WakeWorkerTest {
             app,
             Configuration.Builder().setExecutor(SynchronousExecutor()).setTaskExecutor(SynchronousExecutor()).setWorkerFactory(factory).build(),
         )
-        Wake.newProcess()
         wakeStep = { barrier(it) }
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         ensureChannels(app)
@@ -120,15 +120,12 @@ class WakeWorkerTest {
         server.start()
         container = newContainer()
         container.connect(Credentials(url(), "key"))
-        Wake.idle()
     }
 
     @After
     fun tearDown() {
         wakeStep = {}
-        // Joined before the shared database closes, and before the drain: nothing posts into the next test's lane.
-        runBlocking { withTimeout(10_000) { containers.forEach { it.scope.coroutineContext[Job]!!.cancelAndJoin() } } }
-        Wake.idle()
+        runBlocking { withTimeout(10_000) { containers.forEach { it.scope.coroutineContext[Job]!!.cancelAndJoin() } } } // before the shared database closes
         wm.cancelAllWork().result.get()
         db.close()
         server.close()
@@ -140,29 +137,18 @@ class WakeWorkerTest {
     /** A new process on the same disk: the old container's scope ends, joined, first; the new one loads the stored connection. */
     private suspend fun restart() {
         real { container.scope.coroutineContext[Job]!!.cancelAndJoin() }
-        Wake.newProcess()
         container = newContainer().also { it.connected() }
-        Wake.idle()
     }
 
-    private fun epoch() = connectionEpoch(app)
     private fun target() = container.connected()!!.let { WakeTarget(it, it.generation, container.notifier) }
-
-    /** A delivered push as the receiver hands it off: the mark under the push lock, then the lane's request. */
-    private fun push() {
-        assertTrue(PushStore.locked { Wake.onPush(app, epoch()) })
-        Wake.recover(app)
-        Wake.idle()
-    }
 
     /** Waits in real time (a watchdog only) for a state change made on other threads. */
     private suspend fun <T> real(block: suspend () -> T): T = withContext(Dispatchers.Default) { withTimeout(10_000) { block() } }
 
     private fun jobs(name: String = WAKE_WORK) = wm.getWorkInfosForUniqueWork(name).get()
     private fun live(name: String = WAKE_WORK) = jobs(name).filter { !it.state.isFinished }
-    private suspend fun awaitWork(name: String = WAKE_WORK, until: (List<WorkInfo>) -> Boolean) = real { wm.getWorkInfosForUniqueWorkFlow(name).first(until) }
     private fun spec(id: UUID) = WorkManagerImpl.getInstance(app).workDatabase.workSpecDao().getWorkSpec(id.toString())!!
-    private fun input(id: UUID) = spec(id).input.let { Input(it.getLong(EPOCH, -1), it.getString(CAUSE), it.getInt(FOLLOW_UP, 0)) }
+    private fun input(id: UUID) = spec(id).input.let { Input(it.getString(CAUSE), it.getInt(FOLLOW_UP, 0)) }
     private fun expedited(id: UUID) = spec(id).let { it.expedited && it.outOfQuotaPolicy == OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST }
 
     /** Releases a queued job (its delay and its network constraint) without waiting. */
@@ -175,19 +161,15 @@ class WakeWorkerTest {
     private suspend fun awaitEnd(id: UUID, attempts: Int = 0): WorkInfo? =
         real { wm.getWorkInfoByIdFlow(id).first { it == null || it.state.isFinished || (it.state == WorkInfo.State.ENQUEUED && it.runAttemptCount > attempts) } }
 
-    /** Runs the one queued wake job to its end, then lets the lane handle what it asked for. */
-    private suspend fun runJob(): WorkInfo {
-        val job = live().single()
+    /** Runs the one queued job of [name] to its end. */
+    private suspend fun runJob(name: String = WAKE_WORK): WorkInfo {
+        val job = live(name).first()
         release(job)
-        val end = awaitEnd(job.id, job.runAttemptCount) ?: job
-        Wake.idle()
-        return end
+        return awaitEnd(job.id, job.runAttemptCount) ?: job
     }
 
-    private suspend fun runWake(cause: String = CAUSE_PUSH, attempt: Int = 0, epoch: Long = epoch(), followUp: Int = 0): ListenableWorker.Result =
-        TestListenableWorkerBuilder.from(ctx, WakeWorker::class.java)
-            .setInputData(workDataOf(EPOCH to epoch, CAUSE to cause, FOLLOW_UP to followUp)).setRunAttemptCount(attempt).build().doWork()
-            .also { Wake.idle() }
+    private suspend fun runWake(cause: String = CAUSE_PUSH): ListenableWorker.Result =
+        TestListenableWorkerBuilder.from(ctx, WakeWorker::class.java).setInputData(workDataOf(CAUSE to cause)).build().doWork()
 
     private fun json(body: String, code: Int = 200) = MockResponse.Builder().code(code).body(body).addHeader("Content-Type", "application/json").build()
 
@@ -243,9 +225,9 @@ class WakeWorkerTest {
         val now = System.currentTimeMillis() / 1000.0
         listed(A to 20.0, B to now)
         says(B, asked, """{"id":22,"role":"user","content":"more","timestamp":$now}""")
-        push()
+        Wake.push(app)
         runJob()
-        assertEquals(Input(epoch(), CAUSE_RECHECK, 1) to 10_000L, live().single().let { input(it.id) to it.initialDelayMillis })
+        assertEquals(Input(CAUSE_RECHECK, 1) to 10_000L, live(FOLLOW_UP_WORK).single().let { input(it.id) to it.initialDelayMillis })
         assertTrue(shown(B).isEmpty())
     }
 
@@ -254,7 +236,7 @@ class WakeWorkerTest {
         stored("run_a")
         val approval = """{"kind":"approval","prompt_id":"p1","execution_generation":2,"command":"rm x","question":null}"""
         routes["/v1/runs/run_a"] = { status("run_a", A, "waiting_for_approval", approval) }
-        push()
+        Wake.push(app)
         runJob()
         assertEquals(app.getString(R.string.notif_needs_answer), text(A))
     }
@@ -264,69 +246,45 @@ class WakeWorkerTest {
         stored("run_a", startedAt = 1)
         stored("run_b", B, startedAt = 2)
         routes["/v1/runs/run_a"] = { json("""{"error":"unauthorized"}""", 401) }
-        push()
+        Wake.push(app)
         assertEquals(WorkInfo.State.SUCCEEDED, runJob().state)
         assertEquals(listOf("run_a"), statusReads())
-        assertTrue(live().isEmpty())
-    }
-
-    @Test
-    fun aPushWithoutAConnectionWaitsForOne() = runTest {
-        stored("run_a")
-        push()
-        disconnected = true
-        assertEquals(ListenableWorker.Result.success(), runWake())
-        assertTrue(requests.isEmpty())
-        assertEquals(epoch(), pendingWake(app))
+        assertTrue(live(FOLLOW_UP_WORK).isEmpty())
     }
 
     @Test
     fun anUnreachableServerIsTriedThreeTimesThenCheckedAgainLater() = runTest {
         stored("run_a")
         routes["/v1/runs/run_a"] = { MockResponse.Builder().code(503).build() }
-        push()
+        Wake.push(app)
         assertEquals(WorkInfo.State.ENQUEUED, runJob().state)
         assertEquals(WorkInfo.State.ENQUEUED, runJob().state)
         runJob()
-        assertEquals(Input(epoch(), CAUSE_RECHECK, 1), input(live().single().id))
-    }
-
-    @Test
-    fun moreRunsThanOneCheckTakesAreAllRead() = runTest {
-        val ids = (1..MAX_RUNS_PER_CHECK + 1).map { "run_$it" }
-        ids.forEachIndexed { i, id ->
-            stored(id, startedAt = i + 1L)
-            on(id, A, "running")
-        }
-        check(ctx, target())
-        check(ctx, target())
-        assertEquals(ids.toSet(), statusReads().toSet())
+        assertEquals(Input(CAUSE_RECHECK, 1), input(live(FOLLOW_UP_WORK).single().id))
     }
 
     @Test
     fun aPushIsServedAfterProcessDeath() = runTest {
         stored("run_a")
         on("run_a", A, "completed")
-        PushStore.locked { Wake.onPush(app, epoch()) } // the process dies right after the hand-off
+        Wake.push(app) // the process dies right after
         restart()
-        recoverPush(app, Wake)
-        Wake.idle()
         assertTrue(expedited(live().single().id))
         runJob()
         assertEquals(app.getString(R.string.notif_reply_finished), text(A))
-        assertTrue("nothing left to do", live().isEmpty())
+        assertTrue("nothing left to do", live(FOLLOW_UP_WORK).isEmpty())
     }
 
     @Test
-    fun aPushDuringTheCheckLosesNothing() = runTest {
+    fun aPushDuringTheCheckReplacesTheJob() = runTest {
         stored("run_a", startedAt = 1)
         stored("run_b", B, startedAt = 2)
         on("run_a", A, "running", "completed")
         on("run_b", B, "completed")
-        push()
+        Wake.push(app)
         val first = live().single().id
         var pushed = false
-        barrier = { if (it == "settled run_a" && !pushed) { pushed = true; push() } }
+        barrier = { if (it == "settled run_a" && !pushed) { pushed = true; Wake.push(app) } }
         driver.setAllConstraintsMet(first)
         awaitEnd(first)
         runJob()
@@ -338,12 +296,19 @@ class WakeWorkerTest {
     fun anUnfinishedRunIsCheckedAfter10And30And90Seconds() = runTest {
         stored("run_a")
         on("run_a", A, "running")
-        push()
-        val delays = (1..4).map { runJob(); live().singleOrNull()?.initialDelayMillis }
-        assertEquals(listOf(10_000L, 30_000L, 90_000L, null), delays)
-        push() // the next push starts the sequence again
+        Wake.push(app)
         runJob()
-        assertEquals(10_000L, live().single().initialDelayMillis)
+        val delays = (1..3).map {
+            val next = live(FOLLOW_UP_WORK).first { it.state != WorkInfo.State.RUNNING }
+            release(next)
+            awaitEnd(next.id)
+            next.initialDelayMillis
+        }
+        assertEquals(listOf(10_000L, 30_000L, 90_000L), delays)
+        assertTrue("three at most", live(FOLLOW_UP_WORK).isEmpty())
+        Wake.push(app) // the next push starts the sequence again
+        runJob()
+        assertEquals(10_000L, live(FOLLOW_UP_WORK).single().initialDelayMillis)
     }
 
     @Test
@@ -357,23 +322,24 @@ class WakeWorkerTest {
         driver.setInitialDelayMet(periodic.id)
         driver.setAllConstraintsMet(periodic.id)
         driver.setPeriodDelayMet(periodic.id)
-        awaitWork { it.any { w -> !w.state.isFinished } }
-        Wake.idle()
-        runJob()
+        real { while (nm.activeNotifications.isEmpty()) delay(10) }
         assertEquals(app.getString(R.string.notif_reply_finished), text(A))
     }
 
     @Test
-    fun workOfAnEarlierConnectionDoesNothing() = runTest {
+    fun theCheckEvery15MinutesGoesWithTheConnection() = runTest {
+        assertEquals(1, live(CHECK_WORK).size)
+        app.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE).edit().putBoolean(SWITCH_MARKER, true).commit() // a switch cut short
+        restart()
+        assertTrue(live(CHECK_WORK).isEmpty())
+    }
+
+    // What an earlier version stored: the periodic work said "tick", a wake job also carried its epoch.
+    @Test
+    fun workAnEarlierVersionStoredStillChecks() = runTest {
         stored("run_a")
-        on("run_a", A, "running")
-        val old = epoch()
-        container.connect(Credentials(url(), "key-2")) // same server: run_a is kept
-        push()
-        for (cause in listOf(CAUSE_TICK, CAUSE_RECHECK, CAUSE_PUSH)) assertEquals(ListenableWorker.Result.success(), runWake(cause, epoch = old))
-        assertTrue(requests.isEmpty())
-        runJob()
-        assertEquals(listOf("run_a"), statusReads())
-        assertEquals(listOf("Bearer key-2"), auth.distinct())
+        on("run_a", A, "completed")
+        assertEquals(ListenableWorker.Result.success(), runWake("tick"))
+        assertEquals(app.getString(R.string.notif_reply_finished), text(A))
     }
 }

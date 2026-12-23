@@ -14,7 +14,6 @@ import pl.rycerz.apofis.notify.NotificationAccess
 import pl.rycerz.apofis.notify.Runtime
 import pl.rycerz.apofis.push.NTFY_PACKAGE
 import pl.rycerz.apofis.push.PushState
-import pl.rycerz.apofis.push.PushUi
 import pl.rycerz.apofis.push.TestPushResult
 import pl.rycerz.apofis.settings.ThemeMode
 import pl.rycerz.apofis.ui.shot
@@ -42,7 +41,7 @@ class NotificationsScreenshotTest {
         enterToSend = false,
         haptics = true,
         versionName = "0.1.0",
-        notifications = { NotificationsRow(NotificationsUi(ALLOWED, PushUi(push), null)) {} },
+        notifications = { NotificationsRow(NotificationsUi(ALLOWED, push, null)) {} },
         onConnection = {},
         onThemeMode = {},
         onDynamicColor = {},
@@ -58,7 +57,7 @@ class NotificationsScreenshotTest {
 
     @Composable
     private fun OnSheet(test: TestPushResult) =
-        NotificationsSheet(NotificationsUi(ALLOWED, PushUi(ON), test), onTest = {}, onRetry = {}, onTurnOff = {}, onSystemSettings = {}, onDismiss = {})
+        NotificationsSheet(NotificationsUi(ALLOWED, ON, test), onTest = {}, onRetry = {}, onTurnOff = {}, onSystemSettings = {}, onDismiss = {})
 
     @Test
     fun settings_notifications_off_light() = rule.shot("settings_notifications_off_light", ThemeMode.LIGHT) { Settings(PushState.Off) }

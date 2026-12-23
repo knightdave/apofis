@@ -56,7 +56,6 @@ import pl.rycerz.apofis.ui.settings.SettingsScreen
 import pl.rycerz.apofis.notify.NotificationAccess
 import pl.rycerz.apofis.notify.Runtime
 import pl.rycerz.apofis.push.PushState
-import pl.rycerz.apofis.push.PushUi
 import pl.rycerz.apofis.ui.settings.NotificationsRow
 import pl.rycerz.apofis.ui.settings.NotificationsUi
 import pl.rycerz.apofis.ui.theme.SeedSchemes
@@ -112,7 +111,7 @@ class ScreenshotTest {
         enterToSend = false,
         haptics = true,
         versionName = "0.1.0",
-        notifications = { NotificationsRow(NotificationsUi(NotificationAccess(Runtime.GRANTED, true, true, true), PushUi(PushState.NoDistributor), null)) {} },
+        notifications = { NotificationsRow(NotificationsUi(NotificationAccess(Runtime.GRANTED, true, true, true), PushState.NoDistributor, null)) {} },
         onConnection = {},
         onThemeMode = {},
         onDynamicColor = {},

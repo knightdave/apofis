@@ -156,7 +156,7 @@ fun AppNav(container: AppContainer) {
                 prefs,
                 serverUrl = conn?.credentials?.baseUrl.orEmpty(),
                 versionName = version,
-                notifications = { NotificationsSetting({ container.push }, { container.testPush }, container.notifyPrefs, container.pushCommands, conn?.generation ?: 0) },
+                notifications = { NotificationsSetting({ container.push }, { container.testPush }, container.notifyPrefs, container.scope) },
                 pictures = conn?.agentFiles?.let { files -> { key(files) { PicturesSetting(files.status, files::check) } } },
                 onConnection = { chosen = Screen.RECONNECT },
                 onLicenses = { chosen = Screen.LICENSES },

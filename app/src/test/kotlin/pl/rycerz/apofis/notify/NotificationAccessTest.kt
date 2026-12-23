@@ -30,13 +30,8 @@ class NotificationAccessTest {
     }
 
     private fun access() = notificationAccess(app, prefs)
-    /** The first send's decision; a true one is launched (the UI's part), which uses the chance up. */
-    private fun ask() = shouldAskNotifications(app, prefs).also {
-        if (it) {
-            asks += Manifest.permission.POST_NOTIFICATIONS
-            askLaunched(prefs)
-        }
-    }
+    /** The first send's decision; a true one is launched (the UI's part). */
+    private fun ask() = takeNotificationAsk(app, prefs).also { if (it) asks += Manifest.permission.POST_NOTIFICATIONS }
 
     @Test
     @Config(sdk = [37])
@@ -53,6 +48,15 @@ class NotificationAccessTest {
 
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS) // allowed later in system settings
         assertEquals(Runtime.GRANTED, access().runtime)
+    }
+
+    @Test
+    @Config(sdk = [37])
+    fun whatWasGrantedByTheFirstSendIsNeverAskedAbout() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        assertFalse(ask())
+        shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS) // taken back later
+        assertFalse(ask())
     }
 
     @Test

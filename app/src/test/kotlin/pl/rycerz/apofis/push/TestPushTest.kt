@@ -1,5 +1,9 @@
 package pl.rycerz.apofis.push
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -12,11 +16,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-private const val O = "1:g1" // the registration a test belongs to
-
+@OptIn(ExperimentalCoroutinesApi::class)
 class TestPushTest {
     private val server = MockWebServer()
-    private var now = 5_000_000L
     private lateinit var origin: String
     private lateinit var endpoint: String
 
@@ -30,14 +32,14 @@ class TestPushTest {
     @After
     fun tearDown() = server.close()
 
-    private fun push() = TestPush({ now }, OkHttpClient()) { validateEndpoint(it, setOf(NTFY_ORIGIN), origin) }
+    private fun TestScope.push() = TestPush(OkHttpClient(), backgroundScope) { validateEndpoint(it, setOf(NTFY_ORIGIN), origin) }
 
     private fun answer(code: Int) = server.enqueue(MockResponse.Builder().code(code).addHeader("Location", "$origin/upWIRECHECK013?up=1").build())
 
     @Test
     fun postsOnlyTheTestKindWithoutTheKey() = runTest {
         answer(200)
-        assertTrue(push().send(endpoint, O))
+        assertTrue(push().send(endpoint))
         val req = server.takeRequest()
         assertEquals("POST /upWIRECHECK012?up=1", "${req.method} ${req.target}")
         assertEquals("""{"kind":"test"}""", req.body!!.utf8())
@@ -48,12 +50,11 @@ class TestPushTest {
     @Test
     fun theAddressGoesOnlyWhereTheRuleAllows() = runTest {
         val t = push()
-        assertFalse(t.send("https://evil.example/upAbC123xyz_-9?up=1", O))
+        assertFalse(t.send("https://evil.example/upAbC123xyz_-9?up=1"))
         assertEquals(0, server.requestCount)
         answer(302)
-        now += 10_000
-        assertFalse(t.send(endpoint, O))
-        assertEquals(TestPushResult.SEND_FAILED, t.lastResult.value?.result)
+        assertFalse(t.send(endpoint))
+        assertEquals(TestPushResult.SEND_FAILED, t.lastResult.value)
         assertEquals("the redirect is not followed", 1, server.requestCount)
     }
 
@@ -62,26 +63,24 @@ class TestPushTest {
         for (arrives in listOf(true, false)) {
             answer(204)
             val t = push()
-            t.send(endpoint, O)
-            now += TEST_WINDOW_MS - 1
-            t.tick()
-            assertEquals(TestPushResult.SENT, t.lastResult.value?.result)
-            if (arrives) t.onWake(O) else now += 1
-            t.tick()
-            assertEquals(if (arrives) TestPushResult.WAKE_ARRIVED else TestPushResult.NO_WAKE, t.lastResult.value?.result)
+            t.send(endpoint)
+            advanceTimeBy(TEST_WINDOW_MS - 1)
+            runCurrent()
+            assertEquals(TestPushResult.SENT, t.lastResult.value)
+            if (arrives) t.onWake() else advanceTimeBy(1)
+            runCurrent()
+            assertEquals(if (arrives) TestPushResult.WAKE_ARRIVED else TestPushResult.NO_WAKE, t.lastResult.value)
         }
     }
 
     @Test
-    fun aSecondTapWithinTenSecondsSendsNothing() = runTest {
-        answer(200)
+    fun aClearedTestSaysNothingAnyMore() = runTest {
         answer(200)
         val t = push()
-        assertTrue(t.send(endpoint, O))
-        now += 9_999
-        assertFalse(t.send(endpoint, O))
-        assertEquals(1, server.requestCount)
-        now += 1
-        assertTrue(t.send(endpoint, O))
+        t.send(endpoint)
+        t.clear()
+        t.onWake()
+        advanceTimeBy(TEST_WINDOW_MS + 1)
+        assertNull(t.lastResult.value)
     }
 }

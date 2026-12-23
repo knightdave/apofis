@@ -36,7 +36,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val container = (application as ApofisApp).container
         handle(intent, fresh = savedInstanceState == null) // a recreated activity must not reopen a tapped chat
-        // The activity's own lifecycle: Apofis has one activity (two for a moment, see Foreground), and no foreground
+        // The activity's own lifecycle: Apofis has one activity (two for a moment, see AppContainer), and no foreground
         // service keeps streams alive.
         lifecycle.addObserver(
             LifecycleEventObserver { _, event ->

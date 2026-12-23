@@ -33,8 +33,6 @@ data class SessionDto(
     val preview: String?, // list rows only
     @SerialName("_lineage_root_id") val lineageRootId: String?,
     @SerialName("_lineage_ids") val lineageIds: List<String> = emptyList(),
-    @SerialName("parent_session_id") val parentSessionId: String? = null,
-    @SerialName("end_reason") val endReason: String? = null,
     // The server's delegate-child bit (api_server.py _session_response). Raw JSON: no value of it can fail the decoding.
     @SerialName("is_internal_child") val internalChild: JsonElement? = null,
 )
