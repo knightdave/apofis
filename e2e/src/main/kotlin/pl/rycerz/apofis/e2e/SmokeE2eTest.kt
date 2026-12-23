@@ -6,7 +6,7 @@ import org.junit.Test
 import org.junit.rules.TestName
 import org.junit.runner.RunWith
 
-/** Connects and leaves the Connect screen; sends nothing, so it costs no model run and creates no server session. */
+/** Connects and leaves the Connect screen; sends nothing. */
 @RunWith(AndroidJUnit4::class)
 class SmokeE2eTest {
     private val app = AppDriver()

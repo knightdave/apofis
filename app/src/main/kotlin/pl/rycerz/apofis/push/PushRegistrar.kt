@@ -500,11 +500,10 @@ class PushRegistrar(
         val install = prefs.getString(Keys.INSTALL_ID, null) ?: UUID.randomUUID().toString()
         val id = recordId(install, seq)
         val marker = ByteArray(8).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
-        val title = policy.recordTitle(context, id, marker)
+        val title = "$id op-$marker"
         commitLive {
             putString(Keys.INSTALL_ID, install).putInt(Keys.SEQ, seq)
             putString(Keys.PENDING_ID, id).putString(Keys.PENDING_ENDPOINT, endpoint).putString(Keys.PENDING_TITLE, title)
-            policy.recordIntent(prefs, this, id, title)
         }
         return id
     }
