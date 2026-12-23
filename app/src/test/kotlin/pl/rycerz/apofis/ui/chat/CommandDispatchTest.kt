@@ -3,7 +3,7 @@ package pl.rycerz.apofis.ui.chat
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore

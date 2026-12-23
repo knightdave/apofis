@@ -5,7 +5,7 @@ import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
