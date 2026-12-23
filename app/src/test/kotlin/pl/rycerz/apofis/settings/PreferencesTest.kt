@@ -16,6 +16,15 @@ class PreferencesTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
     @Test
+    fun whatWasNeverSetHasItsDefault() {
+        val p = Preferences(context)
+        assertEquals(ThemeMode.SYSTEM, p.themeMode.value)
+        assertTrue(p.dynamicColor.value && p.haptics.value)
+        assertFalse(p.pureBlack.value || p.enterToSend.value || p.blur.value)
+        assertEquals(1f, p.chatFontScale.value)
+    }
+
+    @Test
     fun chatFontScaleClampedAndRounded() {
         val prefs = Preferences(context)
         for ((asked, stored) in listOf(2f to 1.5f, 0.5f to 0.85f, 1.13f to 1.15f)) {

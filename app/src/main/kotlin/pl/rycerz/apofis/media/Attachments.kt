@@ -1,6 +1,7 @@
 package pl.rycerz.apofis.media
 
 import kotlinx.coroutines.flow.Flow
+import pl.rycerz.apofis.images.PICTURE_SUFFIXES
 import pl.rycerz.apofis.ui.chat.lf
 
 enum class AttachmentKind { PICTURE, FILE }
@@ -65,7 +66,6 @@ private const val TAG = "MEDIA:"
 private const val FENCE = "```"
 private const val MASK = '\u0000'
 private const val PUNCT = ".,;:!?"
-private val PICTURE_SUFFIXES = setOf("png", "jpg", "jpeg", "gif", "webp")
 
 private fun Map<String, AttachmentKind>.attachments() = map { (path, kind) -> Attachment(path, kind) }
 
@@ -220,11 +220,7 @@ sealed interface AttachmentState { // Off, Loading, Bound(digest: String), Unava
 
 interface Attachments {
     fun state(replyKey: String, path: String): Flow<AttachmentState>
+
+    /** Forgets why the picture failed, or its stored copy, and starts over. */
     fun retry(replyKey: String, path: String)
-    /** The identity's current attempt generation. A caller reads it before any suspension and passes it to [repair]. */
-    fun generation(replyKey: String, path: String): Long
-    /** Removes the binding only if it still holds [digest] and [generation] is still the identity's current one. */
-    fun repair(replyKey: String, path: String, digest: String, generation: Long)
-    /** Spec 6.3's form: a repair against the generation current at this call. */
-    fun repair(replyKey: String, path: String, digest: String) = repair(replyKey, path, digest, generation(replyKey, path))
 }

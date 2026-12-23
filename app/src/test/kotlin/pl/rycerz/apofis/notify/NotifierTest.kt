@@ -142,11 +142,7 @@ class NotifierTest {
     @Test
     fun aReplyCutOffByProcessDeathComesBackSilently() = runTest {
         start()
-        row(A, "run_a", 1)
-        notifier.beforeAck = { error("process death after the post") }
-        finish(A, "run_a", 1)
-        assertTrue(loud(A))
-        notifier.beforeAck = {}
+        row(A, "run_a", 1) // stored, and the process died before it was told
         notifier.replayOutbox(gen)
         assertTrue(silent(shown(A)!!))
         assertTrue(rows().isEmpty())
@@ -210,12 +206,11 @@ class NotifierTest {
     }
 
     @Test
-    fun aQuestionThatCouldNotBePostedIsReportedAndTriedAgain() = runTest {
+    fun aQuestionThatCouldNotBePostedIsTriedAgain() = runTest {
         start()
         notifier.beforePost = { error("the post failed") }
-        val receipts = NoticeReceipts()
-        withContext(receipts) { ask(A, "run_a", 1, "p1") }
-        assertTrue(runCatching { receipts.await() }.exceptionOrNull() is NoticeNotDelivered) // the background check retries
+        ask(A, "run_a", 1, "p1") // never throws: the next check reads the run again
+        assertNull(shown(A))
         notifier.beforePost = {}
         ask(A, "run_a", 1, "p1")
         assertTrue(loud(A))
@@ -226,12 +221,20 @@ class NotifierTest {
         start()
         ask(A, "run_a", 1, "p1")
         notifier.clearNeedsAnswer(A, "run_a", gen)
-        notifier.idle()
         assertNull(shown(A))
-        notifier.beforePost = { notifier.clearNeedsAnswer(B, "run_b", gen) } // answered elsewhere meanwhile
-        ask(B, "run_b", 1, "p1")
-        notifier.idle()
+        db.activeRunDao().upsert(ActiveRunEntity("run_b", B, null, "completed", 1))
+        ask(B, "run_b", 1, "p1") // the run ended meanwhile
         assertNull(shown(B))
+    }
+
+    @Test
+    fun aQuestionGoesWithAFinishThatMayNotBeShown() = runTest {
+        start()
+        ask(A, "run_a", 1, "p1")
+        nm.deleteNotificationChannel(CHANNEL_REPLIES)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL_REPLIES, "x", NotificationManager.IMPORTANCE_NONE))
+        finish(A, "run_a", 1)
+        assertTrue(active().isEmpty())
     }
 
     @Test

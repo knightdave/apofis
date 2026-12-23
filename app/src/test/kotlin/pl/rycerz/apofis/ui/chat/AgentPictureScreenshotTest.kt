@@ -62,8 +62,6 @@ class AgentPictureScreenshotTest {
         override fun state(replyKey: String, path: String): Flow<AttachmentState> =
             MutableStateFlow(if (path.endsWith("chart.png")) AttachmentState.Bound(digest) else AttachmentState.Unavailable)
         override fun retry(replyKey: String, path: String) {}
-        override fun generation(replyKey: String, path: String) = 0L
-        override fun repair(replyKey: String, path: String, digest: String, generation: Long) {}
     }
 
     @Test

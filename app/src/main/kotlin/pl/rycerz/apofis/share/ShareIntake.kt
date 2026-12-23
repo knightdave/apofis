@@ -19,9 +19,9 @@ const val MAX_SHARE_TEXT = 100_000
 
 /**
  * A share read into memory and waiting for Accept: [images] are re-encoded JPEGs, [notes] only the three SHARE_ kinds.
- * [version] is the container's slot version (0 until it is offered).
+ * Not a data class: two shares are never equal, so a Cancel or an Accept names exactly the one it showed.
  */
-data class Share(val version: Long, val text: String, val images: List<ByteArray>, val notes: Set<NoteKind>)
+class Share(val text: String, val images: List<ByteArray>, val notes: Set<NoteKind>)
 
 /** The one share note shown, sheet and draft alike: the first of these the share has. */
 val SHARE_NOTE_ORDER = listOf(NoteKind.SHARE_TOO_MANY, NoteKind.SHARE_IMAGES_FAILED, NoteKind.SHARE_TEXT_CUT)
@@ -88,7 +88,7 @@ suspend fun readShare(context: Context, share: ShareIntent, maxBytes: Long = Ima
             var kept = 0L
             for (uri in share.uris.take(ImageLimits.MAX_IMAGES)) {
                 when (val r = toUploadJpeg(context, ImageInput.Content(uri))) {
-                    is Encoded.Failed -> failed(notes, r.reason) // BUSY included: no retry, as for picked photos
+                    is Encoded.Failed -> failed(notes, r.reason)
                     is Encoded.Ok -> if (r.jpeg.size <= maxBytes - kept) {
                         images += r.jpeg
                         kept += r.jpeg.size
@@ -102,7 +102,7 @@ suspend fun readShare(context: Context, share: ShareIntent, maxBytes: Long = Ima
     }
     val cut = text.substring(0, graphemeCut(text, 0, MAX_SHARE_TEXT, up = false))
     if (cut.length != text.length) notes += NoteKind.SHARE_TEXT_CUT
-    return Share(0, cut, images, notes)
+    return Share(cut, images, notes)
 }
 
 private fun failed(notes: MutableSet<NoteKind>, reason: ImageFailure) {

@@ -17,7 +17,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 
 @Serializable
-data class Capabilities(val platform: String, val features: JsonObject = JsonObject(emptyMap()))
+data class Capabilities(val platform: String)
 
 @Serializable
 data class SessionDto(
@@ -33,8 +33,6 @@ data class SessionDto(
     val preview: String?, // list rows only
     @SerialName("_lineage_root_id") val lineageRootId: String?,
     @SerialName("_lineage_ids") val lineageIds: List<String> = emptyList(),
-    @SerialName("parent_session_id") val parentSessionId: String? = null,
-    @SerialName("end_reason") val endReason: String? = null,
     // The server's delegate-child bit (api_server.py _session_response). Raw JSON: no value of it can fail the decoding.
     @SerialName("is_internal_child") val internalChild: JsonElement? = null,
 )
@@ -60,15 +58,12 @@ data class MessageDto(
 data class MessagePage(@SerialName("session_id") val sessionId: String, @SerialName("data") val messages: List<MessageDto>)
 
 @Serializable
-data class RunStart(@SerialName("run_id") val runId: String, val replayed: Boolean = false)
+data class RunStart(@SerialName("run_id") val runId: String)
 
 @Serializable
 data class RunStatus(
     @SerialName("run_id") val runId: String,
     val status: String,
-    @SerialName("session_id") val sessionId: String?,
-    val output: String?,
-    val error: String?,
     @SerialName("admission_id") val admissionId: String?,
     @SerialName("execution_generation") val executionGeneration: Long?,
     @SerialName("pending_controls") val pendingControls: List<PendingControl> = emptyList(),
@@ -157,7 +152,7 @@ internal data class ModelOptionsDto(val model: String? = null, val provider: Str
     }
 
     /**
-     * Drops a provider marked not authenticated, every name that is blank or that setChoice would refuse, a model listed
+     * Drops a provider marked not authenticated, every name that is blank or that changeChoice would refuse, a model listed
      * twice in one provider and a slug listed twice (the first wins, order kept), and a provider left with no models.
      */
     fun options() = ModelOptions(
@@ -176,6 +171,17 @@ internal data class ModelOptionsDto(val model: String? = null, val provider: Str
     )
 }
 
-private const val MAX_NAME = 256 // ChatRepository.setChoice refuses a longer model or provider name
+private const val MAX_NAME = 256 // ChatRepository.changeChoice refuses a longer model or provider name
 
 private fun String?.usable() = this?.takeIf { it.isNotBlank() && it.length <= MAX_NAME }
+
+/** The picture add-on's ping is read twice: first this, since a newer add-on may shape everything else differently. */
+@Serializable
+internal data class PingHead(val name: String, val protocol: Long)
+
+@Serializable
+internal data class PingOffer(
+    val ready: Boolean = false,
+    @SerialName("max_bytes") val maxBytes: Long = 0,
+    val types: List<String> = emptyList(),
+)

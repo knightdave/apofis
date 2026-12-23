@@ -1,7 +1,7 @@
 package pl.rycerz.apofis.ui.settings
 
+import pl.rycerz.apofis.ui.theme.BackBar
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -21,7 +21,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -30,8 +29,6 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -62,7 +59,6 @@ import pl.rycerz.apofis.settings.CHAT_FONT_SCALE_MIN
 import pl.rycerz.apofis.settings.Preferences
 import pl.rycerz.apofis.settings.ThemeMode
 import pl.rycerz.apofis.settings.chatFontScaleStep
-import pl.rycerz.apofis.ui.theme.ApofisIconButton
 import pl.rycerz.apofis.ui.theme.ApofisSheet
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 import pl.rycerz.apofis.ui.theme.ChatText
@@ -76,59 +72,34 @@ internal fun displayBaseUrl(url: String): String =
     url.toHttpUrlOrNull()?.newBuilder()?.username("")?.password("")?.query(null)?.fragment(null)?.build()?.toString().orEmpty()
 
 /**
- * The settings as grouped cards. Stateless: the caller owns the values, and each shows what is stored. One feedback
- * event per gesture: navigation rows and switch rows give a selection, the theme choice only its sheet row's, the slider
- * one per step it moves; nothing else does. [themeSheetOpen] and [scrollState] set the initial state (goldens).
+ * The settings as grouped cards, bound to [prefs]: every row shows the stored value, and a choice is stored and shown at
+ * once. One feedback event per gesture: navigation rows and switch rows give a selection, the theme choice only its sheet
+ * row's, the slider one per step it moves; nothing else does.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
+    prefs: Preferences,
     serverUrl: String,
-    themeMode: ThemeMode,
-    dynamicColor: Boolean,
-    pureBlack: Boolean,
-    blur: Boolean,
-    chatFontScale: Float,
-    enterToSend: Boolean,
-    haptics: Boolean,
     versionName: String,
     notifications: @Composable () -> Unit,
     pictures: (@Composable () -> Unit)? = null,
     onConnection: () -> Unit,
-    onThemeMode: (ThemeMode) -> Unit,
-    onDynamicColor: (Boolean) -> Unit,
-    onPureBlack: (Boolean) -> Unit,
-    onBlur: (Boolean) -> Unit,
-    onChatFontScale: (Float) -> Unit,
-    onEnterToSend: (Boolean) -> Unit,
-    onHaptics: (Boolean) -> Unit,
     onLicenses: () -> Unit,
     onBack: () -> Unit,
-    themeSheetOpen: Boolean = false,
-    scrollState: ScrollState = rememberScrollState(),
 ) {
+    val themeMode by prefs.themeMode.collectAsState()
     val uriHandler = LocalUriHandler.current
     val sourceUrl = stringResource(R.string.settings_source_url)
     var linkFailed by remember { mutableStateOf(false) }
-    var themeSheet by rememberSaveable { mutableStateOf(themeSheetOpen) } // it always shows the stored mode
+    var themeSheet by rememberSaveable { mutableStateOf(false) }
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.settings_title)) },
-                navigationIcon = {
-                    ApofisIconButton(onClick = onBack, contentDescription = stringResource(R.string.back)) {
-                        Icon(painterResource(R.drawable.lucide_arrow_left), contentDescription = null, Modifier.size(20.dp))
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-            )
-        },
+        topBar = { BackBar(stringResource(R.string.settings_title), onBack) },
     ) { padding ->
         Column(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(scrollState)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
         ) {
             Section(R.string.settings_connection) {
@@ -136,14 +107,14 @@ fun SettingsScreen(
             }
             Section(R.string.settings_appearance) {
                 InfoRow(R.drawable.lucide_contrast, stringResource(R.string.settings_theme), stringResource(themeLabel(themeMode)), onClick = { themeSheet = true })
-                SwitchRow(R.drawable.lucide_palette, R.string.settings_dynamic_color, R.string.settings_dynamic_color_summary, dynamicColor, onDynamicColor)
-                SwitchRow(R.drawable.lucide_paint_bucket, R.string.settings_pure_black, R.string.settings_pure_black_summary, pureBlack, onPureBlack)
-                SwitchRow(R.drawable.lucide_blend, R.string.settings_blur, R.string.settings_blur_summary, blur, onBlur)
-                FontScaleRows(chatFontScale, onChatFontScale)
+                SwitchRow(R.drawable.lucide_palette, R.string.settings_dynamic_color, R.string.settings_dynamic_color_summary, prefs.dynamicColor.collectAsState().value, prefs::setDynamicColor)
+                SwitchRow(R.drawable.lucide_paint_bucket, R.string.settings_pure_black, R.string.settings_pure_black_summary, prefs.pureBlack.collectAsState().value, prefs::setPureBlack)
+                SwitchRow(R.drawable.lucide_blend, R.string.settings_blur, R.string.settings_blur_summary, prefs.blur.collectAsState().value, prefs::setBlur)
+                FontScaleRows(prefs.chatFontScale.collectAsState().value, prefs::setChatFontScale)
             }
             Section(R.string.settings_behaviour) {
-                SwitchRow(R.drawable.lucide_corner_down_left, R.string.settings_enter_to_send, R.string.settings_enter_to_send_summary, enterToSend, onEnterToSend)
-                SwitchRow(R.drawable.lucide_vibrate, R.string.settings_haptics, R.string.settings_haptics_summary, haptics, onHaptics)
+                SwitchRow(R.drawable.lucide_corner_down_left, R.string.settings_enter_to_send, R.string.settings_enter_to_send_summary, prefs.enterToSend.collectAsState().value, prefs::setEnterToSend)
+                SwitchRow(R.drawable.lucide_vibrate, R.string.settings_haptics, R.string.settings_haptics_summary, prefs.haptics.collectAsState().value, prefs::setHaptics)
             }
             Section(R.string.settings_notifications) { notifications() }
             if (pictures != null) Section(R.string.settings_pictures) { pictures() }
@@ -176,7 +147,7 @@ fun SettingsScreen(
                     themeIcon(mode),
                     stringResource(themeLabel(mode)),
                     onClick = {
-                        onThemeMode(mode)
+                        prefs.setThemeMode(mode)
                         themeSheet = false
                     },
                     modifier = Modifier.semantics { selected = mode == themeMode },
@@ -190,41 +161,6 @@ fun SettingsScreen(
         }
     }
 }
-
-/** [SettingsScreen] bound to [prefs]: every row shows the stored value, and a choice is stored and shown at once. */
-@Composable
-fun SettingsScreen(
-    prefs: Preferences,
-    serverUrl: String,
-    versionName: String,
-    notifications: @Composable () -> Unit,
-    pictures: (@Composable () -> Unit)? = null,
-    onConnection: () -> Unit,
-    onLicenses: () -> Unit,
-    onBack: () -> Unit,
-) = SettingsScreen(
-    serverUrl = serverUrl,
-    themeMode = prefs.themeMode.collectAsState().value,
-    dynamicColor = prefs.dynamicColor.collectAsState().value,
-    pureBlack = prefs.pureBlack.collectAsState().value,
-    blur = prefs.blur.collectAsState().value,
-    chatFontScale = prefs.chatFontScale.collectAsState().value,
-    enterToSend = prefs.enterToSend.collectAsState().value,
-    haptics = prefs.haptics.collectAsState().value,
-    versionName = versionName,
-    notifications = notifications,
-    pictures = pictures,
-    onConnection = onConnection,
-    onThemeMode = prefs::setThemeMode,
-    onDynamicColor = prefs::setDynamicColor,
-    onPureBlack = prefs::setPureBlack,
-    onBlur = prefs::setBlur,
-    onChatFontScale = prefs::setChatFontScale,
-    onEnterToSend = prefs::setEnterToSend,
-    onHaptics = prefs::setHaptics,
-    onLicenses = onLicenses,
-    onBack = onBack,
-)
 
 private fun themeLabel(mode: ThemeMode) = when (mode) {
     ThemeMode.SYSTEM -> R.string.settings_theme_system
@@ -310,11 +246,13 @@ private fun Section(title: Int, content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
-/** A row with a [value]; with [onClick] it navigates: a chevron and one selection feedback per tap. */
+/** A row with a [value]; with [onClick] it navigates: a chevron and one selection feedback per tap. Not [enabled], it is faded. */
 @Composable
-private fun InfoRow(icon: Int, title: String, value: String? = null, onClick: (() -> Unit)? = null) {
+internal fun InfoRow(icon: Int, title: String, value: String? = null, enabled: Boolean = true, onClick: (() -> Unit)? = null) {
     val haptics = ApofisTheme.haptics
-    RowLayout(if (onClick != null) Modifier.clickable(role = Role.Button) { haptics.selection(); onClick() } else Modifier, icon, title, value) {
+    val tap = if (onClick != null) Modifier.clickable(enabled = enabled, role = Role.Button) { haptics.selection(); onClick() } else Modifier
+    // Faded as a disabled sheet row is (0.38), still there to read.
+    RowLayout(tap.alpha(if (enabled) 1f else 0.38f), icon, title, value) {
         if (onClick != null) {
             Icon(
                 painterResource(R.drawable.lucide_chevron_right),
@@ -340,7 +278,7 @@ private fun SwitchRow(icon: Int, title: Int, summary: Int, checked: Boolean, onC
 
 /** 15 sp row, 20 dp icon in a 36 dp slot, 12 by 11 dp padding, at least 48 dp tall; [trailing] sits at the end. */
 @Composable
-internal fun RowLayout(modifier: Modifier, icon: Int, title: String, value: String? = null, trailing: @Composable () -> Unit) {
+private fun RowLayout(modifier: Modifier, icon: Int, title: String, value: String? = null, trailing: @Composable () -> Unit) {
     Row(
         modifier
             .fillMaxWidth()

@@ -12,20 +12,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.os.Bundle
 import org.robolectric.Shadows.shadowOf
 import pl.rycerz.apofis.api.ApiError
-
-/** Simulated process death: an Error, so no production catch block swallows it. */
-class Death : Error()
-
-/** Ordered record of side effects. */
-class EventLog {
-    val events = mutableListOf<String>()
-    private var count = 0
-    fun step(name: String) {
-        count++
-        events += name
-    }
-    fun count() = count
-}
+import pl.rycerz.apofis.api.SessionDto
 
 data class Row(
     val title: String?,
@@ -33,8 +20,6 @@ data class Row(
     var hidden: Boolean = false,
     var pinned: Boolean = false,
     var messageCount: Int = 0,
-    var parent: String? = null,
-    var endReason: String? = null,
 )
 
 /** One Hermes server's sessions. Explicitly deleted ids are retired (409 session_deleted), as on Hermes. */
@@ -44,33 +29,28 @@ class FakeServer(val url: String) {
     val created = mutableListOf<Pair<String, String>>() // (id, prompt)
 }
 
-class FakeRecordApi(private val s: FakeServer, private val log: EventLog = EventLog()) : RecordApi {
-    override val server get() = s.url
+class FakeRecordApi(private val s: FakeServer) : RecordApi {
     var failWith: Exception? = null
     var sendFails = false // the create request fails on the wire
-    var beforeCall: suspend (String) -> Unit = {} // suspends a call, for tests that change things meanwhile
     val calls = mutableListOf<String>()
 
-    private suspend fun call(name: String) {
-        beforeCall(name)
-        log.step("${s.url} $name")
+    private fun call(name: String) {
         calls += name
         failWith?.let { throw it }
     }
 
-    override suspend fun create(id: String, title: String, prompt: String): Boolean {
+    override suspend fun create(id: String, title: String, prompt: String) {
         call("create $id")
         if (sendFails) throw ApiError.Network(java.io.IOException("down"))
         if (id in s.retired) throw ApiError.Conflict("session_deleted")
-        if (id in s.rows) return false
+        if (id in s.rows) return
         s.rows[id] = Row(title, "api_server")
         s.created += id to prompt
-        return true
     }
 
-    override suspend fun read(id: String): RecordRow? {
+    override suspend fun read(id: String): SessionDto? {
         call("read $id")
-        return s.rows[id]?.let { RecordRow(it.title, it.source, it.hidden, it.pinned, it.messageCount, it.parent, it.endReason) }
+        return s.rows[id]?.let { SessionDto(id, it.source, it.title, it.pinned, false, it.hidden, 1.0, null, it.messageCount, null, null) }
     }
 
     override suspend fun hide(id: String) {
@@ -80,15 +60,12 @@ class FakeRecordApi(private val s: FakeServer, private val log: EventLog = Event
 }
 
 /**
- * The connector seen through [UnifiedPushPort], with the distributor's subscriptions tracked by token: unregistering the
- * last instance forgets the saved distributor; [lostRegistration] drops the connector's token mapping (its database was
- * lost) while the distributor keeps the subscription.
+ * The connector seen through [UnifiedPushPort], with the distributor's subscriptions tracked by token; [lostRegistration]
+ * drops the connector's token mapping (its database was lost) while the distributor keeps the subscription.
  */
-class FakePort(private val log: EventLog = EventLog()) : UnifiedPushPort {
+class FakePort : UnifiedPushPort {
     val installed = mutableListOf(NTFY_PACKAGE)
-    var saved: String? = null
-    var acked = true
-    val connectorTokens = mutableMapOf<String, String>() // instance to token, as the connector knows it
+    private val connectorTokens = mutableMapOf<String, String>() // instance to token, as the connector knows it
     val subscribed = mutableSetOf<String>() // tokens the distributor holds
     val calls = mutableListOf<String>()
     var lostRegistration = false
@@ -100,25 +77,15 @@ class FakePort(private val log: EventLog = EventLog()) : UnifiedPushPort {
     val registered: Set<String> get() = connectorTokens.keys
 
     override fun distributors(c: Context) = installed.toList()
-    override fun saved(c: Context) = saved?.takeIf { it in installed }
-    override fun acked(c: Context) = saved(c)?.takeIf { acked }
-    override fun save(c: Context, d: String) {
-        log.step("save $d"); calls += "save $d"; saved = d
+    override fun register(c: Context, distributor: String, instance: String) {
+        calls += "save $distributor"
+        calls += "register $instance"
+        subscribed += connectorTokens.getOrPut(instance) { if (lostRegistration) "tok-$instance-new${nextToken++}" else "tok-$instance" }
     }
-    override fun register(c: Context, instance: String, journal: (String, String) -> Unit) {
-        log.step("register $instance")
-        val token = connectorTokens[instance] ?: (if (lostRegistration) "tok-$instance-new${nextToken++}" else "tok-$instance")
-        connectorTokens[instance] = token
-        journal(saved ?: NTFY_PACKAGE, token)
-        log.step("REGISTER sent $instance")
-        calls += "register $instance"; subscribed += token
-    }
-    override fun unregister(c: Context, r: Registration, connector: Boolean) {
-        log.step("unregister ${r.instance}")
-        calls += "unregister ${r.instance}" + (r.token?.let { " $it" } ?: "") + (if (connector) "" else " token-only")
-        r.token?.let { subscribed -= it }
-        if (connector) connectorTokens.remove(r.instance)?.let { subscribed -= it }
-        if (connectorTokens.isEmpty()) saved = null
+    override fun unregister(c: Context, instance: String) {
+        calls += "unregister $instance"
+        subscribed -= "tok-$instance"
+        connectorTokens.remove(instance)?.let { subscribed -= it }
     }
 }
 
@@ -131,13 +98,10 @@ class TestPolicy(private val allowed: Set<String> = setOf(NTFY_PACKAGE)) : PushP
 
 /**
  * SharedPreferences as Android behaves: a commit changes memory first, then writes the whole map to [disk]; when
- * [onCommit] returns false the write fails and memory keeps the change. [restart] is a new process reading [disk].
- * [onCommit] gets the keys the commit touches and may throw [Death].
+ * [onCommit] returns false the write fails and memory keeps the change. [onCommit] gets the keys the commit touches.
  */
 class FakePrefs(val disk: MutableMap<String, Any?> = mutableMapOf(), var onCommit: (Set<String>) -> Boolean = { true }) : SharedPreferences {
     private val mem = disk.toMutableMap()
-    fun restart() = FakePrefs(disk, onCommit)
-
     @Suppress("UNCHECKED_CAST")
     private fun <T> get(key: String, default: T): T = (mem[key] as T?) ?: default
     override fun getAll(): Map<String, *> = mem.toMap()
@@ -177,24 +141,22 @@ class FakePrefs(val disk: MutableMap<String, Any?> = mutableMapOf(), var onCommi
 }
 
 /**
- * The receiver's context: records the connector's broadcasts (the ACK among them) into [log], hands out [prefs] for the
- * push prefs, and is its own application context so tests choose the sink and the test push.
+ * The receiver's context: records the connector's broadcasts (the ACK among them), hands out [prefs] for the push prefs,
+ * and is its own application context so tests choose the test push.
  */
 class LogContext(
     base: Context,
-    private val log: EventLog,
     private val prefs: SharedPreferences? = null,
-    override val pushSink: PushSink? = null,
     override val testPush: TestPush? = null,
-) : ContextWrapper(base), PushSinkProvider {
-    var registrar: PushRegistrar? = null
-    override val pushRegistrar: PushRegistrar? get() = registrar
+) : ContextWrapper(base), PushProvider {
+    override var pushRegistrar: PushRegistrar? = null
     val sent = mutableListOf<Intent>()
+    var onSend: (Intent) -> Unit = {}
     override fun getApplicationContext(): Context = this
     override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
         if (name == PUSH_PREFS && prefs != null) prefs else super.getSharedPreferences(name, mode)
     private fun record(intent: Intent) {
-        log.step("broadcast ${intent.action?.substringAfterLast('.')} to ${intent.`package`}")
+        onSend(intent)
         sent += intent
     }
     override fun sendBroadcast(intent: Intent) = record(intent)

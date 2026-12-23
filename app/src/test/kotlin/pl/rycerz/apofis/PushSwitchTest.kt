@@ -1,7 +1,9 @@
 package pl.rycerz.apofis
 
+import pl.rycerz.apofis.sync.SendWorker
+import pl.rycerz.apofis.db.SessionEntity
+import org.junit.Assert.assertTrue
 import android.app.Application
-import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.WorkManager
@@ -10,17 +12,15 @@ import javax.crypto.KeyGenerator
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import pl.rycerz.apofis.db.AppDatabase
 import pl.rycerz.apofis.push.FakePort
+import pl.rycerz.apofis.push.FakePrefs
 import pl.rycerz.apofis.push.Keys
 import pl.rycerz.apofis.push.PublishWorker
-import pl.rycerz.apofis.push.Registration
-import pl.rycerz.apofis.push.pushPrefs
 import pl.rycerz.apofis.settings.CredentialStore
 import pl.rycerz.apofis.settings.Credentials
 
@@ -31,15 +31,16 @@ class PushSwitchTest {
     private val db = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java).allowMainThreadQueries().build()
     private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
     private val store = CredentialStore(app) { key }
-    private val push = pushPrefs(app)
-    private val fake = FakePort()
-    private val port = object : pl.rycerz.apofis.push.UnifiedPushPort by fake {
-        override fun register(c: Context, instance: String, journal: (String, String) -> Unit) {
-            fake.register(c, instance, journal)
-            // Its NEW_ENDPOINT arrives while the switch still runs (connected() is null then).
-            push.edit().putString(Keys.ENDPOINT_NEW, "https://ntfy.sh/upAbC123xyz_-9?up=1").putString(Keys.ENDPOINT_NEW_TOKEN, "tok-$instance").commit()
-        }
+    private val port = FakePort()
+    private val cache = app.getSharedPreferences(CACHE_PREFS, android.content.Context.MODE_PRIVATE)
+
+    // Each commit of the next instance: whether the switch marker was there, and the connection epoch then.
+    private val atRevocation = mutableListOf<Pair<Boolean, Long>>()
+    private val push = FakePrefs(mutableMapOf(Keys.ENABLED to true, Keys.GENERATION to 1L)) {
+        if (Keys.GENERATION in it) atRevocation += cache.contains(SWITCH_MARKER) to connectionEpoch(app)
+        diskWorks
     }
+    private var diskWorks = true
 
     // WorkManager holds its work: in these tests nothing runs it in the background (it would use the app's own
     // container); each test runs what the jobs run, on its own container.
@@ -57,43 +58,36 @@ class PushSwitchTest {
     }
 
     @Test
-    fun aServerChangeRevokesTheOldRegistrationAndRegistersAnew() = runTest {
-        val container = AppContainer(app, store, port) { db }
+    fun aServerChangeRevokesTheOldRegistrationOnDiskBeforeItsMarkerAndRegistersAnew() = runTest {
+        val container = AppContainer(app, store, port, push) { db }
         container.connect(Credentials("https://a.example/", "key-a"))
-        // Push on, with a journaled registration for the current instance.
-        assertTrue(push.edit().putBoolean(Keys.ENABLED, true).putLong(Keys.GENERATION, 1)
-            .putString(Keys.REGISTRATION, Registration("g1", "io.heckel.ntfy", "tok-g1", connectionEpoch(app)).encode()).commit())
+        atRevocation.clear()
+        port.calls.clear()
+        val epoch = connectionEpoch(app)
 
         container.connect(Credentials("https://b.example/", "key-b"))
 
-        assertEquals("connect sends nothing to the distributor", emptyList<String>(), fake.calls)
-        assertTrue(push.contains(Keys.REVOKE))
-        assertEquals(1, WorkManager.getInstance(app).getWorkInfosForUniqueWork(PublishWorker.LOCAL_NAME).get().size)
+        assertEquals("the new generation is committed before the marker and the new epoch", listOf(false to epoch), atRevocation)
+        assertEquals(listOf("unregister g2"), port.calls)
         assertEquals(1, WorkManager.getInstance(app).getWorkInfosForUniqueWork(PublishWorker.NAME).get().size)
-        assertEquals(pl.rycerz.apofis.push.PushState.Registering, container.push.ui.value.state)
-        // The local job is the only place that sends it.
-        assertTrue(container.push.reconcileLocal())
-        assertEquals(listOf("unregister g1 tok-g1", "save io.heckel.ntfy", "register g2"), fake.calls)
-        assertEquals("registered under the epoch the switch advanced", connectionEpoch(app), pl.rycerz.apofis.push.registrationOf(push)?.epoch)
-        assertTrue(!push.contains(Keys.REVOKE))
+        container.push.sync()
+        assertEquals(listOf("unregister g2", "save io.heckel.ntfy", "register g3"), port.calls)
     }
 
+    /** Nothing has changed yet at this step: the old connection goes on, and with it what waits to be sent. */
     @Test
-    fun aWakeForTheOldRegistrationIsDroppedOnceTheSwitchStarts() = runTest {
-        val container = AppContainer(app, store, port) { db }
+    fun aSwitchThatCannotWithdrawTheOldAddressLeavesTheOldConnectionGoing() = runTest {
+        val container = AppContainer(app, store, port, push) { db }
         container.connect(Credentials("https://a.example/", "key-a"))
-        val epoch = connectionEpoch(app)
-        assertTrue(push.edit().putBoolean(Keys.ENABLED, true).putLong(Keys.GENERATION, 1)
-            .putString(Keys.REGISTRATION, Registration("g1", "io.heckel.ntfy", "tok-g1", epoch).encode()).commit())
-        var wakes = 0
-        val sink = pl.rycerz.apofis.push.PushSink { _, _ -> wakes++; true }
-        val ctx = pl.rycerz.apofis.push.LogContext(app, pl.rycerz.apofis.push.EventLog(), null, sink)
-        container.beforeSwitch = { // the switch has begun (its generation already advanced): a MESSAGE for the old token
-            pl.rycerz.apofis.push.PushReceiver().receive(ctx, android.content.Intent("org.unifiedpush.android.connector.MESSAGE")
-                .setPackage(app.packageName).putExtra("token", "tok-g1").putExtra("bytesMessage", byteArrayOf(1)), {}, schedule = {})
-        }
-        container.connect(Credentials("https://b.example/", "key-b"))
-        assertEquals(0, wakes)
-        assertEquals(epoch + 1, connectionEpoch(app))
+        db.sessionDao().upsert(SessionEntity("apofis-a", "apofis-a", "", null, false, false, 1.0, null, 0, null, false, true))
+        container.connected()!!.sendQueue.enqueue("apofis-a", "later")
+        val work = WorkManager.getInstance(app)
+        work.cancelUniqueWork(SendWorker.WORK_NAME).result.get() // as a worker ends that finds no connection meanwhile
+        diskWorks = false
+
+        assertTrue(runCatching { container.connect(Credentials("https://b.example/", "key-b")) }.isFailure)
+
+        assertEquals("https://a.example/", container.connected()!!.credentials.baseUrl)
+        assertEquals(1, work.getWorkInfosForUniqueWork(SendWorker.WORK_NAME).get().count { !it.state.isFinished })
     }
 }

@@ -5,7 +5,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
@@ -69,14 +68,21 @@ fun Modifier.sidewaysScroll(state: ScrollState, density: Density): Modifier {
     return claimSideways { state.scrollsSideways(tolerance) }.horizontalScroll(state, enabled = state.scrollsSideways(tolerance))
 }
 
-/** Observe a single short tap without consuming the down, movement or release needed by text selection and scrolling. */
-internal suspend fun AwaitPointerEventScope.shortTapUp(down: PointerInputChange, pass: PointerEventPass): Offset? {
+/**
+ * Observe a single short tap without consuming the down, movement or release needed by text selection and scrolling: the
+ * release, or null. With [watchFinal] a press consumed after [pass] ends it too.
+ */
+internal suspend fun AwaitPointerEventScope.shortTapUp(down: PointerInputChange, pass: PointerEventPass, watchFinal: Boolean = false): PointerInputChange? {
     while (true) {
+        if (watchFinal) {
+            val pressed = awaitPointerEvent(PointerEventPass.Final).changes.singleOrNull() ?: return null
+            if (pressed.id != down.id || pressed.isConsumed) return null
+        }
         val change = awaitPointerEvent(pass).changes.singleOrNull() ?: return null
         if (change.id != down.id || change.isConsumed ||
             change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis ||
             (change.position - down.position).getDistance() > viewConfiguration.touchSlop
         ) return null
-        if (!change.pressed) return change.position
+        if (!change.pressed) return change
     }
 }

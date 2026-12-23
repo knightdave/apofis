@@ -10,16 +10,17 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import java.security.GeneralSecurityException
 import java.security.MessageDigest
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.KeyGenerator
+import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -48,7 +49,6 @@ import pl.rycerz.apofis.db.AgentFileEntity
 import pl.rycerz.apofis.db.AppDatabase
 import pl.rycerz.apofis.db.PendingSendEntity
 import pl.rycerz.apofis.db.SessionEntity
-import pl.rycerz.apofis.push.Wake
 import pl.rycerz.apofis.settings.CredentialStore
 import pl.rycerz.apofis.settings.Credentials
 import pl.rycerz.apofis.sync.RetryResult
@@ -91,7 +91,6 @@ class AppContainerTest {
     @After
     fun tearDown() {
         runBlocking { withTimeout(10_000) { containers.forEach { it.scope.coroutineContext.job.cancelAndJoin() } } }
-        Wake.idle()
         db.close()
         servers.forEach { it.close() }
     }
@@ -172,10 +171,16 @@ class AppContainerTest {
 
     @Test
     fun aSwitchLeavesNoPictureOfTheOldServer() = runTest {
+        val asked = CountDownLatch(1)
+        val release = CountDownLatch(1)
         val first = server { request ->
             when (request.url.encodedPath) {
                 "/apofis-media/v1/ping" -> json("""{"name":"apofis-media","protocol":1,"ready":true,"max_bytes":10485760,"types":["png"]}""")
-                "/apofis-media/v1/file" -> MockResponse.Builder().addHeader("Content-Type", "image/png").body(Buffer().write(CHART)).build()
+                "/apofis-media/v1/file" -> {
+                    asked.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                    MockResponse.Builder().addHeader("Content-Type", "image/png").body(Buffer().write(CHART)).build()
+                }
                 else -> json("", 404)
             }
         }
@@ -185,20 +190,12 @@ class AppContainerTest {
         val stored = container.imageStore.put(byteArrayOf(1, 2, 3))!!
         db.agentFileDao().insert(AgentFileEntity(CHAT, 1, "/srv/out/old.png", stored))
         // A second picture is still being fetched: its answer is held past the switch.
-        val answered = CompletableDeferred<Job>()
-        val release = CompletableDeferred<Unit>()
-        files.afterAnswer = { p ->
-            if (p == PICTURE_PATH) {
-                answered.complete(currentCoroutineContext().job)
-                withContext(NonCancellable) { release.await() }
-            }
-        }
         backgroundScope.launch(Dispatchers.Default) { files.forChat(CHAT).state("r1", PICTURE_PATH).collect {} }
-        val fetch = within { answered.await() }
+        within { withContext(Dispatchers.IO) { asked.await() } }
 
         container.connect(recordingServer().credentials("key-b"))
-        release.complete(Unit)
-        within { fetch.join() }
+        release.countDown()
+        withContext(Dispatchers.Default) { delay(300) } // a picture that was still taken would be stored in this time
 
         assertEquals(emptyList<String>(), db.agentFileDao().digests())
         assertNull(container.imageStore.file(stored))
@@ -268,10 +265,8 @@ class AppContainerTest {
         locked.await()
         val repo = old.repo
         old.composer.sendWithImages("apofis-a") { t, _ -> repo.send("apofis-a", t) }!! // waits for the lock: not stored yet
-        val switching = CompletableDeferred<Unit>()
-        container.beforeSwitch = { switching.complete(Unit) }
         val connect = async(Dispatchers.IO) { container.connect(first.copy(apiKey = "k2")) }
-        switching.await()
+        eventually("the switch has begun") { container.connected() == null }
         held.complete(Unit)
         lock.join()
         connect.await()
@@ -344,8 +339,7 @@ class AppContainerTest {
         val requests = Collections.synchronizedList(mutableListOf<String>())
         container.connect(recordingServer(requests).credentials())
         val c = container.connected()!!
-        container.onStart()
-        container.awaitLifecycle()
+        container.onStart().join()
         // Another client may have added turns while the phone slept: the list is read again.
         eventually("session refresh") { synchronized(requests) { "GET /api/sessions" in requests } }
         addSession("apofis-a")
@@ -355,6 +349,32 @@ class AppContainerTest {
         c.follower.onRunStarted("apofis-a", "run_late")
 
         assertTrue(c.follower.following.isEmpty())
+    }
+
+    @Test
+    fun aStopDuringASlowResumeEndsPausedAndTheLateStopOfAnOlderActivityPausesNothing() = runTest {
+        container.connect(recordingServer(Collections.synchronizedList(mutableListOf())).credentials())
+        val c = container.connected()!!
+        addSession("apofis-a")
+        db.activeRunDao().upsert(ActiveRunEntity("run_late", "apofis-a", null, "running", 1L))
+        suspend fun streams() = !c.follower.also { it.onRunStarted("apofis-a", "run_late") }.following.isEmpty()
+
+        container.onStart()
+        container.onStart().join() // the system started the app again: the new activity is visible before the old one stops
+        container.onStop()
+        assertTrue("still visible", streams())
+
+        val held = CountDownLatch(1)
+        val locked = CountDownLatch(1)
+        thread { synchronized(container) { locked.countDown(); held.await() } } // a resume waits here
+        locked.await()
+        val resume = container.onStart()
+        Thread.sleep(200)
+        container.onStop()
+        container.onStop() // the last activity is gone while the resume is still on its way
+        held.countDown()
+        resume.join()
+        assertTrue(!streams())
     }
 
     @Test

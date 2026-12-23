@@ -57,18 +57,18 @@ class DaosTest {
         dao.replaceSession("s", listOf(message("s", 2), message("s", 0), message("s", 1)))
         dao.replaceSession("other", listOf(message("other", 0, id = 99)))
 
-        assertEquals(listOf(0, 1, 2), dao.observe("s").first().map { it.position })
+        assertEquals(listOf(0, 1, 2), dao.rows("s").map { it.position })
         assertEquals(2L, dao.maxId("s"))
         assertNull(dao.maxId("missing"))
 
         // A failing insert (duplicate primary key) must roll back the delete too.
         val failed = runCatching { dao.replaceSession("s", listOf(message("s", 5, content = "new"), message("s", 5))) }
         assertTrue(failed.exceptionOrNull() is SQLiteConstraintException)
-        assertEquals(listOf("m0", "m1", "m2"), dao.observe("s").first().map { it.content })
+        assertEquals(listOf("m0", "m1", "m2"), dao.rows("s").map { it.content })
 
         dao.replaceSession("s", listOf(message("s", 0, id = 10, content = "fresh")))
-        assertEquals(listOf("fresh"), dao.observe("s").first().map { it.content })
-        assertEquals(listOf(99L), dao.observe("other").first().map { it.id })
+        assertEquals(listOf("fresh"), dao.rows("s").map { it.content })
+        assertEquals(listOf(99L), dao.rows("other").map { it.id })
     }
 
     @Test
@@ -93,16 +93,7 @@ class DaosTest {
         assertEquals("retry me", db.pendingSendDao().get("p")?.text)
         assertEquals("unsent", dao.get("unsent")?.key)
         assertEquals("running", dao.get("running")?.key)
-        assertEquals(emptyList<MessageEntity>(), db.messageDao().observe("gone").first())
-    }
-
-    @Test
-    fun findByAnyIdMatchesLineage() = runTest {
-        val dao = db.sessionDao()
-        dao.upsert(session("k1", currentId = "c_3", lineageIds = "a_1,b_2,c_3"))
-
-        for (id in listOf("k1", "c_3", "a_1", "b_2")) assertEquals(id, "k1", dao.findByAnyId(id)?.key)
-        for (id in listOf("b", "a?1", "%", "")) assertNull(id, dao.findByAnyId(id))
+        assertEquals(emptyList<MessageEntity>(), db.messageDao().rows("gone"))
     }
 
     @Test
@@ -119,15 +110,15 @@ class DaosTest {
         db.sessionDao().delete("s")
 
         assertNull(db.sessionDao().get("s"))
-        assertEquals(emptyList<MessageEntity>(), db.messageDao().observe("s").first())
+        assertEquals(emptyList<MessageEntity>(), db.messageDao().rows("s"))
         assertEquals(emptyList<PendingSendEntity>(), db.pendingSendDao().observe("s").first())
         assertNull(db.activeRunDao().forSession("s"))
-        assertEquals(emptyList<ReplyOutcomeEntity>(), db.replyOutcomeDao().observe("s").first())
+        assertEquals(emptyList<ReplyOutcomeEntity>(), db.replyOutcomeDao().rows("s"))
 
-        assertEquals(1, db.messageDao().observe("t").first().size)
+        assertEquals(1, db.messageDao().rows("t").size)
         assertEquals(listOf("p-t"), db.pendingSendDao().allQueued().map { it.idempotencyKey })
         assertEquals(listOf("r-t"), db.activeRunDao().all().map { it.runId })
-        assertEquals(1, db.replyOutcomeDao().observe("t").first().size)
+        assertEquals(1, db.replyOutcomeDao().rows("t").size)
     }
 
     @Test

@@ -135,7 +135,7 @@ class ShareGateTest : ShareFixture() {
             val share = checkNotNull(offered())
             assertEquals("hello", share.text)
             assertNull(activity!!.get().intent.action) // handed over once
-            apofis.container.cancelShare(share.version)
+            apofis.container.cancelShare(share)
             activity!!.pause().stop().destroy()
 
             // A rotation or a restore delivers the old share again, with saved state.

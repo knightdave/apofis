@@ -59,7 +59,7 @@ import pl.rycerz.apofis.run.LiveReply
 import pl.rycerz.apofis.sync.CancelResult
 import pl.rycerz.apofis.sync.RetryResult
 import pl.rycerz.apofis.sync.cleanTitle
-import pl.rycerz.apofis.sync.takeCodePoints
+import pl.rycerz.apofis.sync.cutTo
 
 data class ChatUiState(
     val sessionKey: String,
@@ -441,7 +441,7 @@ class ChatViewModel(
                 val p = live.pending?.takeIf { it.kind == "clarify" } ?: return false
                 answerClarify(live.runId, p.requestId, p.executionGeneration, choice = null)
             }
-            is Parsed.Unknown -> return refuse(NoteKind.CMD_UNKNOWN, "/${parsed.word}".takeCodePoints(32))
+            is Parsed.Unknown -> return refuse(NoteKind.CMD_UNKNOWN, "/${parsed.word}".cutTo(32))
             is Parsed.Run -> parsed
         }
         val claimed = shown to claim.revision

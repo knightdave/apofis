@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
-import android.os.SystemClock
 import android.util.Log
 import androidx.room.withTransaction
 import androidx.work.WorkManager
@@ -14,7 +13,6 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +24,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -62,14 +61,11 @@ import pl.rycerz.apofis.notify.Notifier
 import pl.rycerz.apofis.notify.chatUri
 import pl.rycerz.apofis.push.HermesRecordApi
 import pl.rycerz.apofis.push.PublishWorker
-import pl.rycerz.apofis.push.PushStore
 import pl.rycerz.apofis.push.PushRegistrar
 import pl.rycerz.apofis.push.RealUnifiedPush
 import pl.rycerz.apofis.push.UnifiedPushPort
 import pl.rycerz.apofis.push.Wake
-import pl.rycerz.apofis.push.WakeRequest
 import pl.rycerz.apofis.push.TestPush
-import pl.rycerz.apofis.ui.settings.PushCommands
 import pl.rycerz.apofis.push.pushPolicy
 import pl.rycerz.apofis.push.pushPrefs
 import pl.rycerz.apofis.push.validateEndpoint
@@ -89,7 +85,6 @@ import pl.rycerz.apofis.sync.SendWorker
 import pl.rycerz.apofis.sync.quarantineAttemptedSends
 import pl.rycerz.apofis.sync.withRepositoryLock
 import pl.rycerz.apofis.ui.chat.onlineFlow
-import pl.rycerz.apofis.ui.connect.ConnectBack
 import pl.rycerz.apofis.ui.image.ThumbCache
 
 /**
@@ -150,7 +145,7 @@ class Connected internal constructor(
 
     // One refresh at a time per connection; asks made while one runs fold into one more after it.
     private val asks = Channel<Unit>(Channel.CONFLATED)
-    private val collector by lazy { scope.launch { for (ask in asks) refreshQuietly(liveRepo, composer) } }
+    private val collector by lazy { scope.launch { for (ask in asks) refreshQuietly(liveRepo) } }
 
     /** Asks for a quiet session refresh in the connection's scope (on return to the foreground, after a run). */
     internal fun refresh() {
@@ -163,7 +158,7 @@ class Connected internal constructor(
      * list cannot tell), then every new end is told. True while one of them is still being answered.
      */
     internal suspend fun look(): Boolean {
-        if (!liveRepo.refreshNewest()) liveRepo.refreshSessions(onCached = composer::retain)
+        if (!liveRepo.refreshNewest()) liveRepo.refreshSessions()
         return news?.tell() == true
     }
 
@@ -218,8 +213,8 @@ private const val TAG = "Apofis"
 internal const val CACHE_PREFS = "cache"
 private const val CACHE_URL = "cache_base_url" // the server the cached rows came from
 internal const val SWITCH_MARKER = "switch_in_progress" // present from the first write of a switch until its last
-// +1 in the one commit that writes SWITCH_MARKER (in AppContainer.connect, inside the notifier's lane and the push lock):
-// every connection gets a new epoch. Notices, taps, push registrations and wakes carry it.
+// +1 in the one commit that writes SWITCH_MARKER (in AppContainer.connect, in the notifier's turn):
+// every connection gets a new epoch. Notices and taps carry it.
 internal const val CONNECTION_EPOCH = "connection_epoch"
 
 /** The one reader of the persisted connection epoch. */
@@ -229,9 +224,9 @@ private val CACHED_TABLES = listOf("SessionEntity", "MessageEntity", "PendingSen
 private val ANY_CACHED_ROW = "SELECT " + CACHED_TABLES.joinToString(" OR ") { "EXISTS(SELECT 1 FROM $it)" }
 
 /** Session metadata from the server; a failure changes nothing (no send rolled back, no history evicted). */
-private suspend fun refreshQuietly(repo: ChatRepository, composer: Composer) {
+private suspend fun refreshQuietly(repo: ChatRepository) {
     try {
-        repo.refreshSessions(onCached = composer::retain)
+        repo.refreshSessions()
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
@@ -258,13 +253,9 @@ class AppContainer(
     /** Device connectivity, one network callback for the whole app, registered only while someone listens. */
     val online: Flow<Boolean> by lazy { app.onlineFlow().shareIn(scope, SharingStarted.WhileSubscribed(5_000), replay = 1) }
 
-    /** Back during a connect check; here so it outlives rotation. */
-    val connectBack = ConnectBack()
-
     // One database for the app's lifetime; it outlives credential changes.
     private val db by lazy(openDatabase)
     private val cachePrefs = app.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
-    private val reconcile = WakeRequest.Reconcile { connected() != null } // read by the wake lane when it acts
 
     /** Image files: part of the cache, emptied only with the cached tables (see [connect]). */
     val imageStore = ImageStore(File(app.filesDir, "images"), System::currentTimeMillis)
@@ -283,17 +274,12 @@ class AppContainer(
     private val published = MutableStateFlow<Connected?>(null)
     private val switchLock = Mutex()
 
-    // Incremented when a switch starts: push work begun on the old connection stops at its next step.
-    private val connectionGeneration = AtomicLong()
-
-    /** Push registration on the current server; its records live there, revocation debt per server. */
+    /** Push registration; its record lives on the connected server. */
     val push by lazy {
-        PushRegistrar(app, pushStore, api = { connected()?.let { HermesRecordApi(it.credentials.baseUrl, it.api) } },
-            connectionGeneration = connectionGeneration::get, clock = System::currentTimeMillis, scope = scope, port = pushPort,
-            scheduleWork = { PublishWorker.recover(app, pushStore) }, epoch = { connectionEpoch(app) })
+        PushRegistrar(app, pushStore, api = { connected()?.let { HermesRecordApi(it.api) } }, clock = System::currentTimeMillis,
+            port = pushPort, scheduleWork = { PublishWorker.recover(app, pushStore) }, cleared = { testPush.clear() })
     }
-    val testPush by lazy { TestPush(SystemClock::elapsedRealtime, OkHttpClient()) { validateEndpoint(it, pushPolicy.origins(app), pushPolicy.loopbackOrigin(app)) } }
-    val pushCommands = PushCommands(scope) // Settings' one push command at a time, for the life of the running job
+    val testPush by lazy { TestPush(OkHttpClient(), scope) { validateEndpoint(it, pushPolicy.origins(app), pushPolicy.loopbackOrigin(app)) } }
 
     /** The current connection's generation: persisted, so a restart keeps it; every switch moves it on. */
     fun epoch(): Long = connectionEpoch(app)
@@ -304,7 +290,7 @@ class AppContainer(
 
     /**
      * From the UI: [key]'s chat screen of the graph built under [generation] is shown in a started activity ([shown])
-     * or no longer is. Showing it cancels its notification, in the notifier's lane: nothing here waits for disk or the
+     * or no longer is. Showing it cancels its notification, in the notifier's turn: nothing here waits for disk or the
      * notification service. A late callback of an old graph never touches the new one's chat of the same key. Each activity
      * has its own entry, [by] its lifecycle: two overlap when the system starts the app again, in any order.
      */
@@ -363,10 +349,7 @@ class AppContainer(
     /** Test hook: reads an offered share into memory. */
     internal var readSharedItems: suspend (ShareIntent) -> Share = { readShare(app, it) }
 
-    // The one share slot, in memory only (a process death drops it). Guarded by shareLock: the version, the read job
-    // and every write of the slot.
-    private val shareLock = Any()
-    private var shareVersion = 0L
+    // The one share slot, in memory only (a process death drops it). Its monitor orders offering against the older read.
     private val shareSlot = MutableStateFlow<Share?>(null)
 
     /** The read of the newest offered share; for tests. */
@@ -377,33 +360,29 @@ class AppContainer(
     val pendingShare: StateFlow<Share?> = shareSlot.asStateFlow()
 
     /** A new share: the older read is cancelled and an unaccepted older share goes; this one shows once it is read. */
-    fun offerShare(share: ShareIntent) = synchronized(shareLock) {
-        val version = ++shareVersion
+    fun offerShare(share: ShareIntent) = synchronized(shareSlot) {
         shareJob?.cancel()
         shareSlot.value = null
         shareJob = scope.launch {
             startup.join() // the start-up sweep of decode temps must not take a live one
             val read = readSharedItems(share)
-            synchronized(shareLock) { if (shareVersion == version) shareSlot.value = read.copy(version = version) }
+            synchronized(shareSlot) {
+                ensureActive() // a newer share cancels this one under the same monitor
+                shareSlot.value = read
+            }
         }
     }
 
-    /** Cancel of the sheet that showed [version]: a newer share it did not show stays. */
-    fun cancelShare(version: Long) = synchronized(shareLock) {
-        if (shareSlot.value?.version == version) shareSlot.value = null
+    /** Cancel of the sheet that showed [share]: a newer share it did not show stays. */
+    fun cancelShare(share: Share) {
+        shareSlot.compareAndSet(share, null)
     }
 
     /**
      * One atomic step: true, and the slot emptied, only while the slot holds [token]'s share and the connection that
-     * showed it is still the current, open one. Never throws (the drawer calls it with a fresh row not yet decided).
+     * showed it is still the current, open one.
      */
-    fun claimShare(token: ShareToken): Boolean = try {
-        synchronized(shareLock) {
-            (live(token) && shareSlot.value?.version == token.version).also { if (it) shareSlot.value = null }
-        }
-    } catch (_: Exception) {
-        false
-    }
+    fun claimShare(token: ShareToken): Boolean = live(token) && shareSlot.compareAndSet(token.share, null)
 
     // The checks of tapTarget: the connection that showed the share is open, current and of the current epoch.
     private fun live(token: ShareToken): Boolean {
@@ -412,13 +391,13 @@ class AppContainer(
     }
 
     /**
-     * Accept of what the sheet showed ([token]): stores the images, then [open] (the drawer's openFreshChatIf) creates
-     * and selects a fresh chat only if [claimShare] holds and fills its draft: the text as a user edit, the images ready,
+     * Accept of what the sheet showed ([token]): stores the images, then [open] (the drawer's openFreshChatIf) opens
+     * a blank chat only if [claimShare] holds and fills its draft: the text as a user edit, the images ready,
      * one note. False with nothing changed when the share, the connection or the open chat is no longer the one shown;
      * files already stored are then unreferenced and collected later.
      */
-    suspend fun acceptShare(token: ShareToken, open: suspend (selected: String, claim: () -> Boolean, fill: suspend (String) -> Unit) -> String?): Boolean {
-        val share = shareSlot.value?.takeIf { it.version == token.version } ?: return false
+    suspend fun acceptShare(token: ShareToken, open: suspend (selected: String, claim: () -> Boolean, fill: (String) -> Unit) -> String?): Boolean {
+        val share = token.share.takeIf { shareSlot.value === it } ?: return false
         val notes = share.notes.toHashSet()
         val digests = ArrayList<String>()
         for (jpeg in share.images) {
@@ -430,7 +409,6 @@ class AppContainer(
             }
         }
         return open(token.selectedKey, { claimShare(token) }) { k ->
-            // Nothing suspends here: a cancelled caller cannot leave half a draft.
             composer.edit(k, share.text, composer.current(k).revision)
             composer.addImages(k, digests.size).zip(digests).forEach { (id, digest) -> composer.setImage(id, digest) }
             SHARE_NOTE_ORDER.firstOrNull { it in notes }?.let { composer.setNote(k, ComposerNote(it)) }
@@ -477,23 +455,13 @@ class AppContainer(
         }
     }
 
-    /**
-     * Test hooks: [beforeResume] runs on the lifecycle path after the started check, before the follower opens its gate;
-     * [afterResume] once it has opened it; [beforeSwitch] at the start of a switch; [afterSwitchMarker] right after its marker.
-     */
-    internal var beforeResume: suspend () -> Unit = {}
-    internal var afterResume: suspend () -> Unit = {}
-    internal var beforeSwitch: () -> Unit = {}
+    /** Test hook: runs in a switch right after its marker. */
     internal var afterSwitchMarker: () -> Unit = {}
 
-    private val foreground = Foreground(scope, resume = { stillStarted ->
-        val c = connected()
-        if (c != null && stillStarted()) {
-            beforeResume()
-            c.resume()
-            afterResume()
-        }
-    }, pause = { current?.pause() }, onError = ::logFailure)
+    // Started activities, main thread only. Two for a moment when the system starts the app again after an update: the new
+    // one is visible before the old one stops.
+    @Volatile private var visible = 0
+    private val resuming = Mutex()
 
     /** The current graph for the UI; null when not connected. Changes only when a switch has finished. */
     val connection: StateFlow<Connected?> = published.asStateFlow()
@@ -537,35 +505,36 @@ class AppContainer(
      */
     suspend fun connect(c: Credentials): Unit = withContext(NonCancellable + Dispatchers.IO) {
         switchLock.withLock {
+            // From here no push step reaches the old server: connected() is null while switching.
+            val old = synchronized(this@AppContainer) {
+                loadLocked()
+                switching = true
+                current
+            }
             // The old registration's revocation is committed first. If that fails, nothing else has changed: the old
             // connection stays as it was.
-            push.prepareSwitch()
-            var old: Connected? = null
+            try {
+                push.prepareSwitch()
+            } catch (e: Throwable) {
+                synchronized(this@AppContainer) { switching = false }
+                scheduleQueuedSends() // what looked for a connection meanwhile found none
+                resumeSoon()
+                throw e
+            }
             var next: Connected? = null
             var done = false
             try {
-                old = synchronized(this@AppContainer) {
-                    loadLocked()
-                    switching = true
-                    current
-                }
-                PushStore.locked { connectionGeneration.incrementAndGet() } // ordered with the receiver's wake hand-off
-                beforeSwitch()
                 composer.settle() // sends being stored finish (or come back as unsent) before the old graph closes
                 old?.close()
                 WorkManager.getInstance(app).cancelUniqueWork(SendWorker.WORK_NAME)
-                // The one place the epoch advances: with the marker, in one commit, inside the notifier's lane (so no
-                // notice, clear or tap of the old one is accepted afterwards, and its notifications and rows go) and
-                // under the push lock (so no wake or registration check falls between). A death here is finished by
-                // the start sweep and by push recovery.
+                // The one place the epoch advances: with the marker, in one commit, in the notifier's turn (so no notice,
+                // clear or tap of the old one is accepted afterwards, and its notifications and rows go). A death here is
+                // finished by the start sweep and by push recovery.
                 notifier.switchEpoch {
-                    PushStore.locked { commitOrThrow(cachePrefs.edit().putBoolean(SWITCH_MARKER, true).putLong(CONNECTION_EPOCH, epoch() + 1)) }
+                    commitOrThrow(cachePrefs.edit().putBoolean(SWITCH_MARKER, true).putLong(CONNECTION_EPOCH, epoch() + 1))
                 }
                 chatRequest.value = null
                 afterSwitchMarker()
-                // Only now, under the new epoch, push work: the local job unregisters the old registration (never this
-                // switch itself) and registers anew; the switch does not claim a revocation it has not done.
-                runCatching { PublishWorker.recover(app, pushStore) }.onFailure(::logFailure)
                 val fresh = cachePrefs.getString(CACHE_URL, null) != c.baseUrl
                 if (fresh) {
                     commitOrThrow(cachePrefs.edit().remove(CACHE_URL))
@@ -575,11 +544,6 @@ class AppContainer(
                         composer.clear() // right after the commit: no draft outlives its chat, nothing survives into the new server
                         imageStore.collect({ emptySet() }, minAgeMs = 0) // image files are part of the cache
                     }
-                    // Best effort: only shrinks the file; the cache counts as cleared whatever happens here.
-                    runCatching {
-                        db.query("PRAGMA wal_checkpoint(FULL)", null).close()
-                        db.openHelper.writableDatabase.execSQL("VACUUM")
-                    }.onFailure(::logFailure)
                 } else if (old?.credentials?.apiKey != c.apiKey) {
                     // An unknown old key (an interrupted switch erased it) counts as changed. Under the marker, so a
                     // death before this commit forces another switch, which quarantines again.
@@ -607,10 +571,18 @@ class AppContainer(
     }
 
     /** App is visible: follow active runs, then send what is queued. Failures are logged, never thrown. */
-    fun onStart() = foreground.start()
+    fun onStart(): Job {
+        visible++
+        return resumeSoon()
+    }
 
-    /** Returns once all lifecycle work queued so far has run; for tests. */
-    internal suspend fun awaitLifecycle() = foreground.idle()
+    /** One resume at a time; a stop that came in meanwhile pauses again. */
+    private fun resumeSoon() = scope.launch {
+        resuming.withLock {
+            if (visible > 0) connected()?.resume()
+            if (visible == 0) current?.pause()
+        }
+    }
 
     /** Test hook: the pause before each look of [keepLooking]. */
     internal var lookEveryMs = 10_000L
@@ -633,8 +605,10 @@ class AppContainer(
         }
     }
 
-    /** App left the screen: stop every stream; the runs continue on the server. */
-    fun onStop() = foreground.stop()
+    /** App left the screen: stop every stream before returning; the runs continue on the server. */
+    fun onStop() {
+        if (--visible == 0) current?.pause()
+    }
 
     private fun loadLocked() {
         if (loaded) return
@@ -647,9 +621,9 @@ class AppContainer(
             credentials.load()?.let(::build)?.also {
                 scope.launch { scheduleQueuedSends() }
                 scope.launch { notifier.replayOutbox(it.generation) } // notices a process death left between the commit and the post
-                Wake.post(app, reconcile) // the periodic check exists as long as a connection does, push on or off
             }
         }
+        periodicCheck()
         // Another epoch's leftovers (a switch a death interrupted); reads nothing about chats, posts nothing.
         scope.launch { notifier.cleanup() }
     }
@@ -672,12 +646,15 @@ class AppContainer(
 
     /** Durable send work was cancelled for the switch: schedule it again for what is still queued, then resume. */
     private suspend fun afterSwitch() {
-        runCatching { PublishWorker.recover(app) }.onFailure(::logFailure) // push work skipped while the switch ran
+        runCatching { PublishWorker.recover(app, pushStore) }.onFailure(::logFailure) // unregisters and registers anew
         if (current != null) scheduleQueuedSends()
-        if (current != null) Wake.recover(app) // a wake pending for the new epoch is served now, with no further push
-        Wake.post(app, reconcile) // the periodic check of the new epoch, or none
+        periodicCheck()
         collectImages()
-        foreground.refresh()
+        resumeSoon()
+    }
+
+    private fun periodicCheck() {
+        runCatching { Wake.periodic(app, current != null) }.onFailure(::logFailure)
     }
 
     // On every start with a connection and after every switch, so a process death between cancelling the durable
@@ -716,8 +693,8 @@ class AppContainer(
                 queue.drain()
                 connected.refresh() // not on the follower's own, non-cancellable path
             }
-        }, active = open::get, onNotice = notifier, onControlsCleared = { key, run, ended ->
-            notifier.clearNeedsAnswer(key, run, generation, ended)
+        }, active = open::get, onNotice = notifier, onControlsCleared = { key, run ->
+            notifier.clearNeedsAnswer(key, run, generation)
         }, generation = { generation })
         return Connected(c, api, db, repo, queue, follower, open, runScope, composer, generation, imageStore, {
             startup.join() // the start-up sweep of decode temps finishes before the first conversion makes one
@@ -727,7 +704,7 @@ class AppContainer(
 }
 
 /** What a share sheet showed: the share's version, the connection's generation and the open chat. */
-data class ShareToken(val version: Long, val generation: Long, val selectedKey: String)
+data class ShareToken(val share: Share, val generation: Long, val selectedKey: String)
 
 /** The chat key of a notification's tap intent for [generation], or null for anything else (checked by round trip). */
 internal fun chatKey(intent: Intent?, generation: Long): String? {

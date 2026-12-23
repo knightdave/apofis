@@ -212,7 +212,7 @@ abstract class ShareFixture : TemporaryFixture() {
 
     /** Offers a share whose reading gives [text], [images] and [notes]; returns it once it is in the slot. */
     protected fun offer(text: String = "Shared words", images: List<ByteArray> = emptyList(), notes: Set<NoteKind> = emptySet()): Share = bounded {
-        container.readSharedItems = { Share(0, text, images, notes) }
+        container.readSharedItems = { Share(text, images, notes) }
         container.offerShare(ShareIntent.Text("read by the hook"))
         container.pendingShare.await { it != null }!!
     }
@@ -340,8 +340,8 @@ class ShareSheetTest : ShareFixture() {
     }
 
     /** Accepts [share] directly, as the sheet would for [selected], with [open] standing in for the drawer's step. */
-    private fun acceptAs(share: Share, selected: String, open: suspend (String, () -> Boolean, suspend (String) -> Unit) -> String?): Boolean =
-        bounded { container.acceptShare(ShareToken(share.version, container.connection.value!!.generation, selected), open) }
+    private fun acceptAs(share: Share, selected: String, open: suspend (String, () -> Boolean, (String) -> Unit) -> String?): Boolean =
+        bounded { container.acceptShare(ShareToken(share, container.connection.value!!.generation, selected), open) }
 
     @Test
     fun switchAfterPutReshows() = inRoute(SHARED_A, seedA()) {
@@ -421,7 +421,7 @@ class ShareSheetTest : ShareFixture() {
 
     @Test
     fun emptyShareOffersOnlyCancel() {
-        show { ShareSheet(Share(1, "", emptyList(), setOf(NoteKind.SHARE_IMAGES_FAILED)), temporary = false, onAccept = {}, onCancel = {}) }
+        show { ShareSheet(Share("", emptyList(), setOf(NoteKind.SHARE_IMAGES_FAILED)), temporary = false, onAccept = {}, onCancel = {}) }
         waitVisible(title)
         assertTrue(visible(str(R.string.share_images_failed)))
         assertTrue(visible(cancel))
@@ -445,13 +445,13 @@ class ShareSheetTest : ShareFixture() {
     @Config(qualifiers = "w360dp-h760dp-xhdpi")
     fun share_sheet() = sheetShot(
         "share_sheet", "apofis-1",
-        Share(1, "Tomato bed, June: basil along the south edge, marigolds at the corners, lettuce in the shade of the stakes.", List(3) { ByteArray(1) }, setOf(NoteKind.SHARE_IMAGES_FAILED)),
+        Share("Tomato bed, June: basil along the south edge, marigolds at the corners, lettuce in the shade of the stakes.", List(3) { ByteArray(1) }, setOf(NoteKind.SHARE_IMAGES_FAILED)),
         temporary = false,
     )
 
     @Test
     @Config(qualifiers = "w360dp-h760dp-xhdpi")
-    fun share_sheet_temporary() = sheetShot("share_sheet_temporary", "apofis-tmp-1", Share(1, "Basil, marigolds and lettuce", emptyList(), emptySet()), temporary = true)
+    fun share_sheet_temporary() = sheetShot("share_sheet_temporary", "apofis-tmp-1", Share("Basil, marigolds and lettuce", emptyList(), emptySet()), temporary = true)
 
     private fun shown(text: String) = runCatching { rule.onNodeWithText(text).assertIsDisplayed() }.isSuccess
 

@@ -114,7 +114,7 @@ class CommandDispatchTest {
         val api = HermesApi(server.url("/").toString(), "secret-key")
         lateinit var f: RunFollower
         val queue = SendQueue(
-            api, db, { s, r -> f.onRunStarted(s, r) }, System::currentTimeMillis, schedule = { storeGate?.await() },
+            api, db, { s, r -> f.onRunStarted(s, r) }, System::currentTimeMillis, instructions = { storeGate?.await(); null },
             readImage = { ByteArray(10) }, imageSize = { 10L },
         )
         val repo = ChatRepository(api, db, System::currentTimeMillis, queue)
@@ -336,7 +336,7 @@ class CommandDispatchTest {
         vm.type("/title  Hello   world ")
         assertTrue(vm.ended { vm.onSendClick() })
         assertEquals("", composer().draft)
-        assertEquals("Hello world", JSONObject(requests.single { it.method == "PATCH" }.body!!.utf8()).getString("title"))
+        assertEquals("Hello   world", JSONObject(requests.single { it.method == "PATCH" }.body!!.utf8()).getString("title"))
         vm.await { it.title == "Hello world" }
     }
 

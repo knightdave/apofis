@@ -20,9 +20,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -31,7 +29,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,7 +49,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -85,12 +81,6 @@ internal val AgentRowLimits = DecodeLimits(maxPixels = 24_000_000L, formats = RE
 
 /** The chat's picture coordinator; null (previews, goldens, no image store) shows every picture row as Off. */
 val LocalAttachments = staticCompositionLocalOf<Attachments?> { null }
-
-/**
- * Where a bound picture row does its file work: the decode's file lookup and the Retry's hashing read of the store.
- * `Dispatchers.IO` unless the host provides another dispatcher.
- */
-internal val LocalAttachmentIo = staticCompositionLocalOf<CoroutineDispatcher> { Dispatchers.IO }
 
 /**
  * The row of [attachment], named by stored [reply]. Its lazy slot is keyed by index, so a refresh can put
@@ -132,87 +122,39 @@ private fun AttachmentTile(attachments: Attachments?, reply: AssistantReply, att
     }
 }
 
-/** One Retry of a bound picture: the generation its tap read, unchanged to the end of the attempt it started. */
-private class Retry(val generation: Long)
-
 /**
- * A bound picture: decoded from the image store at the row's cap, memoised in the thumb cache. Ok is Shown,
- * TOO_LARGE is Large (Open picture hands it to the viewer), any other failure is Failed with the row's own Retry, which
- * keeps the binding while the stored bytes still hash to their name and asks the coordinator to repair it otherwise.
- *
- * Everything here belongs to one digest (the key at the call site), as the row belongs to one coordinator, reply and
- * path. So the Retry under way, its file read and its decode, is cancelled when the digest changes or the row leaves:
- * its completion never reaches a row that shows another picture, or no row. One Retry at a time is admitted: a tap
- * claims it synchronously, and the claim ends only when that attempt has ended.
+ * A bound picture: decoded from the image store at the row's cap, memoised in the thumb cache. A picture too large for
+ * the row still opens in the viewer. Retry decodes a file that is still whole again, and has a lost or damaged one
+ * fetched again.
  */
 @Composable
 private fun BoundTile(attachments: Attachments, replyKey: String, path: String, digest: String) {
-    // Every local is read here, in composition; the lambdas below only use these values.
     val store = LocalImageStore.current
     val cache = LocalThumbCache.current
     val context = LocalContext.current
     val open = LocalImageOpen.current
-    val io = LocalAttachmentIo.current
     val scope = rememberCoroutineScope()
-    val key = "agent:$digest"
-    var attempt by remember { mutableIntStateOf(0) } // keys the decode; 0 is the first one, every later one a validated Retry's
-    var claimed by remember { mutableStateOf<Retry?>(null) } // the Retry under way, from its tap until its attempt ended
-    // An ordinary decode may read the cache. A validated Retry decodes afresh: the cache is shared by digest across the
-    // connection, so another row can put a failure back between the tap's eviction and the new attempt's lookup. From its
-    // first composition on, a Retry's attempt gives the decode below no cache: it makes no lookup and caches its own result.
-    CompositionLocalProvider(LocalThumbCache provides cache.takeIf { attempt == 0 }) {
-        val decoded = key(attempt) {
-            // The Retry that started this decode, taken once when its attempt is first composed (null: the first decode).
-            val started = remember { Snapshot.withoutReadObservation { claimed } }
-            val d = rememberDecoded(key) {
-                val file = withContext(io) { store?.file(digest) }
-                val result = if (file == null) {
-                    Decoded.Failed(ImageFailure.UNREADABLE)
-                } else {
-                    decodeBounded(context, ImageInput.Stored(file), ROW_SIDE, limits = AgentRowLimits)
-                }
-                if (started != null) cache?.put(key, result) // a Retry's attempt caches its own; BUSY never happens to a stored file
-                result
-            }
-            if (started != null) {
-                // Its decode found no picture: the bound bytes are wrong. Evict the failure just cached, so a new binding of
-                // the same digest decodes again, then repair against the generation read at that tap.
-                if ((d as? Decoded.Failed)?.reason == ImageFailure.NOT_AN_IMAGE) {
-                    LaunchedEffect(Unit) {
-                        cache?.remove(key)
-                        attachments.repair(replyKey, path, digest, started.generation)
-                    }
-                }
-                // Its result is drawn, so that attempt ended: a later tap is admitted.
-                if (d != null) SideEffect { if (claimed === started) claimed = null }
-            }
-            d
+    val cacheKey = "agent:$digest"
+    var attempt by remember { mutableIntStateOf(0) }
+    val decoded = key(attempt) {
+        rememberDecoded(cacheKey) {
+            val file = withContext(Dispatchers.IO) { store?.file(digest) }
+            if (file == null) Decoded.Failed(ImageFailure.UNREADABLE) else decodeBounded(context, ImageInput.Stored(file), ROW_SIDE, limits = AgentRowLimits)
         }
-        val retry: () -> Unit = {
-            if (claimed == null) {
-                val started = Retry(attachments.generation(replyKey, path)) // read before anything suspends
-                claimed = started // synchronously: further taps do nothing until that attempt ended
-                cache?.remove(key)
+    }
+    val openViewer = open?.let { o -> { o(ViewerImage.Stored(digest)) } }
+    when (decoded) {
+        null -> FileTile(path, R.string.attachment_loading)
+        is Decoded.Ok -> PictureTile(decoded.bitmap, path, openViewer)
+        is Decoded.Failed -> if (decoded.reason == ImageFailure.TOO_LARGE) {
+            FileTile(path, R.string.attachment_preview_too_large, onOpen = openViewer)
+        } else {
+            FileTile(path, R.string.attachment_failed, onRetry = {
+                cache?.remove(cacheKey)
                 scope.launch {
-                    if (withContext(io) { store?.read(digest) } != null) {
-                        attempt++ // only now: no decode starts before the file is validated
-                    } else {
-                        cache?.remove(key)
-                        attachments.repair(replyKey, path, digest, started.generation)
-                        claimed = null // that attempt ended
-                    }
+                    if (withContext(Dispatchers.IO) { store?.read(digest) } != null) attempt++ else attachments.retry(replyKey, path)
                 }
-            }
-        }
-        val openViewer = open?.let { o -> { o(ViewerImage.Stored(digest)) } }
-        when (decoded) {
-            null -> FileTile(path, R.string.attachment_loading)
-            is Decoded.Ok -> PictureTile(decoded.bitmap, path, openViewer)
-            is Decoded.Failed -> if (decoded.reason == ImageFailure.TOO_LARGE) {
-                FileTile(path, R.string.attachment_preview_too_large, onOpen = openViewer)
-            } else {
-                FileTile(path, R.string.attachment_failed, onRetry = retry)
-            }
+            })
         }
     }
 }

@@ -7,7 +7,6 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -37,12 +36,8 @@ class BlankChatsTest {
         val first = choose()
         assertEquals("no second empty chat", first, choose())
 
-        assertTrue(tryHoldProvisional(first)) // a share is filling it
-        val second = try {
-            choose().also { assertTrue(it != first) }
-        } finally {
-            settleProvisional(first)
-        }
+        val second = choose { it == first }
+        assertTrue(second != first)
         assertEquals("the newest", second, choose())
         repo.beginDelete(second)
         try {
@@ -51,16 +46,5 @@ class BlankChatsTest {
             repo.endDelete(second)
         }
         assertTrue("the caller's own reason to skip", choose { it == first || it == second } !in setOf(first, second))
-    }
-
-    @Test
-    fun deletingABlankChatLandsOnAnotherBlankOne() = runTest {
-        val older = choose()
-        val newer = choose { it == older }
-
-        assertEquals(older, repo.deleteNeverSentAndLand(newer) { false })
-        assertNull(db.sessionDao().get(newer))
-        val fresh = repo.deleteNeverSentAndLand(older) { false }!!
-        assertEquals(listOf(fresh), db.sessionDao().pristineKeys())
     }
 }

@@ -34,9 +34,9 @@ class SseReaderTest {
         val events = read(fixture("events_tool_run.sse"))
         assertEquals(RunEvent.ToolStarted(0, "call_bcfa62f8a89f42adb149a971df2bb7cf", "terminal", "sleep 20 + 1 command", 1795131287.0361226), events.first())
         assertEquals("\n\nThe command completed successfully: apofis-marker.", events.filterIsInstance<RunEvent.MessageDelta>().joinToString("") { it.delta })
-        assertEquals(RunEvent.Terminal(12, "completed", "The command completed successfully: apofis-marker."), events.last())
+        assertEquals(RunEvent.Terminal(12, "completed"), events.last())
         assertEquals(2, read(fixture("events_steer.sse")).count { it is RunEvent.Steered })
-        assertEquals(RunEvent.Terminal(2, "cancelled", null), read(fixture("events_stop.sse")).last())
+        assertEquals(RunEvent.Terminal(2, "cancelled"), read(fixture("events_stop.sse")).last())
     }
 
     @Test
@@ -62,7 +62,7 @@ class SseReaderTest {
             |
         """.trimMargin()
         assertEquals(
-            listOf(RunEvent.Other(5, "future.thing"), RunEvent.Truncated(-1, 40), RunEvent.ApprovalRequested(42), RunEvent.Terminal(44, "failed", null)),
+            listOf(RunEvent.Other(5, "future.thing"), RunEvent.Truncated(-1), RunEvent.ApprovalRequested(42), RunEvent.Terminal(44, "failed")),
             read(text),
         )
     }

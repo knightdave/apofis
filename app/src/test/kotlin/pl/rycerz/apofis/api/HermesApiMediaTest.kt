@@ -71,6 +71,7 @@ class HermesApiMediaTest {
         val answers = listOf(
             Triple(404, "404: Not Found", AddonStatus.NEEDED),
             Triple(200, pingBody(protocol = APP_PROTOCOL + 1), AddonStatus.APP_OLD),
+            Triple(200, """{"name":"apofis-media","protocol":${APP_PROTOCOL + 1},"types":{"png":1}}""", AddonStatus.APP_OLD),
             Triple(200, pingBody(protocol = 0), AddonStatus.NOT_READY),
             Triple(200, pingBody(ready = false), AddonStatus.NOT_READY),
             Triple(200, pingBody().replace("apofis-media", "other"), AddonStatus.ERROR),

@@ -13,7 +13,7 @@ import kotlinx.serialization.json.longOrNull
 import okio.BufferedSource
 
 internal object SseReader {
-    private val terminal = setOf("run.completed", "run.failed", "run.cancelled", "run.interrupted")
+    private val terminal = TERMINAL_STATUSES.mapTo(HashSet()) { "run.$it" }
 
     /** Parses run events until the source ends. A partial frame at EOF is dropped, as the SSE spec says. */
     fun events(source: BufferedSource): Flow<RunEvent> = flow {
@@ -55,16 +55,14 @@ internal object SseReader {
                 obj.str("tool").orEmpty(),
                 obj.bool("error") ?: false,
                 obj.str("preview").orEmpty(),
-                obj["duration"]?.primitive()?.doubleOrNull ?: 0.0,
                 obj.timestamp(),
             )
             "message.delta" -> RunEvent.MessageDelta(seq, obj.str("delta").orEmpty())
             "message.interim" -> RunEvent.MessageInterim(seq, obj.str("text").orEmpty(), obj.bool("already_streamed") ?: false)
-            "reasoning.available" -> RunEvent.Reasoning(seq, obj.str("text").orEmpty())
             "approval.request" -> RunEvent.ApprovalRequested(seq)
             "run.steered" -> RunEvent.Steered(seq)
-            "replay.truncated" -> RunEvent.Truncated(seq, obj.long("oldest_retained_seq") ?: 0)
-            in terminal -> RunEvent.Terminal(seq, name.removePrefix("run."), obj.str("output"))
+            "replay.truncated" -> RunEvent.Truncated(seq)
+            in terminal -> RunEvent.Terminal(seq, name.removePrefix("run."))
             else -> RunEvent.Other(seq, name)
         }
     }

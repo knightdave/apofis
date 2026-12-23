@@ -75,7 +75,7 @@ class ChoiceBodyTest {
     fun aPickSurvivesARefreshAndGoesIntoTheNextMessage() = runTest {
         addSession(model = null)
         val choice = ChatModel("alpha-large", "alpha", "low", true)
-        repo.setChoice(KEY, choice)
+        repo.changeChoice(KEY) { choice }
         server.enqueue(
             json("""{"object":"list","data":[{"id":"$KEY","source":"api_server","title":"Plans","pinned":false,"archived":false,"hidden":false,"started_at":1.0,"message_count":4}],"has_more":false}"""),
         )
@@ -90,7 +90,7 @@ class ChoiceBodyTest {
 
     @Test
     fun aNewChatSendsNoModelFields() = runTest {
-        val key = repo.createLocalSession()
+        val key = repo.reuseOrCreate { true }
         queue.enqueue(key, "hi")
         assertEquals(buildRunBody(key, "hi"), db.pendingSendDao().rows(key).single().requestBody) // no choice
     }
@@ -103,7 +103,7 @@ class ChoiceBodyTest {
         val busy = CompletableDeferred<Unit>()
         val holder = launch(Dispatchers.IO) { db.withTransaction { busy.complete(Unit); free.await() } } // the pick is slow to write
         busy.await()
-        val pick = launch(start = CoroutineStart.UNDISPATCHED) { repo.setChoice(KEY, ChatModel("model-b", "p")) }
+        val pick = launch(start = CoroutineStart.UNDISPATCHED) { repo.changeChoice(KEY) { ChatModel("model-b", "p") } }
         val send = launch(start = CoroutineStart.UNDISPATCHED) { repo.queue(KEY, "hi") }
         free.complete(Unit)
         listOf(holder, pick, send).forEach { it.join() }
@@ -119,7 +119,7 @@ class ChoiceBodyTest {
         val send = launch(Dispatchers.Default) { repo.send(KEY, "hi") }
         withContext(Dispatchers.IO) { server.takeRequest(5, TimeUnit.SECONDS)!! }
 
-        withContext(Dispatchers.Default) { withTimeout(10_000) { repo.setChoice(KEY, ChatModel("model-b", "p")) } }
+        withContext(Dispatchers.Default) { withTimeout(10_000) { repo.changeChoice(KEY) { ChatModel("model-b", "p") } } }
         release.countDown()
         send.join()
 

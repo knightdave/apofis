@@ -42,7 +42,6 @@ import pl.rycerz.apofis.ui.theme.ApofisTheme
 /** What the viewer shows: a stored photo by its digest, or the bytes of a reply's `data:` image with its MIME label. */
 sealed interface ViewerImage {
     data class Stored(val digest: String) : ViewerImage
-    // The array is never changed after it is made: a detached decoder may still read it.
     class Data(val bytes: ByteArray, val label: String) : ViewerImage
 }
 
@@ -71,15 +70,14 @@ class ThumbCache : LruCache<String, Decoded>(MAX_WEIGHT) {
 
 /**
  * The decode of [key], from [LocalThumbCache] when it holds it, else from [decode] in this composition's coroutine
- * (cancelled when the caller leaves, which hands an unclaimed bitmap back to the decoder); null until it is done.
- * A failure is shown, not retried, until the caller is composed anew; one cached stays while resident, except BUSY.
+ * (cancelled when the caller leaves); null until it is done.
+ * A failure is shown, not retried, until the caller is composed anew; one cached stays while resident.
  */
 @Composable
 internal fun rememberDecoded(key: String, decode: suspend () -> Decoded): Decoded? {
     val cache = LocalThumbCache.current
     val result = remember(key, cache) { mutableStateOf(cache?.get(key)) }
-    // BUSY says nothing about the image: it is shown but not cached, so the next composition tries again.
-    if (result.value == null) LaunchedEffect(key, cache) { result.value = decode().also { if ((it as? Decoded.Failed)?.reason != ImageFailure.BUSY) cache?.put(key, it) } }
+    if (result.value == null) LaunchedEffect(key, cache) { result.value = decode().also { cache?.put(key, it) } }
     return result.value
 }
 

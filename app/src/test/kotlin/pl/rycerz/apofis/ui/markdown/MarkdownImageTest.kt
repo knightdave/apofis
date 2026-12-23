@@ -67,7 +67,6 @@ import pl.rycerz.apofis.ui.image.ViewerImage
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertNull
-import pl.rycerz.apofis.ui.image.rememberDecoded
 
 /** An encoded PNG of one color, made by the platform encoder. */
 internal fun pngBytes(w: Int, h: Int, color: Int = Color.RED): ByteArray {
@@ -167,12 +166,6 @@ internal class TapMount(private val rule: ComposeContentTestRule) {
         assertEquals("$state: links", emptyList<String>(), links)
         assertEquals("$state: clipboard writes", emptyList<String?>(), clipboard.writes)
         assertEquals("$state: clipboard reads", 0, clipboard.reads)
-    }
-
-    /** No link, viewer or clipboard call so far, read or write. */
-    fun assertNoCall(state: String) {
-        assertNoLinkOrClipboard(state)
-        assertEquals("$state: viewer calls", 0, opened.size)
     }
 
     /** Taps the decoded tile of [alt]: across the tap the viewer goes from no call to one `data:` image, and nothing else is called. */
@@ -335,33 +328,5 @@ class MarkdownImageTest {
         }
         rule.onNode(hasContentDescription("present")).performSemanticsAction(SemanticsActions.OnClick)
         assertEquals(listOf("present"), clicks)
-    }
-
-    // ---- fix round 1 ----
-
-    /** BUSY is shown and not cached: composed anew, the image decodes again; any other failure stays cached. */
-    @Test
-    fun busyIsNotCached() {
-        val cache = ThumbCache()
-        val decodes = HashMap<String, Int>()
-        val results = HashMap<String, Decoded?>()
-        var shown by mutableStateOf(true)
-        rule.setContent {
-            CompositionLocalProvider(LocalThumbCache provides cache) {
-                if (shown) {
-                    for ((key, reason) in listOf("busy" to ImageFailure.BUSY, "bad" to ImageFailure.NOT_AN_IMAGE)) {
-                        results[key] = rememberDecoded(key) { decodes.merge(key, 1, Int::plus); Decoded.Failed(reason) }
-                    }
-                }
-            }
-        }
-        rule.waitForIdle()
-        assertEquals(Decoded.Failed(ImageFailure.BUSY), results["busy"]) // shown as a failure
-        shown = false
-        rule.waitForIdle()
-        shown = true
-        rule.waitForIdle()
-        assertEquals(mapOf("busy" to 2, "bad" to 1), decodes)
-        assertNull(cache.get("busy"))
     }
 }

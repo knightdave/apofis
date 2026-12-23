@@ -2,14 +2,11 @@ package pl.rycerz.apofis.ui.settings
 
 import android.net.Uri
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,10 +19,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -43,7 +38,7 @@ import pl.rycerz.apofis.ui.theme.ChatText
 import pl.rycerz.apofis.ui.theme.SheetRow
 
 private val AddonStatus.label get() = when (this) {
-    AddonStatus.UNKNOWN, AddonStatus.CHECKING -> R.string.settings_pictures_checking
+    AddonStatus.CHECKING -> R.string.settings_pictures_checking
     AddonStatus.READY -> R.string.settings_pictures_ready
     AddonStatus.NEEDED -> R.string.settings_pictures_needed
     AddonStatus.NOT_READY -> R.string.settings_pictures_not_working
@@ -52,25 +47,12 @@ private val AddonStatus.label get() = when (this) {
 }
 
 private val AddonStatus.detail get() = when (this) {
-    AddonStatus.UNKNOWN, AddonStatus.CHECKING -> null
+    AddonStatus.CHECKING -> null
     AddonStatus.READY -> R.string.pictures_ready
     AddonStatus.NEEDED -> R.string.pictures_install
     AddonStatus.NOT_READY -> R.string.pictures_not_working
     AddonStatus.APP_OLD -> R.string.pictures_app_old
     AddonStatus.ERROR -> R.string.pictures_error
-}
-
-@Composable
-internal fun PicturesRow(status: AddonStatus, onClick: () -> Unit) {
-    val haptics = ApofisTheme.haptics
-    RowLayout(
-        Modifier.clickable(role = Role.Button) { haptics.selection(); onClick() },
-        R.drawable.lucide_image,
-        stringResource(R.string.settings_pictures),
-        stringResource(status.label),
-    ) {
-        Icon(painterResource(R.drawable.lucide_chevron_right), null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
 }
 
 private val pinnedCommit = Regex("[0-9a-f]{40}")
@@ -133,7 +115,7 @@ internal fun PicturesSheet(
 internal fun PicturesSetting(status: StateFlow<AddonStatus>, onCheck: () -> Unit, commit: String = BuildConfig.SERVER_COMMIT) {
     val value by status.collectAsState()
     var open by rememberSaveable { mutableStateOf(false) }
-    PicturesRow(value) { open = true }
+    InfoRow(R.drawable.lucide_image, stringResource(R.string.settings_pictures), stringResource(value.label)) { open = true }
     if (open) {
         val clipboard = LocalClipboard.current
         val scope = rememberCoroutineScope()

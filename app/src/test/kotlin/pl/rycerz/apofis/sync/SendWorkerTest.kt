@@ -28,7 +28,6 @@ import pl.rycerz.apofis.api.fixture
 import pl.rycerz.apofis.db.ActiveRunEntity
 import pl.rycerz.apofis.db.AppDatabase
 import pl.rycerz.apofis.db.SessionEntity
-import pl.rycerz.apofis.notify.NoticeNotDelivered
 
 /** The worker's application context: hands out the queue under test. */
 private class QueueCtx(base: Context, private val queue: () -> SendQueue?) : ContextWrapper(base), SendQueueProvider {
@@ -149,54 +148,25 @@ class SendWorkerTest {
         assertFalse(row.attempted)
     }
 
-    // A settled run whose notice was not posted is retried, even with nothing left queued.
+    // A refused key ends the worker's run at once: nothing is settled, and no second message is tried.
     @Test
-    fun undeliveredNoticeRetriesWithEmptyQueue() = runTest {
-        addSession("apofis-a")
-        running("apofis-a")
-        queue = SendQueue(api, db, { _, _ -> }, { clock }, settle = {
-            db.activeRunDao().delete(it)
-            queue.drain()
-            throw NoticeNotDelivered()
-        })
-        queue.enqueue("apofis-a", "next turn")
-        respond("""{"run_id":"run_2","status":"started","replayed":false}""", 202)
-
-        assertEquals(ListenableWorker.Result.retry(), worker().doWork())
-
-        assertEquals(1, server.requestCount)
-        assertEquals("sending", rows("apofis-a").single().state)
-    }
-
-    // A refused key met while a background settle drains stops the worker's own drain too.
-    @Test
-    fun nested401StopsOuterDrain() = runTest {
+    fun aRefusedKeyStopsTheWorkerBeforeItSettlesAnyRun() = runTest {
         addSession("apofis-a")
         addSession("apofis-c")
         running("apofis-a", "run_a")
-        running("apofis-c", "run_c")
-        queue = SendQueue(api, db, { _, _ -> }, { clock }, settle = {
-            db.activeRunDao().delete(it) // the follower saw the run end; its finish drains
-            queue.drain()
-        })
-        // Two sends behind each run: whichever chat is settled first, its second send is a witness that any further
-        // drain by the worker would start at once.
-        for (text in listOf("first behind run", "second behind run")) {
-            for (chat in listOf("apofis-a", "apofis-c")) {
-                queue.enqueue(chat, text)
-                clock += 1
-            }
-        }
-        repeat(3) { refusedKey() } // enough that a worker which goes on fails the count at once instead of stalling
+        var settled = 0
+        queue = SendQueue(api, db, { _, _ -> }, { clock }, settle = { settled++ })
+        queue.enqueue("apofis-a", "behind the run")
+        clock += 1
+        queue.enqueue("apofis-c", "refused")
+        refusedKey()
+        canary()
 
         assertEquals(ListenableWorker.Result.retry(), worker().doWork())
 
         assertEquals(1, server.requestCount)
-        // blockingQueued has no order: either chat may be settled first.
-        val sends = rows("apofis-a") + rows("apofis-c")
-        assertEquals(1, sends.count { it.state == "failed" && it.error == SendError.UNAUTHORIZED })
-        val left = sends.filter { it.state == "queued" }
-        assertEquals(3, left.size)
-        assertTrue(left.none { it.attempted })
+        assertEquals(0, settled)
+        assertEquals(SendError.UNAUTHORIZED, rows("apofis-c").single().error)
     }
+
 }

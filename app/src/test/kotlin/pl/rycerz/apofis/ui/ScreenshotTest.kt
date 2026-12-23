@@ -1,5 +1,7 @@
 package pl.rycerz.apofis.ui
 
+import pl.rycerz.apofis.ui.settings.StoredSettings
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import android.os.Looper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -52,11 +54,9 @@ import pl.rycerz.apofis.ui.chat.withLive
 import pl.rycerz.apofis.ui.connect.ConnectScreen
 import pl.rycerz.apofis.ui.connect.ConnectState
 import pl.rycerz.apofis.ui.connect.ConnectViewModel
-import pl.rycerz.apofis.ui.settings.SettingsScreen
 import pl.rycerz.apofis.notify.NotificationAccess
 import pl.rycerz.apofis.notify.Runtime
 import pl.rycerz.apofis.push.PushState
-import pl.rycerz.apofis.push.PushUi
 import pl.rycerz.apofis.ui.settings.NotificationsRow
 import pl.rycerz.apofis.ui.settings.NotificationsUi
 import pl.rycerz.apofis.ui.theme.SeedSchemes
@@ -84,7 +84,7 @@ class ScreenshotTest {
     fun connect_error() = runTest {
         val vm = connectVm()
         vm.onUrlChange("hermes.local:8642")
-        vm.onKeyChange("sk-123")
+        vm.apiKey.setTextAndPlaceCursorAtEnd("sk-123")
         vm.connect()?.join()
         rule.shot("connect_error", ThemeMode.LIGHT) { ConnectScreen(vm, onBack = null) }
     }
@@ -93,7 +93,7 @@ class ScreenshotTest {
     fun connect_server_change() {
         val vm = ConnectViewModel(current = null, willClearCache = { true }, save = {}, check = {}) // the server answers at once
         vm.onUrlChange("https://hermes.example:8642")
-        vm.onKeyChange("sk-123")
+        vm.apiKey.setTextAndPlaceCursorAtEnd("sk-123")
         val check = vm.connect()!!
         shadowOf(Looper.getMainLooper()).idle() // runs what is queued now, then returns
         assertTrue(check.isCompleted)
@@ -101,32 +101,10 @@ class ScreenshotTest {
         rule.windowShot("connect_server_change", hasText("Switch server?")) { ConnectScreen(vm, onBack = null) }
     }
 
-    @Composable
-    private fun Settings() = SettingsScreen(
-        serverUrl = "https://hermes.example:8642/",
-        themeMode = ThemeMode.SYSTEM,
-        dynamicColor = true,
-        pureBlack = false,
-        blur = false,
-        chatFontScale = 1f,
-        enterToSend = false,
-        haptics = true,
-        versionName = "0.1.0",
-        notifications = { NotificationsRow(NotificationsUi(NotificationAccess(Runtime.GRANTED, true, true, true), PushUi(PushState.NoDistributor), null)) {} },
-        onConnection = {},
-        onThemeMode = {},
-        onDynamicColor = {},
-        onPureBlack = {},
-        onBlur = {},
-        onChatFontScale = {},
-        onEnterToSend = {},
-        onHaptics = {},
-        onLicenses = {},
-        onBack = {},
-    )
-
     @Test
-    fun settings_light() = rule.shot("settings_light", ThemeMode.LIGHT) { Settings() }
+    fun settings_light() = rule.shot("settings_light", ThemeMode.LIGHT) {
+        StoredSettings({ NotificationsRow(NotificationsUi(NotificationAccess(Runtime.GRANTED, true, true, true), PushState.NoDistributor, null)) {} })
+    }
 
     // ---- chat ----
 
@@ -326,7 +304,7 @@ class ScreenshotTest {
     }
 
     private fun prompt(kind: PromptKind, running: Boolean = false, error: ActionError? = null) =
-        Prompt(kind, "apofis-3", "Trip to Lisbon: three days, mostly on foot, with a list of bakeries", pinned = false, archived = false, running = running, token = 1, error = error)
+        Prompt(kind, "apofis-3", "Trip to Lisbon: three days, mostly on foot, with a list of bakeries", pinned = false, archived = false, running = running, error = error)
 
     @Test
     fun drawer_groups_light() = rule.shot("drawer_groups_light", ThemeMode.LIGHT) { DrawerOpen(rows()) }

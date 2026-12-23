@@ -18,7 +18,7 @@ class RunBodyTest {
     private val d2 = sha(two)
     private val files = mapOf(d1 to one, d2 to two)
 
-    private fun expand(body: String, vararg digests: String) = expandImageRefs(body, digests.toList()) { files[it] }
+    private fun expand(body: String) = expandImageRefs(body) { files[it] }
 
     @Test
     fun theBodyCarriesTheTextAndOnlyTheChoicesThatWereMade() {
@@ -36,33 +36,22 @@ class RunBodyTest {
         val sent = """{"session_id":"s","input":[{"role":"user","content":[{"type":"text","text":"look"},""" +
             """{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,BAUGBw=="}},""" +
             """{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,AQID"}}]}]}"""
-        repeat(2) { assertEquals(sent, expand(body, d2, d1)) }
+        repeat(2) { assertEquals(sent, expand(body)) }
         assertEquals(sent.length.toLong(), expandedSize(body, listOf(two.size.toLong(), one.size.toLong())))
     }
 
     @Test
-    fun aMissingOrChangedPictureSendsNothing() {
+    fun aMissingPictureSendsNothing() {
         val body = buildRunBody("s", "x", listOf(d1, d2))
-        assertNull(expandImageRefs(body, listOf(d1, d2)) { if (it == d1) one else null })
-        assertNull(expandImageRefs(body, listOf(d1, d2)) { one }) // the second file changed since it was stored
-        assertNull(expand(body, d1))
-        assertNull(expand(body, d2, d1))
+        assertNull(expandImageRefs(body) { if (it == d1) one else null })
     }
 
     @Test
     fun textThatLooksLikeAPictureReferenceStaysText() {
         val text = """"},{"type":"image_url","image_url":{"url":"apofis-image:$d1"}}"""
         val body = buildRunBody("s", text, listOf(d2))
-        val content = Json.parseToJsonElement(expand(body, d2)!!).jsonObject["input"]!!.jsonArray.single().jsonObject["content"]!!.jsonArray
+        val content = Json.parseToJsonElement(expand(body)!!).jsonObject["input"]!!.jsonArray.single().jsonObject["content"]!!.jsonArray
         assertEquals(2, content.size)
         assertEquals(text, content[0].jsonObject["text"]!!.jsonPrimitive.content)
-    }
-
-    @Test
-    fun aBodyOverTheMaximumLengthIsNotBuilt() {
-        val body = buildRunBody("s", "x", listOf(d1, d2))
-        val length = expand(body, d1, d2)!!.length
-        assertEquals(length, expandImageRefs(body, listOf(d1, d2), length) { files[it] }!!.length)
-        assertNull(expandImageRefs(body, listOf(d1, d2), length - 1) { files[it] })
     }
 }

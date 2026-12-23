@@ -6,7 +6,6 @@ import androidx.work.ListenableWorker
 import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.workDataOf
 import java.io.IOException
-import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -27,20 +26,19 @@ class PublishWorkerTest {
     private var throwing = false
     private val port = FakePort()
     private val flaky = object : UnifiedPushPort by port {
-        override fun unregister(c: android.content.Context, r: Registration, connector: Boolean) =
-            if (throwing) throw IllegalStateException("broadcast failed") else port.unregister(c, r, connector)
+        override fun unregister(c: android.content.Context, instance: String) =
+            if (throwing) throw IllegalStateException("broadcast failed") else port.unregister(c, instance)
     }
-    private val ctx = LogContext(app, EventLog(), prefs)
+    private val ctx = LogContext(app, prefs)
 
-    private fun TestScope.registrar() =
-        PushRegistrar(ctx, prefs, { current }, { 0L }, { now }, backgroundScope, TestPolicy(), flaky).also { ctx.registrar = it }
+    private fun registrar() = PushRegistrar(ctx, prefs, { current }, { now }, TestPolicy(), flaky).also { ctx.pushRegistrar = it }
 
-    private suspend fun run(local: Boolean = false): ListenableWorker.Result =
+    private suspend fun run(local: Boolean = false): ListenableWorker.Result = // "local": work an earlier version queued
         TestListenableWorkerBuilder.from(ctx, PublishWorker::class.java).setInputData(workDataOf("local" to local)).build().doWork()
 
     private suspend fun PushRegistrar.enabledWithAddress() {
         enableNow()
-        assertTrue(prefs.edit().putString(Keys.ENDPOINT_NEW, VALID).putString(Keys.ENDPOINT_NEW_TOKEN, registrationOf(prefs)?.token).commit())
+        assertTrue(prefs.edit().putString(Keys.ENDPOINT_NEW, VALID).commit())
     }
 
     @Test
@@ -52,10 +50,10 @@ class PublishWorkerTest {
         current = api
         api.sendFails = true
         assertEquals(ListenableWorker.Result.retry(), run())
-        assertEquals(PushState.ServerError(NTFY_PACKAGE), r.ui.value.state)
+        assertEquals(PushState.ServerError(NTFY_PACKAGE), r.ui.value)
         api.sendFails = false
         assertEquals(ListenableWorker.Result.success(), run())
-        assertEquals(PushState.On(NTFY_PACKAGE), r.ui.value.state)
+        assertEquals(PushState.On(NTFY_PACKAGE), r.ui.value)
     }
 
     @Test
@@ -71,12 +69,11 @@ class PublishWorkerTest {
         now += VERIFY_EVERY_MS
         hideFails = true
         assertEquals(ListenableWorker.Result.retry(), run())
-        run(local = true) // local work proves nothing about the record
-        assertEquals(PushState.ServerError(NTFY_PACKAGE), r.ui.value.state)
+        assertEquals(PushState.ServerError(NTFY_PACKAGE), r.ui.value)
         hideFails = false
         assertEquals(ListenableWorker.Result.success(), run())
         assertTrue(server.rows.values.single().hidden)
-        assertEquals(PushState.On(NTFY_PACKAGE), r.ui.value.state)
+        assertEquals(PushState.On(NTFY_PACKAGE), r.ui.value)
     }
 
     @Test
@@ -88,6 +85,6 @@ class PublishWorkerTest {
         assertEquals(ListenableWorker.Result.retry(), run(local = true))
         throwing = false
         assertEquals(ListenableWorker.Result.success(), run(local = true))
-        assertEquals(PushState.Off, r.ui.value.state)
+        assertEquals(PushState.Off, r.ui.value)
     }
 }

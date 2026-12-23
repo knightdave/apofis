@@ -4,6 +4,7 @@ import pl.rycerz.apofis.ui.theme.ApofisIconButton
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,7 +17,6 @@ import pl.rycerz.apofis.ui.drawer.ArchivedScreen
 import pl.rycerz.apofis.ui.drawer.DrawerActions
 import pl.rycerz.apofis.ui.drawer.DrawerContent
 import pl.rycerz.apofis.ui.drawer.DrawerViewModel
-import pl.rycerz.apofis.ui.drawer.NewChat
 import pl.rycerz.apofis.ui.drawer.NewChatState
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 import pl.rycerz.apofis.ui.drawer.PromptHost
@@ -131,7 +131,6 @@ fun AppNav(container: AppContainer) {
                     willClearCache = container::willClearCache,
                     save = container::connect,
                     failedBefore = !reconnect && container.consumeSwitchFailure(),
-                    back = container.connectBack,
                     localNetworkGranted = {
                         Build.VERSION.SDK_INT < LOCAL_NETWORK_MIN_SDK ||
                             context.checkSelfPermission(LOCAL_NETWORK_PERMISSION) == PackageManager.PERMISSION_GRANTED
@@ -139,11 +138,16 @@ fun AppNav(container: AppContainer) {
                 )
             }
             LaunchedEffect(vm.state) { if (vm.state == ConnectState.Connected) chosen = Screen.CHAT }
-            // Back cancels a running check synchronously before returning to Settings; while saving, cancel() refuses
-            // and Back is swallowed. Without a screen to return to, the activity's callback handles a busy Back.
+            // Back cancels a running check at once, before leaving for Settings, or for the launcher when there is no
+            // screen to return to. While saving, cancel() refuses and Back is swallowed.
             val canGoBack = reconnect && conn != null
-            val leave = { if (vm.cancel()) chosen = Screen.SETTINGS }
-            BackHandler(enabled = canGoBack, onBack = leave)
+            val activity = LocalActivity.current
+            val leave: () -> Unit = {
+                if (vm.cancel()) {
+                    if (canGoBack) chosen = Screen.SETTINGS else activity?.moveTaskToBack(true)
+                }
+            }
+            BackHandler(enabled = canGoBack || vm.busy, onBack = leave)
             ConnectScreen(vm, onBack = if (canGoBack) leave else null)
         }
         Screen.CHAT -> if (conn != null) ChatRoute(container, conn, chatOwner, taps, onSettings = { chosen = Screen.SETTINGS }, onConnection = { chosen = Screen.RECONNECT })
@@ -156,7 +160,7 @@ fun AppNav(container: AppContainer) {
                 prefs,
                 serverUrl = conn?.credentials?.baseUrl.orEmpty(),
                 versionName = version,
-                notifications = { NotificationsSetting({ container.push }, { container.testPush }, container.notifyPrefs, container.pushCommands, conn?.generation ?: 0) },
+                notifications = { NotificationsSetting({ container.push }, { container.testPush }, container.notifyPrefs, container.scope) },
                 pictures = conn?.agentFiles?.let { files -> { key(files) { PicturesSetting(files.status, files::check) } } },
                 onConnection = { chosen = Screen.RECONNECT },
                 onLicenses = { chosen = Screen.LICENSES },
@@ -206,11 +210,9 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
     }
     val newChatButton: @Composable RowScope.() -> Unit = {
         val haptics = ApofisTheme.haptics
-        val button = drawer.newChatButton.collectAsState().value
-        // A state computed for another chat (the selection just changed) is never drawn: New chat until it catches up.
-        val shown = if (button.key == drawer.selected.collectAsState().value) button else NewChat(button.key, NewChatState.NEW)
+        val shown = drawer.newChatButton.collectAsState().value
         // A new node when what it shows changes: a press that began on the old one ends without a click.
-        key(shown) { NewChatButton(shown.state) { drawer.newChat(shown, haptics::selection) } }
+        key(shown) { NewChatButton(shown) { drawer.newChat(shown, haptics::selection) } }
     }
     // One mark for every window over the chat and its drawer (the answer guard, see [Overlays]).
     val overlays = remember { Overlays() }
@@ -281,7 +283,7 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
         if (p != null) {
             PromptOverChat(p, drawer) // the share waits until the prompt closes
         } else if (shared != null && sel != null) {
-            val token = ShareToken(shared.version, conn.generation, sel)
+            val token = ShareToken(shared, conn.generation, sel)
             // A new window for every share, connection and open chat: a press held in an old one accepts nothing.
             key(token) {
                 OverChat(LocalOverlays.current, token)
@@ -296,7 +298,7 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
                             }
                         }
                     },
-                    onCancel = { container.cancelShare(shared.version) },
+                    onCancel = { container.cancelShare(shared) },
                 )
             }
         }
@@ -304,8 +306,8 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
 }
 
 /**
- * A drawer prompt, a window over the chat: each showing marks the answer guard ([OverChat]), and a change of kind (a
- * new window); a new token for the same kind (a reworded Delete confirmation) is the same window and does not.
+ * A drawer prompt, a window over the chat: each showing marks the answer guard ([OverChat]), and so does a change of
+ * kind (a new window).
  */
 @Composable
 internal fun PromptOverChat(prompt: Prompt, actions: PromptActions) {

@@ -11,7 +11,6 @@ object Motion {
     const val WASH = 200
     const val GLYPH_SWAP = 200
     const val TITLE_FADE = 200
-    const val ACTION_ROW = 220
     const val CHEVRON = 220
     const val SWITCH = 220
     const val DRAWER = 250
@@ -19,7 +18,6 @@ object Motion {
     const val TIMELINE_SIZE = 300
     const val COMPOSER_EXPAND = 320
     const val COMPOSER_TYPING = 240
-    const val GROUP_HEADER = 180
     const val SCROLL_BUTTON_HIDE = 2000
     const val FOLLOW_HOLD = 450
     const val DOTS_PERIOD = 1100

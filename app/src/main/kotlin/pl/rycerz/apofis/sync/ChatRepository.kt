@@ -7,13 +7,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -36,7 +34,6 @@ import pl.rycerz.apofis.chat.storedToolCalls
 import pl.rycerz.apofis.chat.storedToolResult
 import pl.rycerz.apofis.db.AppDatabase
 import pl.rycerz.apofis.db.ImageBindingEntity
-import pl.rycerz.apofis.db.LISTING_TABLES
 import pl.rycerz.apofis.db.MessageEntity
 import pl.rycerz.apofis.db.PendingSendEntity
 import pl.rycerz.apofis.db.ReplyOutcomeEntity
@@ -60,46 +57,8 @@ private val deleting: MutableSet<String> = java.util.concurrent.ConcurrentHashMa
 /** For the send pipeline, under the repository lock: true while a delete of [sessionKey] is in progress. */
 internal fun isBeingDeleted(sessionKey: String): Boolean = sessionKey in deleting
 
-internal data class Holds(val keys: Set<String> = emptySet(), val generation: Long = 0)
-
-// Fresh chats a share step is still deciding (insert, claim, fill, or the compensation of a lost claim): no destination
-// lookup of any drawer, of any graph, may open one. In memory and process-wide, like [deleting]; replaced whole,
-// under [holdsLock], so a reader sees one consistent value.
-@Volatile private var holds = Holds()
-private val holdsLock = Any()
-
-/**
- * The drawer's share step, before its insert: holds [key] for this caller alone. False, with nothing changed, when [key]
- * is already held: registration is ownership, not `+=`, so a loser can never release a winner's hold.
- */
-internal fun tryHoldProvisional(key: String): Boolean = synchronized(holdsLock) {
-    if (key in holds.keys) return false
-    holds = Holds(holds.keys + key, holds.generation + 1)
-    true
-}
-
-/** Ends a hold this caller acquired with [tryHoldProvisional]; its owner calls it on every outcome of the share step. */
-internal fun settleProvisional(key: String): Unit = synchronized(holdsLock) {
-    if (key in holds.keys) holds = Holds(holds.keys - key, holds.generation + 1)
-}
-
-/** True while a share step holds [key]. */
-internal fun isProvisional(key: String): Boolean = key in holds.keys
-
-/** The holds now: a lookup takes them before its authoritative read and compares the generation after it. */
-internal fun provisionalHolds(): Holds = holds
-
-// Orders everything that decides about blank chats, across every drawer of this cache: choosing or making one, the toggle to a
-// temporary one, local deletes and the delete marks. Never held across a request, unlike [lock]: a new chat waits for no server.
-private val decision = Mutex()
-private val MINTED_KEY = Regex("apofis-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
-private class Ineligible : Exception()
-
 /** For the send pipeline: runs [block] under the repository lock (taken after SendQueue's own lock, never before). */
 internal suspend fun <T> withRepositoryLock(block: suspend () -> T): T = lock.withLock { block() }
-
-/** One read of the drawer's list: [rows] as SessionDao.listing gave them; [stamp] was taken just before the read began. */
-data class ListRead(val stamp: Long, val rows: List<SessionListing>)
 
 /**
  * The only data source of the UI. The server transcript is the truth; Room caches it next to the user's unsent
@@ -134,24 +93,13 @@ class ChatRepository(
     /** Counts the short lists that were stored ([refreshNewest]): the server is there, so a fetch that failed can be tried again. */
     val looked: StateFlow<Long> = looks.asStateFlow()
 
-    /** Test-only: runs in the plain [syncMessages] after its fetch has returned, right before its write. */
-    internal var beforeSyncWrite: suspend () -> Unit = {}
-
     fun sessions(archived: Boolean = false): Flow<List<SessionEntity>> = sessionDao.observe(archived)
 
     /** One chat's row, or null once it is gone. */
     fun session(sessionKey: String): Flow<SessionEntity?> = sessionDao.observeOne(sessionKey).distinctUntilChanged()
 
-    /**
-     * The drawer's list: SessionDao.listing read at start, after every change of a table it reads (LISTING_TABLES)
-     * and after each value of [again]. One read at a time; changes during a read give one more read after it. Each read
-     * carries [stamp], taken just before it began: a larger stamp is a read that began later (the drawer orders reads by it).
-     */
-    fun listReads(again: Flow<Unit>, stamp: () -> Long): Flow<ListRead> =
-        merge(db.invalidationTracker.createFlow(*LISTING_TABLES), again).conflate().map {
-            val s = stamp()
-            ListRead(s, sessionDao.listing())
-        }
+    /** The drawer's list, each row with whether it is blank (PRISTINE). */
+    fun listing(): Flow<List<SessionListing>> = sessionDao.listing()
 
     /**
      * Server rows (photos only through their bindings), then pending sends (oldest first) as unsent [UserMessage]s, with
@@ -174,7 +122,7 @@ class ChatRepository(
                 // Mapped once per change of the message rows or bindings, then reused when only pending sends or outcomes change.
                 if (rows to bindings != lastSource) {
                     lastSource = rows to bindings
-                    val bound = bindings.associate { it.messageId to it.digests.digestList() }
+                    val bound = bindings.associate { it.messageId to it.digests.commaList() }
                     val cuts = rows.map { it.droppedToolCalls to it.shortened }
                     mapped = rows.withIndex().associate { (i, row) -> row.id to i } to buildTranscript(rows.map { it.toDto() }, bound, cuts)
                     shown = mapped.second.filterIsInstance<UserMessage>()
@@ -195,12 +143,7 @@ class ChatRepository(
         }.distinctUntilChanged().flowOn(Dispatchers.Default) // mapped off the collector's (main) thread
     }
 
-    /**
-     * [onCached] gets every cached chat's key once the list is stored, still under the lock and in the same Room transaction
-     * as the read of those keys: [deleteNeverSent] replaces a chat without the lock, so the composer must prune exactly the
-     * keys that were read, never a snapshot older than a replacement.
-     */
-    suspend fun refreshSessions(onCached: (Set<String>) -> Unit = {}): Unit = lock.withLock {
+    suspend fun refreshSessions(): Unit = lock.withLock {
         val listed = LinkedHashMap<String, SessionDto>() // the first answer for each id seen in this refresh
         var offset = 0
         var evict = true
@@ -269,9 +212,6 @@ class ChatRepository(
         }
         if (!active()) return
         unsettled.clear()
-        // One transaction: [deleteNeverSent] inserts a replacement without the lock, and a key set read apart from the pruning
-        // could drop the revision of a replacement the chat screen has drawn already. [onCached] only prunes in memory.
-        db.withTransaction { if (active()) onCached(sessionDao.all().mapTo(HashSet()) { it.key }) }
         refreshes.update { it + 1 }
     }
 
@@ -319,64 +259,25 @@ class ChatRepository(
     suspend fun hasCachedMessages(sessionKey: String): Boolean = db.messageDao().hasRows(sessionKey)
 
     /**
-     * True when the transcript was fetched: a request was made and the server accepted it. [onResponse] runs as each
-     * page request returns successfully, before any mapping or database work.
+     * True when the transcript was fetched: a request was made and the server accepted it. [afterReplace] runs with the
+     * fetched rows inside the transaction that writes them, so no observer sees a state between the two. Only the fetch
+     * is cancellable.
      */
-    suspend fun syncMessages(sessionKey: String, onResponse: () -> Unit = {}): Boolean {
+    suspend fun syncMessages(sessionKey: String, afterReplace: suspend (List<MessageDto>) -> Unit = {}): Boolean {
         requireAppKey(sessionKey)
         return lock.withLock {
-            val (tip, rows) = fetchRows(sessionKey, onResponse) ?: return@withLock false
-            beforeSyncWrite()
-            db.withTransaction { replaceRows(sessionKey, tip, rows) }
+            val (tip, rows) = fetchRows(sessionKey) ?: return@withLock false
+            // The fetched rows, uncut: a row stored cut to the bound never decides delivery.
+            withContext(NonCancellable) { db.withTransaction { if (replaceRows(sessionKey, tip, rows)) afterReplace(rows) } }
             true
         }
     }
 
-    /**
-     * Like [syncMessages], and runs [afterReplace] with the fetched rows inside the transaction that writes them, so
-     * no observer sees a state between the two. Only the fetch is cancellable: from the write on, through
-     * [afterCommit] (run after the lock is released, only when the transaction committed with the block run), the
-     * call completes even if the caller is cancelled. [onResponse] runs as each page request returns successfully,
-     * before any mapping or database work. True when the transcript was fetched.
-     */
-    suspend fun syncMessages(
-        sessionKey: String,
-        onResponse: () -> Unit = {},
-        afterCommit: suspend () -> Unit = {},
-        afterReplace: suspend (List<MessageDto>) -> Unit,
-    ): Boolean {
-        requireAppKey(sessionKey)
-        lock.lock()
-        val fetched = try {
-            fetchRows(sessionKey, onResponse)
-        } catch (e: Throwable) {
-            lock.unlock()
-            throw e
-        }
-        if (fetched == null) {
-            lock.unlock()
-            return false
-        }
-        val (tip, rows) = fetched
-        withContext(NonCancellable) {
-            val written = try {
-                db.withTransaction {
-                    // The fetched rows, uncut: a row stored cut to the bound never decides delivery.
-                    replaceRows(sessionKey, tip, rows).also { if (it) afterReplace(rows) }
-                }
-            } finally {
-                lock.unlock()
-            }
-            if (written) afterCommit()
-        }
-        return true
-    }
-
     /** Under the lock: the server transcript, or null when the chat has no server copy (no request made). */
-    private suspend fun fetchRows(sessionKey: String, onResponse: () -> Unit): Pair<String, List<MessageDto>>? {
+    private suspend fun fetchRows(sessionKey: String): Pair<String, List<MessageDto>>? {
         val session = sessionDao.get(sessionKey) ?: return null
         if (!session.existsOnServer || session.hidden || !active()) return null
-        return fetchMessages(session.currentId, onResponse)
+        return fetchMessages(session.currentId)
     }
 
     /**
@@ -388,7 +289,7 @@ class ChatRepository(
         val current = sessionDao.get(sessionKey) ?: return false
         if (current.hidden) return false
         bindImages(sessionKey, messages)
-        val bound = db.imageBindingDao().forSession(sessionKey).associate { it.messageId to it.digests.digestList() }
+        val bound = db.imageBindingDao().forSession(sessionKey).associate { it.messageId to it.digests.commaList() }
         db.messageDao().replaceSession(sessionKey, messages.mapIndexed { i, m -> m.toEntity(sessionKey, i, bound[m.id]) })
         sessionDao.upsert(current.movedTo(tip).copy(stale = false))
         return true
@@ -406,7 +307,7 @@ class ChatRepository(
         if (kept.isNotEmpty()) {
             val byId = rows.groupBy { it.id }
             for (b in kept) {
-                val hints = b.digests.digestList().map { it.take(32) }
+                val hints = b.digests.commaList().map { it.take(32) }
                 val holds = byId[b.messageId].orEmpty().any {
                     it.startsTurn() && parseUserContent(it.content).images == hints
                 }
@@ -424,7 +325,7 @@ class ChatRepository(
             if (p.images.isEmpty()) continue
             val id = ids.getValue(m.key)
             // The matched row's own hints are the evidence: on display a row with the same id but other hints shows none.
-            val unambiguous = parseUserContent(m.raw).images == p.images.digestList().map { it.take(32) } &&
+            val unambiguous = parseUserContent(m.raw).images == p.images.commaList().map { it.take(32) } &&
                 shown.none { it !== m && delivers(p, it) } &&
                 sending.none { it !== p && delivers(it, m) } &&
                 (bound[id] ?: p.images) == p.images // after the check, only a binding whose digests share these prefixes
@@ -432,53 +333,14 @@ class ChatRepository(
         }
     }
 
-    suspend fun createLocalSession(): String = createLocalSession(newSessionId())
-
-    /** On this phone alone, like [reuseOrCreate], so it waits for no request; closed before its commit, it leaves nothing. */
-    internal suspend fun createLocalSession(id: String): String = decision.withLock {
-        db.withTransaction {
-            ensureOpen()
-            require(MINTED_KEY.matches(id)) { "not a minted chat key" }
-            sessionDao.insertNew(freshSession(id))
-            ensureOpen()
-            id
-        }
-    }
-
     /**
-     * The blank chat a drawer opens: the newest one that nothing holds and [skip] lets through, else a new one. On this phone
-     * alone: it takes [decision] and never the repository lock, which a slow or silent server can hold for minutes. Every
-     * other writer of these rows reads them inside its own transaction, and a refresh writes server rows only.
+     * The blank chat a drawer opens: the newest one [skip] lets through, else a new one. One transaction on this phone alone:
+     * it never takes the repository lock, which a slow or silent server can hold for minutes.
      */
-    suspend fun reuseOrCreate(skip: (String) -> Boolean): String = decision.withLock {
+    suspend fun reuseOrCreate(skip: (String) -> Boolean): String = db.withTransaction {
         ensureOpen()
-        val held = provisionalHolds().keys // before the read: a key held when it began is never taken from it
-        sessionDao.pristineKeys().filter { k -> k !in held && !isProvisional(k) && !isBeingDeleted(k) && !skip(k) }
-            .firstOrNull { reuse(it, skip) }
-            ?: db.withTransaction {
-                ensureOpen()
-                mintBlank(skip).also { ensureOpen() }
-            }
-    }
-
-    private suspend fun reuse(k: String, skip: (String) -> Boolean): Boolean = try {
-        db.withTransaction {
-            ensureOpen()
-            if (isProvisional(k) || isBeingDeleted(k) || skip(k)) return@withTransaction false
-            if (sessionDao.restamp(k, now() / 1000.0) != 1) return@withTransaction false
-            ensureOpen()
-            if (isProvisional(k) || isBeingDeleted(k) || skip(k)) throw Ineligible()
-            true
-        }
-    } catch (_: Ineligible) {
-        false
-    }
-
-    private suspend fun mintBlank(skip: (String) -> Boolean): String {
-        val key = newSessionId()
-        check(!isProvisional(key) && !isBeingDeleted(key) && !skip(key))
-        sessionDao.insertNew(freshSession(key))
-        return key
+        sessionDao.pristineKeys().firstOrNull { !isBeingDeleted(it) && !skip(it) && sessionDao.restamp(it, now() / 1000.0) == 1 }
+            ?: newSessionId().also { sessionDao.insertNew(freshSession(it)) }
     }
 
     /** The row of a new ordinary chat: nothing sent, nothing chosen, not on the server. */
@@ -494,25 +356,26 @@ class ChatRepository(
      */
     suspend fun replaceEmptyLocal(key: String, newKey: String): Boolean {
         requireAppKey(key)
-        return decision.withLock {
-            db.withTransaction {
-                ensureOpen()
-                val row = sessionDao.get(key)
-                if (row == null || row.existsOnServer || row.createStarted || isBeingDeleted(key) || db.messageDao().hasRows(key) ||
-                    db.pendingSendDao().rows(key).isNotEmpty()
-                ) {
-                    return@withTransaction false
-                }
-                sessionDao.delete(key)
-                sessionDao.upsert(row.copy(key = newKey, currentId = newKey))
-                ensureOpen()
-                true
-            }
+        return db.withTransaction {
+            ensureOpen()
+            val row = unsentRow(key)?.takeIf { !isBeingDeleted(key) } ?: return@withTransaction false
+            sessionDao.delete(key)
+            sessionDao.upsert(row.copy(key = newKey, currentId = newKey))
+            true
         }
     }
 
-    suspend fun rename(sessionKey: String, title: String) =
-        update(sessionKey, { api.patchSession(it, title = title) }) { it.copy(title = title) }
+    /** [key]'s row while the chat was never sent: not on the server, and no message, pending send or run of it. */
+    private suspend fun unsentRow(key: String): SessionEntity? = sessionDao.get(key)?.takeIf {
+        !it.existsOnServer && !it.createStarted && !db.messageDao().hasRows(key) && db.pendingSendDao().rows(key).isEmpty() &&
+            db.activeRunDao().allForSession(key).isEmpty()
+    }
+
+    /** The server cleans a title: what it keeps is stored. */
+    suspend fun rename(sessionKey: String, title: String) {
+        var kept: String? = title
+        update(sessionKey, { kept = api.patchSession(it, title = title).title }) { it.copy(title = kept) }
+    }
 
     suspend fun setPinned(sessionKey: String, pinned: Boolean) =
         update(sessionKey, { api.patchSession(it, pinned = pinned) }) { it.copy(pinned = pinned) }
@@ -522,96 +385,32 @@ class ChatRepository(
 
     /**
      * Marks [sessionKey] as being deleted: from now until [endDelete] the send queue starts no run for it (queued sends
-     * stay queued). Both mark transitions take the repository lock before the decision mutex, ordering them with
-     * run starts and local blank selection.
+     * stay queued). Both mark transitions take the repository lock, which orders them with run starts.
      */
     suspend fun beginDelete(sessionKey: String) = lock.withLock {
-        decision.withLock {
-            ensureOpen()
-            deleting += sessionKey
-        }
+        ensureOpen()
+        deleting += sessionKey
     }
 
     /** Ends [beginDelete]; after a failed delete the chat can send again (drain the queue to send what waited). */
     suspend fun endDelete(sessionKey: String) = lock.withLock {
-        decision.withLock { deleting -= sessionKey }
+        deleting -= sessionKey
     }
 
     /**
-     * Deletes a never-sent chat under the decision mutex in one short Room transaction. The repository lock can
-     * remain held by an unrelated request throughout. [sessionKey] goes with everything of it (`SessionDao.delete`)
-     * when its row, read in that transaction, is still a never-created chat holding nothing: neither
-     * [SessionEntity.existsOnServer] nor [SessionEntity.createStarted], no message, pending send or run. With
-     * [replacement], a fresh ordinary chat (the row [createLocalSession] makes) is inserted in the same transaction, so
-     * the chat shown in its place is never missing. [replacement] must be another key. Its own is refused before
-     * anything changes (IllegalArgumentException). A key that is taken already is refused by the insert itself, which
-     * aborts (`SessionDao.insertNew`, a SQLiteConstraintException): the transaction rolls back, so the deletion of this
-     * chat is undone with it and both chats are as they were. That failure is never a `false`: false says that this
-     * chat is none such, and the caller would then delete it the server-first way. True when the chat was deleted;
-     * false, with nothing changed, when its row is gone or is not such a chat: the caller then takes the server-first
-     * [delete].
-     *
-     * The decision mutex orders it with the choice of a blank chat. The Room transaction orders deletion against the
-     * other writers of the row and of its pending sends, each of which reads inside a transaction or writes one row
-     * (SQLite runs one writer at a time). A send being stored ([SendQueue.store]) is committed before and is a pending row seen here, or
-     * its transaction finds the chat gone and stores nothing. A chat being created on the server has
-     * [SessionEntity.createStarted] written first, under the lock and before its request, so it is never taken for one
-     * that was never sent, after a restart as before. [update], [changeChoice] and [replaceEmptyLocal] read the row
-     * inside a transaction, so no stale copy of it is written back over the deletion; a refresh writes server rows only.
-     * [afterDelete] runs once the chat's rows are gone, also when the caller is cancelled.
+     * Deletes a never-sent chat on this phone alone, in one transaction, so it waits for no request. A send being stored is
+     * a pending row seen here, or finds the chat gone and stores nothing. False, with nothing changed, when the chat may be
+     * on the server or holds work: the caller then takes [delete].
      */
-    suspend fun deleteNeverSent(sessionKey: String, replacement: String? = null): Boolean {
-        return deleteNeverSent(sessionKey, replacement, skip = null) != null
-    }
-
-    internal suspend fun deleteNeverSentAndLand(key: String, skip: (String) -> Boolean): String? =
-        deleteNeverSent(key, replacement = null, skip = skip)
-
-    /** Returns the committed landing, or the victim for delete-only. Null is an admission refusal. */
-    private suspend fun deleteNeverSent(sessionKey: String, replacement: String?, skip: ((String) -> Boolean)?): String? {
+    suspend fun deleteNeverSent(sessionKey: String): Boolean {
         requireAppKey(sessionKey)
-        require(replacement != sessionKey) { "the replacement is the deleted chat" }
-        var committed: String? = null
-        try {
-            decision.withLock {
-                withContext(NonCancellable) {
-                    committed = db.withTransaction {
-                        ensureOpen()
-                        val row = sessionDao.get(sessionKey) ?: return@withTransaction null
-                        if (row.existsOnServer || row.createStarted || db.messageDao().hasRows(sessionKey) ||
-                            db.pendingSendDao().rows(sessionKey).isNotEmpty() || db.activeRunDao().allForSession(sessionKey).isNotEmpty()
-                        ) return@withTransaction null
-                        sessionDao.delete(sessionKey)
-                        val destination = when {
-                            replacement != null -> replacement.also { sessionDao.insertNew(freshSession(it)) }
-                            skip != null -> localLanding(sessionKey, skip)
-                            else -> sessionKey
-                        }
-                        ensureOpen()
-                        destination
-                    }
-                }
-            }
-        } finally {
-            // Room's transaction coroutine can end after this block: withContext then throws to a cancelled caller, after the commit.
-            if (committed != null) afterDelete()
+        // Not cancellable: what committed is always followed by [afterDelete].
+        return withContext(NonCancellable) {
+            db.withTransaction {
+                ensureOpen()
+                (unsentRow(sessionKey) != null).also { if (it) sessionDao.delete(sessionKey) }
+            }.also { if (it) afterDelete() }
         }
-        return committed
-    }
-
-    /** Inside the victim's writer transaction. Later memory protection must leave a rejected row exactly as it was. */
-    private suspend fun localLanding(victim: String, skip: (String) -> Boolean): String {
-        val held = provisionalHolds().keys
-        for (k in sessionDao.pristineKeys()) {
-            ensureOpen()
-            if (k == victim || k in held || isProvisional(k) || isBeingDeleted(k) || skip(k)) continue
-            val prior = checkNotNull(sessionDao.get(k)).startedAt
-            if (sessionDao.restamp(k, now() / 1000.0) != 1) continue
-            ensureOpen()
-            if (!isProvisional(k) && !isBeingDeleted(k) && !skip(k)) return k
-            check(sessionDao.restamp(k, prior) == 1) { "could not restore the rejected blank" }
-        }
-        return mintBlank { it == victim || skip(it) }
     }
 
     /**
@@ -660,16 +459,6 @@ class ChatRepository(
     }
 
     /**
-     * Stores the chat's model choice on this phone only; see [changeChoice], whose order it shares. A name over
-     * [MAX_CHOICE_CHARS] is refused (IllegalArgumentException) before any lock, whether or not the chat exists.
-     */
-    suspend fun setChoice(sessionKey: String, choice: ChatModel) {
-        requireAppKey(sessionKey)
-        requireShortNames(choice)
-        changeChoice(sessionKey) { choice }
-    }
-
-    /**
      * Applies [change] to the chat's stored model choice on this phone only (no server call); sends stored from now on
      * carry it, and a [send] started after this call waits for it. The read and the write are one Room transaction, so two
      * changes never undo each other, whoever makes them, and a chat deleted meanwhile is not written back. It waits for no
@@ -701,18 +490,15 @@ class ChatRepository(
 
     private fun queue() = checkNotNull(sendQueue) { "no send queue" }
 
-    suspend fun resolveKey(serverSessionId: String): String? =
-        if (isReservedId(serverSessionId)) null else sessionDao.findByAnyId(serverSessionId)?.key
-
     /**
      * All pages of the transcript and the tip id that answered. If the tip changes between pages the read
      * starts over once; a second change, a reserved tip or endless paging is [ApiError.Protocol].
      * Null when the repository was closed before a request.
      */
-    private suspend fun fetchMessages(id: String, onResponse: () -> Unit): Pair<String, List<MessageDto>>? {
+    private suspend fun fetchMessages(id: String): Pair<String, List<MessageDto>>? {
         repeat(2) {
             if (!active()) return null
-            val first = api.messages(id, MESSAGE_PAGE, 0).also { onResponse() }
+            val first = api.messages(id, MESSAGE_PAGE, 0)
             val tip = first.sessionId
             if (isReservedId(tip)) throw ApiError.Protocol
             val all = first.messages.toMutableList()
@@ -721,7 +507,7 @@ class ChatRepository(
             while (last.size >= MESSAGE_PAGE) {
                 if (++pages > MAX_PAGES) throw ApiError.Protocol
                 if (!active()) return null
-                val page = api.messages(tip, MESSAGE_PAGE, all.size).also { onResponse() }
+                val page = api.messages(tip, MESSAGE_PAGE, all.size)
                 if (isReservedId(page.sessionId)) throw ApiError.Protocol
                 if (page.sessionId != tip) break
                 all += page.messages
@@ -801,7 +587,7 @@ internal fun matchIn(p: PendingSendEntity, shown: List<UserMessage>, used: Mutab
 private fun delivers(p: PendingSendEntity, m: UserMessage): Boolean {
     if (m.steered || m.timestamp < p.createdAt / 1000.0 - DELIVERY_WINDOW_S) return false
     if (m.shortened) return m.raw.isNotBlank() && p.text.trim().startsWith(m.raw.trim())
-    val digests = p.images.digestList()
+    val digests = p.images.commaList()
     if (digests.isEmpty()) return m.raw.trim() == p.text.trim()
     if (m.images.size != digests.size) return false // also keeps out steer rows, whose image block is never parsed
     val content = parseUserContent(m.raw)
@@ -809,14 +595,15 @@ private fun delivers(p: PendingSendEntity, m: UserMessage): Boolean {
         content.images.withIndex().all { (i, prefix) -> prefix == null || digests[i].startsWith(prefix) }
 }
 
-private fun String.digestList(): List<String> = split(',').filter { it.isNotEmpty() }
+/** The parts of a stored comma separated list. */
+private fun String.commaList(): List<String> = split(',').filter { it.isNotEmpty() }
 
 private fun requireAppKey(sessionKey: String) = require(!isReservedId(sessionKey)) { "reserved session id" }
 
 private fun SessionEntity.with(choice: ChatModel): SessionEntity =
     copy(model = choice.model, provider = choice.provider, reasoning = choice.reasoning, fast = choice.fast)
 
-private fun SessionEntity.lineage(): List<String> = lineageIds.split(',').filter { it.isNotEmpty() }
+private fun SessionEntity.lineage(): List<String> = lineageIds.commaList()
 
 /** Every server id of [row] to delete: the current one, the lineage newest first, the key (the lineage root) once and last. */
 internal fun deleteTargets(row: SessionEntity): List<String> =
@@ -882,10 +669,6 @@ private fun MessageDto.toEntity(sessionKey: String, position: Int, bound: List<S
     )
 }
 
-/** At most [n] characters, never ending on a high surrogate, so the stored text stays valid UTF-16. */
-private fun String.cutTo(n: Int): String =
-    if (length <= n) this else substring(0, if (n > 0 && this[n - 1].isHighSurrogate()) n - 1 else n)
-
 private fun MessageEntity.toDto() = MessageDto(
     id = id, role = role, displayKind = displayKind, content = content, reasoning = reasoning,
     toolCallsJson = toolCallsJson, toolCallId = toolCallId, toolName = toolName, timestamp = timestamp,
@@ -905,7 +688,7 @@ private fun PendingSendEntity.toItem() = UserMessage(
     error = error,
     attempted = attempted,
     runId = runId.takeIf { state == PendingState.SENDING }, // a steer's run id is the run it joined, not one it started
-    images = images.digestList(),
+    images = images.commaList(),
 )
 
 /**
