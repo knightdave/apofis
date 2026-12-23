@@ -5,10 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.util.Log
-import java.io.ByteArrayOutputStream
-import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.UUID
 
 private const val REGISTER = "org.unifiedpush.android.distributor.REGISTER"
 private const val UNREGISTER = "org.unifiedpush.android.distributor.UNREGISTER"
@@ -20,15 +19,15 @@ private const val TEMP_UNAVAILABLE = "org.unifiedpush.android.connector.TEMP_UNA
 /**
  * The e2e APK's UnifiedPush distributor, which only the app's debug build accepts. It records every REGISTER and
  * UNREGISTER it receives with the sending package as the platform reports it (API 34+), and answers a REGISTER from the
- * app with NEW_ENDPOINT naming the fake ntfy topic (`http://127.0.0.1:<port>/<topic>?up=1`, through adb reverse and the
- * harness's tunnel). It runs in the tests' own process, so [Push] reads what it recorded.
+ * app with NEW_ENDPOINT naming the fake ntfy topic (`http://127.0.0.1:<port>/<topic>?up=1`, through adb reverse). It
+ * runs in the tests' own process, so [Push] reads what it recorded.
  */
 class FakeDistributor : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val from = if (Build.VERSION.SDK_INT >= 34) sentFromPackage else null
         val token = runCatching { intent.getStringExtra("token") }.getOrNull()
         synchronized(events) { events += Event(intent.action.orEmpty(), from, token) }
-        distributorLog(intent.action, from)?.let { Log.i("ApofisE2e", it) }
+        if (from == APP) Log.i("ApofisE2e", "distributor: ${intent.action?.substringAfterLast('.')} from the app")
         val endpoint = endpoint
         if (intent.action == REGISTER && from == APP && token != null && endpoint != null) {
             context.sendBroadcast(Intent(NEW_ENDPOINT).setPackage(APP).putExtra("token", token).putExtra("endpoint", endpoint))
@@ -45,32 +44,18 @@ class FakeDistributor : BroadcastReceiver() {
     }
 }
 
-/** A message body of at most 4096 bytes (the fake's own limit); more fails. */
-private fun readBounded(input: InputStream): ByteArray {
-    val out = ByteArrayOutputStream()
-    val buf = ByteArray(1024)
-    while (out.size() <= 4096) {
-        val n = input.read(buf)
-        if (n < 0) return out.toByteArray()
-        out.write(buf, 0, n)
-    }
-    fail("The fake ntfy answered more than 4096 bytes")
-}
-
-/**
- * The log line for a broadcast the distributor received: only a known action from the accepted sender (the app), by a
- * fixed name; nothing for anything else (an explicit broadcast from any app can reach this exported receiver).
- */
-fun distributorLog(action: String?, from: String?): String? =
-    if (from == APP) mapOf(REGISTER to "REGISTER", UNREGISTER to "UNREGISTER")[action]?.let { "distributor: $it from the app" } else null
-
 /** The fake distributor's side of a push scenario: what the app registered, and the broadcasts a distributor sends. */
 class Push(private val app: AppDriver) {
-    private val base = "http://127.0.0.1:${app.pushPort}"
+    /** The fake ntfy's loopback origin, and a topic of this scenario's own: the server keeps the earlier registrations. */
+    val origin = "http://127.0.0.1:${app.pushPort}"
+    private val topic = "up" + UUID.randomUUID().toString().replace("-", "").take(12)
+
+    /** The endpoint the app is given, as the fake ntfy topic's loopback URL. */
+    val endpoint get() = "$origin/$topic?up=1"
 
     init {
         synchronized(FakeDistributor.events) { FakeDistributor.events.clear() }
-        FakeDistributor.endpoint = "$base/${app.pushTopic}?up=1"
+        FakeDistributor.endpoint = endpoint
     }
 
     fun events(action: String) = synchronized(FakeDistributor.events) { FakeDistributor.events.filter { it.action == action && it.from == APP } }
@@ -78,9 +63,6 @@ class Push(private val app: AppDriver) {
     fun registrations() = events(REGISTER)
 
     fun unregistrations() = events(UNREGISTER)
-
-    /** The endpoint the app is given, as the fake ntfy topic's loopback URL. */
-    val endpoint get() = "$base/${app.pushTopic}?up=1"
 
     /** The token of the app's last REGISTER: its current registration. */
     fun token(): String = registrations().lastOrNull()?.token ?: fail("The app never registered with the e2e distributor")
@@ -99,35 +81,17 @@ class Push(private val app: AppDriver) {
         app.log("distributor sent ${intent.action?.substringAfterLast('.')}")
     }
 
-    /** The oldest message the fake ntfy holds for the topic, removed there; null when there is none. At most 4096 bytes. */
+    /** The oldest message the fake ntfy holds for the topic, removed there; null when there is none. */
     fun poll(): ByteArray? {
-        val c = URL("$base/${app.pushTopic}/poll").openConnection() as HttpURLConnection
-        c.instanceFollowRedirects = false
+        val c = URL("$origin/$topic/poll").openConnection() as HttpURLConnection
         c.connectTimeout = 10_000
         c.readTimeout = 10_000
         return try {
             when (val code = c.responseCode) {
-                200 -> c.inputStream.use(::readBounded)
+                200 -> c.inputStream.use { it.readBytes() }
                 204 -> null
                 else -> fail("The fake ntfy answered the poll with $code")
             }
-        } finally {
-            c.disconnect()
-        }
-    }
-
-    /**
-     * Asks the fake ntfy to run the real hook once against its synthetic database (gate 2 only). It answers 200 only with
-     * proof that this invocation's child posted exactly once to it (fake_ntfy.py).
-     */
-    fun trigger() {
-        val c = URL("$base/trigger").openConnection() as HttpURLConnection
-        c.requestMethod = "POST"
-        c.instanceFollowRedirects = false
-        c.connectTimeout = 10_000
-        c.readTimeout = 60_000
-        try {
-            if (c.responseCode != 200) fail("The fake ntfy's trigger answered ${c.responseCode}")
         } finally {
             c.disconnect()
         }

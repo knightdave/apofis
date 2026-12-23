@@ -7,10 +7,7 @@ import org.junit.Test
 import org.junit.rules.TestName
 import org.junit.runner.RunWith
 
-/**
- * The chat screen's tags and labels through the real accessibility tree. Types into the composer but sends nothing, so
- * it costs no model run and creates nothing on the server.
- */
+/** The chat screen's tags and labels through the real accessibility tree. Types into the composer but sends nothing. */
 @RunWith(AndroidJUnit4::class)
 class ChatLookupE2eTest {
     private val app = AppDriver()

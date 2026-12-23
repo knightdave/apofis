@@ -258,16 +258,5 @@ class RoutesTest(Base):
         self.assertEqual(seen, ["second"] * 3)
 
 
-class PackagingTest(unittest.TestCase):
-    def test_lines_the_release_pin_reads(self):
-        """scripts/check-server-pin.sh refuses a release whose plugin lacks these exact lines."""
-        for name, want in (("plugin.yaml", ("name: apofis-media", "kind: standalone")),
-                           ("__init__.py", ("def register(ctx):",)), ("media_core.py", ("PROTOCOL = 1",))):
-            with open(os.path.join(HERE, name), encoding="utf-8") as f:
-                lines = f.read().split("\n")
-            for line in want:
-                self.assertIn(line, lines)
-
-
 if __name__ == "__main__":
     unittest.main()

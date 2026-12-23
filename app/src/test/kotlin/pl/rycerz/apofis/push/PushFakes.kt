@@ -127,8 +127,6 @@ class TestPolicy(private val allowed: Set<String> = setOf(NTFY_PACKAGE)) : PushP
     override fun distributors(c: Context) = allowed
     override fun origins(c: Context) = setOf(NTFY_ORIGIN)
     override fun loopbackOrigin(c: Context): String? = null
-    override fun recordTitle(c: Context, id: String, opMarker: String) = "$id op-$opMarker"
-    override fun recordIntent(prefs: SharedPreferences, editor: SharedPreferences.Editor, id: String, title: String) {}
 }
 
 /**

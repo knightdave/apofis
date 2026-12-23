@@ -3,7 +3,6 @@ package pl.rycerz.apofis.push
 import android.app.Application
 import android.content.ComponentName
 import android.content.IntentFilter
-import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import androidx.test.core.app.ApplicationProvider
@@ -39,18 +38,10 @@ class ReleasePolicyTest {
     }
 
     @Test
-    fun testKeysChangeNothing() {
-        // The keys the debug policy reads; a release build ignores them.
-        val prefs = pushPrefs(app)
-        assertTrue(prefs.edit().putString("e2e_origin", "http://127.0.0.1:41234").putString("e2e_nonce", "abc123").commit())
+    fun testKeyChangesNothing() {
+        // The key the debug policy reads; a release build ignores it.
+        assertTrue(pushPrefs(app).edit().putString("e2e_origin", "http://127.0.0.1:41234").commit())
         assertNull(pushPolicy.loopbackOrigin(app))
-        assertEquals("apofis-push-x-1 op-0123456789abcdef", pushPolicy.recordTitle(app, "apofis-push-x-1", "0123456789abcdef"))
-        val written = mutableListOf<String>()
-        val editor = object : SharedPreferences.Editor by prefs.edit() {
-            override fun putString(key: String, value: String?) = also { written += key }
-        }
-        pushPolicy.recordIntent(prefs, editor, "apofis-push-x-1", "t")
-        assertEquals(emptyList<String>(), written)
         assertNull(validateEndpoint("http://127.0.0.1:41234/upWIRECHECK012?up=1", pushPolicy.origins(app), pushPolicy.loopbackOrigin(app)))
     }
 
@@ -65,8 +56,9 @@ class ReleasePolicyTest {
         for (absent in listOf("pl.rycerz.apofis.e2e", "ComponentActivity", "MessagingReceiverImpl", "RaiseToForegroundService", "LinkActivity", "FOREGROUND_SERVICE")) {
             assertFalse(absent, absent in manifest)
         }
-        // The shipping release manifest (the unit-test one adds the test libraries' permissions) requests exactly the
-        // allowed permissions (the permission check script's set), POST_NOTIFICATIONS among them.
+        // The shipping release manifest (the unit-test one adds the test libraries' permissions) asks for exactly these: the
+        // network (ACCESS_LOCAL_NETWORK for servers at home, on Android 17), notifications, what WorkManager needs to send
+        // queued messages, and AndroidX's own receiver permission.
         val shipping = File("build/intermediates/merged_manifests/release/processReleaseManifest/AndroidManifest.xml").readText()
         val permissions = Regex("""<uses-permission[^>]*android:name="([^"]+)"""").findAll(shipping).map { it.groupValues[1] }.toSet()
         assertEquals(
