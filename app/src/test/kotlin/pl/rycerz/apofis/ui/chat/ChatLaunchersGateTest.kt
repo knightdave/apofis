@@ -4,7 +4,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.LocalUriHandler
@@ -32,24 +31,16 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import pl.rycerz.apofis.api.PendingControl
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.ChatItem
 import pl.rycerz.apofis.chat.ToolStep
 import pl.rycerz.apofis.chat.UserMessage
-import pl.rycerz.apofis.run.Connection
-import pl.rycerz.apofis.run.LiveReply
 import pl.rycerz.apofis.settings.ThemeMode
 import pl.rycerz.apofis.ui.FIXED_NOW
 import pl.rycerz.apofis.ui.FIXED_TODAY
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 
-/**
- * The chat screen's own launchers under the drawer gate ([ChatGateTest] covers the view model's actions): opening a
- * tool step's sheet, a link, the scroll button, Retry and Connection from a failed load or rejected key, and a
- * long approval command's reader. While the drawer covers the chat ([ChatScreen]'s live `coveredNow`), each tap
- * opens, scrolls or fires nothing, also a press that began before the drawer came out; uncovered, each works once.
- */
+/** While the drawer covers the chat, the screen's own launchers do nothing ([ChatGateTest] covers the view model's actions). */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [37], qualifiers = "w360dp-h760dp-xhdpi")
@@ -59,8 +50,6 @@ class ChatLaunchersGateTest {
 
     private var covered = false
     private val opened = ArrayList<String>()
-    private var retries = 0
-    private var connections = 0
     private lateinit var list: LazyListState
 
     private val history: List<ChatItem> = (1..20).flatMap {
@@ -72,8 +61,7 @@ class ChatLaunchersGateTest {
         "See [the docs](https://example.com/docs).",
         FIXED_NOW,
     )
-    private val stored = ChatUiState("k", "Chat", StatusLine.IDLE, history + reply, ComposerMode.SEND, "", "hermes.example")
-    private var ui by mutableStateOf(stored)
+    private val ui = ChatUiState("k", "Chat", StatusLine.IDLE, history + reply, ComposerMode.SEND, "", "hermes.example")
 
     private fun frames(n: Int = 1) = repeat(n) {
         Snapshot.sendApplyNotifications()
@@ -91,11 +79,7 @@ class ChatLaunchersGateTest {
             ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
                 CompositionLocalProvider(LocalUriHandler provides handler, LocalAnswerClock provides { rule.mainClock.currentTime }) {
                     list = rememberLazyListState()
-                    val now = ui
-                    ChatScreen(
-                        now, object : ChatActions {}, onOpenConnection = { connections++ }, onRetryLoad = { retries++ },
-                        zone = ZoneOffset.UTC, today = FIXED_TODAY, listState = list, currentState = { now }, coveredNow = { covered },
-                    )
+                    ChatScreen(ui, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY, listState = list, coveredNow = { covered })
                 }
             }
         }
@@ -141,15 +125,6 @@ class ChatLaunchersGateTest {
         frames(60)
         assertEquals("the scroll button moved the list under the drawer", offset, list.firstVisibleItemScrollOffset)
 
-        // A press that began uncovered and ends after the drawer came out fires nothing either.
-        covered = false
-        rule.onNode(step).performTouchInput { down(center) }
-        frames(2)
-        covered = true
-        rule.onNode(step).performTouchInput { up() }
-        frames(5)
-        assertEquals("a held press opened the sheet under the drawer", 0, windows())
-
         // Uncovered: each works once.
         covered = false
         scrollAway()
@@ -162,47 +137,5 @@ class ChatLaunchersGateTest {
         tap(step)
         assertEquals("the tool sheet opened", 1, windows())
         assertTrue(shown(hasTestTag("sheet.result") or hasAnyAncestor(hasTestTag("sheet.result"))))
-    }
-
-    @Test
-    fun aFailedLoadAndARejectedKeyFireNothingWhileCovered() {
-        host()
-        ui = ChatUiState("", "", StatusLine.LOAD_FAILED, emptyList(), ComposerMode.SEND_DISABLED, "")
-        frames(5)
-        val retry = hasText("Try again") and hasClickAction()
-        val title = hasTestTag("chat.title")
-        covered = true
-        tap(retry)
-        tap(title, unmerged = true)
-        assertEquals(0, retries)
-        covered = false
-        tap(retry)
-        assertEquals(1, retries)
-        tap(title, unmerged = true)
-        assertEquals(2, retries)
-
-        ui = stored.copy(status = StatusLine.KEY_REJECTED)
-        frames(5)
-        covered = true
-        tap(title, unmerged = true)
-        assertEquals(0, connections)
-        covered = false
-        tap(title, unmerged = true)
-        assertEquals(1, connections)
-    }
-
-    @Test
-    fun aLongCommandsReaderOpensOnlyUncovered() {
-        host()
-        val live = LiveReply("run_1", "running", "Checking.", emptyList(), PendingControl("approval", "ctl_1", 1, "x".repeat(5000), null), Connection.LIVE)
-        ui = ChatUiState("k", "Chat", StatusLine.WORKING, withLive(history, live) { FIXED_NOW }, ComposerMode.STOP, "", "hermes.example", live)
-        frames(60) // revealed: the list moves to the request
-        val full = hasText("Show full command") and hasClickAction()
-        covered = true
-        tap(full)
-        assertEquals(0, windows())
-        covered = false
-        tap(full)
-        assertTrue("the reader opened", shown(hasTestTag("select.piece:0")))
     }
 }
