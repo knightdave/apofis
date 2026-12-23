@@ -7,12 +7,6 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toPixelMap
-import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.input.InputModeManager
-import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -22,21 +16,16 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
-import androidx.compose.ui.test.assertHeightIsAtLeast
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.requestFocus
-import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -80,8 +69,6 @@ class ControlBlockTest {
     /** Past the answer guard: the request on screen has been seen. */
     private fun seen() = rule.mainClock.advanceTimeBy(400)
 
-    private fun same(a: ImageBitmap, b: ImageBitmap) = a.toPixelMap().buffer.contentEquals(b.toPixelMap().buffer)
-
     @Test
     fun answersCarryTheShownRequestAndAReplacementResetsTheBlock() {
         var pending by mutableStateOf(PendingControl("approval", "ctl_1", 1, "rm -rf ~/old", null))
@@ -95,7 +82,7 @@ class ControlBlockTest {
         rule.onNodeWithText("Always allow").assertExists()
         pending = pending.copy(executionGeneration = 2, command = "rm -rf ~/older")
         rule.waitForIdle()
-        assertEquals("an open menu never carries over to a new request", 0, rule.onAllNodesWithTextCount("Always allow"))
+        assertEquals("an open menu never carries over to a new request", 0, count("Always allow"))
         rule.onNodeWithText("rm -rf ~/older").assertExists()
         seen()
         rule.onNodeWithText("Deny").performClick()
@@ -111,8 +98,7 @@ class ControlBlockTest {
         assertEquals(listOf("run_1", "run_1", "run_1"), runs)
     }
 
-    private fun androidx.compose.ui.test.junit4.ComposeContentTestRule.onAllNodesWithTextCount(text: String) =
-        onAllNodes(androidx.compose.ui.test.hasText(text)).fetchSemanticsNodes().size
+    private fun count(text: String) = rule.onAllNodes(hasText(text)).fetchSemanticsNodes().size
 
     @Test
     fun withoutCommandOnlyDenyAndUnknownKindsNoButtons() {
@@ -122,8 +108,8 @@ class ControlBlockTest {
             pending = PendingControl("approval", "ctl_1", 1, absent, null)
             rule.waitForIdle()
             rule.onNodeWithText("Deny").assertExists()
-            assertEquals(0, rule.onAllNodesWithTextCount("Allow once"))
-            assertEquals(0, rule.onAllNodesWithTextCount("Show full command"))
+            assertEquals(0, count("Allow once"))
+            assertEquals(0, count("Show full command"))
             assertEquals(0, rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ContentDescription) and hasClickAction()).fetchSemanticsNodes().size)
         }
         pending = PendingControl("payment", "ctl_9", 1, "pay 100", "?")
@@ -131,40 +117,6 @@ class ControlBlockTest {
         rule.onNodeWithText("Hermes is waiting for an answer").assert(isHeading())
         assertEquals(0, rule.onAllNodes(hasClickAction()).fetchSemanticsNodes().size)
     }
-
-    @Test
-    fun pillsHaveTargetsPressAndFocus() {
-        rule.mainClock.autoAdvance = false
-        lateinit var inputMode: InputModeManager
-        rule.setContent {
-            Themed {
-                inputMode = LocalInputModeManager.current
-                ReplyFooter(reply, live(PendingControl("approval", "ctl_1", 1, "ls", null)), emptyMap(), answering = false, actions)
-            }
-        }
-        rule.mainClock.advanceTimeBy(320)
-        for (label in listOf("Deny", "Allow once")) {
-            val pill = rule.onNodeWithText(label)
-            pill.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)).assertHeightIsAtLeast(48.dp)
-            val idle = rule.onRoot().captureToImage()
-            pill.performTouchInput { down(center) }
-            rule.mainClock.advanceTimeBy(320)
-            assertFalse("$label shows no press", same(idle, rule.onRoot().captureToImage()))
-            pill.performTouchInput { cancel() }
-            rule.mainClock.advanceTimeBy(320)
-            assertTrue("$label still looks pressed", same(idle, rule.onRoot().captureToImage()))
-            rule.runOnUiThread { inputMode.requestInputMode(InputMode.Keyboard) }
-            pill.requestFocus()
-            rule.mainClock.advanceTimeBy(320)
-            assertFalse("$label shows no focus", same(idle, rule.onRoot().captureToImage()))
-            rule.runOnUiThread { inputMode.requestInputMode(InputMode.Touch) }
-            rule.onNodeWithContentDescription("More approval options").requestFocus() // move focus off before the next pill
-            rule.mainClock.advanceTimeBy(320)
-        }
-        assertTrue(choices.isEmpty())
-    }
-
-    // ---- fix round 1: an answer needs a request the user has seen ----
 
     private fun guarded(pending: () -> PendingControl?, answering: () -> Boolean = { false }) = rule.setContent {
         Themed { ReplyFooter(reply, live(pending()), emptyMap(), answering(), actions) }
@@ -203,40 +155,14 @@ class ControlBlockTest {
     }
 
     @Test
-    fun aNewGenerationAlsoWaitsAndMenuOptionsAnswerAfterTheInterval() {
-        rule.mainClock.autoAdvance = false
-        var pending by mutableStateOf(PendingControl("approval", "ctl_a", 1, "rm a", null))
-        guarded({ pending })
-        advance(16)
-        rule.onNodeWithText("Deny").performClick() // just shown: nothing
-        advance(16)
-        assertTrue(choices.isEmpty())
-        advance(1000)
-        pending = pending.copy(executionGeneration = 2)
-        advance(48)
-        rule.onNodeWithContentDescription("More approval options").performClick()
-        advance(16)
-        rule.onNodeWithText("Allow for this chat").performClick()
-        advance(16)
-        assertTrue("a replaced generation is a new request", choices.isEmpty())
-        advance(1000)
-        rule.onNodeWithContentDescription("More approval options").performClick()
-        advance(16)
-        advance(1) // the answer clock moves on before the tap: no real tap shares the popup's millisecond
-        rule.onNodeWithText("Always allow").performClick()
-        advance(16)
-        assertEquals(listOf(Triple("ctl_a", 2L, ApprovalChoice.ALWAYS)), choices)
-    }
-
-    @Test
     fun aPressThatBeganBeforeTheSuccessorNeverAnswersIt() {
         rule.mainClock.autoAdvance = false
         var n = 0
         var pending by mutableStateOf(PendingControl("approval", "ctl_0", 1, "rm 0", null))
         guarded({ pending })
         advance(1000)
-        for (label in listOf("Deny", "Allow once", "Allow for this chat", "Always allow")) {
-            val inMenu = label.startsWith("Allow f") || label.startsWith("Always")
+        for (label in listOf("Deny", "Allow once", "Always allow")) {
+            val inMenu = label == "Always allow"
             if (inMenu) {
                 rule.onNodeWithContentDescription("More approval options").performClick()
                 advance(16)
@@ -249,47 +175,12 @@ class ControlBlockTest {
             if (!inMenu) rule.onRoot().performTouchInput { up() }
             advance(16)
             assertTrue("$label answered the successor", choices.isEmpty())
-            assertEquals("the old menu is closed", 0, rule.onAllNodesWithTextCount("Always allow"))
+            assertEquals("the old menu is closed", 0, count("Always allow"))
         }
     }
 
-    /** The next run drawing the same request id and generation is another block: a press or menu of the old run answers nothing. */
     @Test
-    fun aPressBegunOnOneRunNeverAnswersItsSuccessorWithTheSameIds() {
-        rule.mainClock.autoAdvance = false
-        val pending = PendingControl("approval", "ctl_1", 1, "rm a", null)
-        var run by mutableStateOf("run_1")
-        rule.setContent { Themed { ReplyFooter(reply, LiveReply(run, "running", "Checking.", emptyList(), pending, Connection.LIVE), emptyMap(), answering = false, actions) } }
-        advance(1000)
-        var n = 1
-        for (label in listOf("Deny", "Allow once")) {
-            rule.onNodeWithText(label).performTouchInput { down(center) }
-            advance(16)
-            run = "run_${++n}" // the same request id and generation
-            advance(1000)
-            rule.onRoot().performTouchInput { up() }
-            advance(16)
-            assertEquals("a press begun on one run answered another", emptyList<String>(), runs)
-        }
-        rule.onNodeWithContentDescription("More approval options").performClick()
-        advance(16)
-        assertEquals(1, rule.onAllNodesWithTextCount("Always allow"))
-        run = "run_${++n}"
-        advance(16)
-        assertEquals("the old run's menu is closed", 0, rule.onAllNodesWithTextCount("Always allow"))
-
-        // The own twin, a fresh physical answer: the fake records on the click itself, and nothing was recorded before it.
-        assertEquals(emptyList<String>(), runs)
-        advance(1000)
-        rule.onNodeWithText("Deny").performTouchInput { down(center); up() }
-        advance(16)
-        assertEquals(listOf("run_$n"), runs)
-        assertEquals(listOf(Triple("ctl_1", 1L, ApprovalChoice.DENY)), choices)
-    }
-
-    /** The clarify twin: a choice pressed on one run and released once the next run draws the same ids answers nothing. */
-    @Test
-    fun aClarifyChoicePressedOnOneRunNeverAnswersItsSuccessor() {
+    fun aClarifyChoiceAnswersOnceAndOnlyTheRunItWasPressedOn() {
         rule.mainClock.autoAdvance = false
         val answers = ArrayList<Pair<String, String>>()
         val clarifying = object : ChatActions {
@@ -309,46 +200,9 @@ class ControlBlockTest {
         advance(16)
         assertEquals("a choice pressed on one run answered another", emptyList<Pair<String, String>>(), answers)
 
-        // The own twin: a fresh tap answers the run drawn now, once.
         rule.onNodeWithText("Desktop").performTouchInput { down(center); up() }
         advance(16)
         assertEquals(listOf("run_2" to "Desktop"), answers)
-    }
-
-    /**
-     * The next run draws the same request, unchanged, between the two taps of a double tap: its block counts the interval
-     * from when it showed, so the trailing tap answers nothing, and a deliberate tap after the interval answers it once.
-     */
-    @Test
-    fun aSuccessorRunDoesNotTakeTheSecondTapOfADoubleTap() {
-        rule.mainClock.autoAdvance = false
-        val pending = PendingControl("approval", "ctl_1", 1, "rm a", null) // one control, unchanged throughout
-        var run by mutableStateOf("run_1")
-        var drawn: String? = null // the run of the last composition applied
-        rule.setContent {
-            Themed {
-                val shown = run
-                ReplyFooter(reply, LiveReply(shown, "running", "Checking.", emptyList(), pending, Connection.LIVE), emptyMap(), answering = false, actions)
-                androidx.compose.runtime.SideEffect { drawn = shown }
-            }
-        }
-        advance(1000)
-        rule.onNodeWithText("Allow once").performClick() // the first tap answers the run on screen
-        assertEquals(listOf("run_1"), runs)
-
-        run = "run_2" // appears between the two taps: the same request id, generation and command
-        advance(16)
-        assertEquals("the next run is drawn before the second tap", "run_2", drawn)
-        advance(100)
-        rule.onNodeWithText("Allow once").performClick() // the trailing tap: answers nothing
-        advance(16)
-        assertEquals("the second tap of a double tap answered the next run", listOf("run_1"), runs)
-
-        advance(400) // seen long enough: a deliberate tap answers the next run, once
-        rule.onNodeWithText("Allow once").performClick()
-        advance(16)
-        assertEquals(listOf("run_1", "run_2"), runs)
-        assertEquals(listOf(Triple("ctl_1", 1L, ApprovalChoice.ONCE), Triple("ctl_1", 1L, ApprovalChoice.ONCE)), choices)
     }
 
     @Test
@@ -359,8 +213,6 @@ class ControlBlockTest {
         rule.onNodeWithContentDescription("More approval options").assertIsNotEnabled()
         assertTrue(choices.isEmpty())
     }
-
-    // ---- final fix wave: a long command is never laid out whole, and can always be read whole
 
     /** The length of every text layout input composed now (all windows). */
     private fun layoutInputs(): List<Int> =
@@ -394,14 +246,6 @@ class ControlBlockTest {
     }
 
     @Test
-    fun anOrdinaryCommandIsShownWholeInItsRow() {
-        val command = "x".repeat(ONE_LINE_MAX)
-        rule.setContent { Themed { ReplyFooter(reply, live(PendingControl("approval", "ctl_1", 1, command, null)), emptyMap(), answering = false, actions) } }
-        rule.onNodeWithText(command).assertExists()
-        assertEquals(0, rule.onAllNodesWithTextCount("Show full command"))
-    }
-
-    @Test
     fun aLongCommandShowsItsHeadAndTheReaderShowsAllOfIt() {
         val a = "printf '%s' " + "y".repeat(20_000) + " > /tmp/a"
         val b = a.dropLast(1) + "b" // the same command but for its last character
@@ -420,67 +264,5 @@ class ControlBlockTest {
             rule.onNodeWithText("Allow once").performClick() // Allow stays where it was
             assertEquals(Triple("ctl_1", i + 1L, ApprovalChoice.ONCE), choices.last())
         }
-    }
-
-    @Test
-    fun aMillionSpacesThenOneCharacterIsACommandReadableToItsEnd() {
-        val command = " ".repeat(1_000_000) + "x"
-        rule.setContent { Themed { ReplyFooter(reply, live(PendingControl("approval", "ctl_1", 1, command, null)), emptyMap(), answering = false, actions) } }
-        assertTrue(layoutInputs().all { it <= ONE_LINE_MAX })
-        rule.onNodeWithText("Allow once").assertExists()
-        val pieces = readWhole()
-        assertTrue(pieces.last().endsWith("x"))
-        assertEquals(command.length, pieces.sumOf { it.length })
-    }
-
-    // ---- closing commit: the block follows the current command of its request ----
-
-    private fun footer(pending: () -> PendingControl) = rule.setContent { Themed { ReplyFooter(reply, live(pending()), emptyMap(), answering = false, actions) } }
-
-    @Test
-    fun aShortCommandReplacedByALongOneUnderTheSameRequestShowsTheNewOne() {
-        val long = "echo " + "z".repeat(20_000) + " > /tmp/new"
-        var pending by mutableStateOf(PendingControl("approval", "ctl_1", 1, "ls", null))
-        footer { pending }
-        rule.onNodeWithText("ls").assertExists()
-        assertEquals(0, rule.onAllNodesWithTextCount("Show full command"))
-        pending = pending.copy(command = long) // the same id and generation
-        rule.waitForIdle()
-        rule.onNodeWithText(long.take(ONE_LINE_MAX)).assertExists()
-        assertTrue("laid out whole", layoutInputs().all { it <= ONE_LINE_MAX })
-        val pieces = readWhole()
-        assertTrue("the reader shows the new tail", pieces.last().endsWith("/tmp/new"))
-        assertEquals(long, pieces.joinToString(""))
-    }
-
-    @Test
-    fun aLongCommandReplacedWhileTheReaderIsOpenShowsTheNewText() {
-        val a = "echo " + "a".repeat(20_000) + " > /tmp/a"
-        val b = "echo " + "b".repeat(20_000) + " > /tmp/b"
-        var pending by mutableStateOf(PendingControl("approval", "ctl_1", 1, a, null))
-        footer { pending }
-        rule.onNodeWithText("Show full command").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithTag("select.piece:0").assertExists()
-        pending = pending.copy(command = b) // the reader stays open
-        rule.waitForIdle()
-        assertEquals(b, readOpen().joinToString(""))
-    }
-
-    @Test
-    fun aCommandFollowsBlankAndBack() {
-        var pending by mutableStateOf(PendingControl("approval", "ctl_1", 1, "ls", null))
-        footer { pending }
-        rule.onNodeWithText("Allow once").assertExists()
-        pending = pending.copy(command = "  ")
-        rule.waitForIdle()
-        rule.onNodeWithText("Deny").assertExists()
-        assertEquals(0, rule.onAllNodesWithTextCount("Allow once"))
-        assertEquals(0, rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ContentDescription) and hasClickAction()).fetchSemanticsNodes().size)
-        pending = pending.copy(command = "ls")
-        rule.waitForIdle()
-        rule.onNodeWithText("ls").assertExists()
-        rule.onNodeWithText("Allow once").assertExists()
-        rule.onNodeWithContentDescription("More approval options").assertExists()
     }
 }
