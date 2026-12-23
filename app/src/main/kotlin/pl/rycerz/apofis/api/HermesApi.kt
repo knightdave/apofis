@@ -8,6 +8,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
@@ -42,6 +45,11 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
 
     // A redirect would resend private bodies and the Idempotency-Key elsewhere, so never follow one.
     private val client = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+
+    private val refused = MutableStateFlow(false)
+
+    /** True once an answer said the key is refused; false again after the next one that succeeds. */
+    val keyRefused: StateFlow<Boolean> = refused.asStateFlow()
 
     suspend fun capabilities(): Capabilities = get(url("v1/capabilities"))
 
@@ -291,6 +299,7 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
         val work = async(Dispatchers.IO) {
             try {
                 call.execute().use { response ->
+                    if (response.code == 401) refused.value = true else if (response.isSuccessful) refused.value = false
                     if (checked && !response.isSuccessful) throw errorOf(response)
                     onSuccess(response)
                 }
@@ -314,7 +323,7 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
             response.code == 401 -> return ApiError.Unauthorized
             response.code == 404 -> return ApiError.NotFound
             response.code == 413 -> return ApiError.Http(413, null) // a size refusal: the status says it all; its body is neither needed nor kept
-            response.code == 503 -> return ApiError.Unavailable(response.header("Retry-After")?.trim()?.toLongOrNull())
+            response.code == 503 -> return ApiError.Unavailable
         }
         val text = response.body.string() // the code is needed to classify, so an IOException here is Network
         val code = codeOf(text)

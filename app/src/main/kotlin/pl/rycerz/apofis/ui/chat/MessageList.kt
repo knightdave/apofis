@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.stateDescription
 import kotlinx.coroutines.delay
+import pl.rycerz.apofis.api.TERMINAL_STATUSES
 import pl.rycerz.apofis.run.Connection
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 import androidx.compose.runtime.getValue
@@ -1217,9 +1218,6 @@ private data class Bottom(
 /** Whether lazy item key [key] is a row of reply [reply]: its steps, a text row or its footer. */
 private fun isRowOf(key: Any, reply: String): Boolean =
     key is String && (key == reply || key == "$reply/end" || key.startsWith("$reply/b"))
-
-/** Run statuses after which nothing more streams (the follower's terminal set). */
-private val TERMINAL_STATUSES = setOf("completed", "failed", "cancelled", "interrupted")
 
 /** How long "Reply ended" stays on the announcer: past Compose's 100 ms accessibility batching and TalkBack's read. */
 internal const val ANNOUNCE_MS = 1000L

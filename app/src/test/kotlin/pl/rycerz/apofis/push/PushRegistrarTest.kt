@@ -176,7 +176,7 @@ class PushRegistrarTest {
     fun aProxyErrorKeepsPushShownAsOn() = runTest {
         val r = registrar()
         turnedOn(r)
-        for (error in listOf(ApiError.Http(502, null), ApiError.Unavailable(null), ApiError.Http(504, null))) {
+        for (error in listOf(ApiError.Http(502, null), ApiError.Unavailable, ApiError.Http(504, null))) {
             now += VERIFY_EVERY_MS
             apiA.failWith = error
             assertFalse("$error: the job retries", r.sync())

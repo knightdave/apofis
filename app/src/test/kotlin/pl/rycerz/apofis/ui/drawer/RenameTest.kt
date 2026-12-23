@@ -34,7 +34,6 @@ import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -60,7 +59,6 @@ import pl.rycerz.apofis.settings.Credentials
 import pl.rycerz.apofis.sync.ChatRepository
 import pl.rycerz.apofis.sync.SendQueue
 import pl.rycerz.apofis.sync.TITLE_MAX
-import pl.rycerz.apofis.sync.cleanTitle
 
 private const val KEY = "apofis-a"
 private const val FACE = "😀" // one code point, two UTF-16 units
@@ -146,17 +144,27 @@ class RenameTest {
     private suspend fun title() = db.sessionDao().get(KEY)!!.title
 
     @Test
-    fun renameCleansTheTitleAndCountsCodePoints() = runBlocking<Unit> {
+    fun renameTrimsAndCutsWithoutHalfACharacter() = runBlocking<Unit> {
         val vm = vm()
-        vm.rename(FACE.repeat(120))
-        assertEquals("96 faces, not 48 (UTF-16 units) and no half pair", FACE.repeat(TITLE_MAX), title())
-
-        vm.rename(" Plans\tfor\u200B the\u0007\nweek ")
-        assertEquals("Plans for the week", title())
+        vm.rename("  a" + FACE.repeat(120))
+        assertEquals("a" + FACE.repeat((TITLE_MAX - 1) / 2), title())
         assertEquals(0, requests.count { it.method == "PATCH" }) // a local-only chat makes no request
     }
 
-    /** The dialog's field keeps at most TITLE_MAX code points, never half a pair; Save needs a new, visible title. */
+    @Test
+    fun theStoredTitleIsTheOneTheServerKept() = runBlocking<Unit> {
+        db.sessionDao().upsert(db.sessionDao().get(KEY)!!.copy(existsOnServer = true))
+        routes["PATCH /api/sessions/$KEY"] = {
+            MockResponse.Builder().body(
+                """{"object":"hermes.session","session":{"id":"$KEY","source":"api_server","title":"Plans","pinned":false,""" +
+                    """"archived":false,"hidden":false,"started_at":1.0,"message_count":0}}""",
+            ).build()
+        }
+        vm().rename("Plans\u200B")
+        assertEquals("Plans", title())
+    }
+
+    /** The dialog's field keeps at most TITLE_MAX characters, never half a pair; Save needs a new, visible title. */
     @Test
     fun theRenameDialogOffersSaveOnlyForANewTitle() {
         val confirmed = CopyOnWriteArrayList<String>()
@@ -172,18 +180,10 @@ class RenameTest {
             }
         }
         rule.onNodeWithText("Save").assertIsNotEnabled() // unchanged
-        rule.onNode(hasSetTextAction()).performTextReplacement("\u200B\u2060") // nothing visible
+        rule.onNode(hasSetTextAction()).performTextReplacement(" \n ") // nothing visible
         rule.onNodeWithText("Save").assertIsNotEnabled()
         rule.onNode(hasSetTextAction()).performTextReplacement("a" + FACE.repeat(200))
         rule.onNodeWithText("Save").assertIsEnabled().performClick()
-        assertEquals(listOf("a" + FACE.repeat(TITLE_MAX - 1)), confirmed)
-    }
-
-    /** What Hermes' sanitize_title drops, and the spaces it keeps. */
-    @Test
-    fun cleanTitleMirrorsTheServer() {
-        assertNull(cleanTitle("\uD83D")) // an unpaired surrogate alone is nothing
-        assertEquals("abc", cleanTitle("a\uFFFCb\u2028c"))
-        assertEquals("a b c", cleanTitle("a\u00A0b\r\nc"))
+        assertEquals(listOf("a" + FACE.repeat((TITLE_MAX - 1) / 2)), confirmed)
     }
 }

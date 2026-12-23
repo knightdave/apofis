@@ -93,9 +93,6 @@ class ChatRepository(
     /** Counts the short lists that were stored ([refreshNewest]): the server is there, so a fetch that failed can be tried again. */
     val looked: StateFlow<Long> = looks.asStateFlow()
 
-    /** Test-only: runs in the plain [syncMessages] after its fetch has returned, right before its write. */
-    internal var beforeSyncWrite: suspend () -> Unit = {}
-
     fun sessions(archived: Boolean = false): Flow<List<SessionEntity>> = sessionDao.observe(archived)
 
     /** One chat's row, or null once it is gone. */
@@ -125,7 +122,7 @@ class ChatRepository(
                 // Mapped once per change of the message rows or bindings, then reused when only pending sends or outcomes change.
                 if (rows to bindings != lastSource) {
                     lastSource = rows to bindings
-                    val bound = bindings.associate { it.messageId to it.digests.digestList() }
+                    val bound = bindings.associate { it.messageId to it.digests.commaList() }
                     val cuts = rows.map { it.droppedToolCalls to it.shortened }
                     mapped = rows.withIndex().associate { (i, row) -> row.id to i } to buildTranscript(rows.map { it.toDto() }, bound, cuts)
                     shown = mapped.second.filterIsInstance<UserMessage>()
@@ -262,64 +259,25 @@ class ChatRepository(
     suspend fun hasCachedMessages(sessionKey: String): Boolean = db.messageDao().hasRows(sessionKey)
 
     /**
-     * True when the transcript was fetched: a request was made and the server accepted it. [onResponse] runs as each
-     * page request returns successfully, before any mapping or database work.
+     * True when the transcript was fetched: a request was made and the server accepted it. [afterReplace] runs with the
+     * fetched rows inside the transaction that writes them, so no observer sees a state between the two. Only the fetch
+     * is cancellable.
      */
-    suspend fun syncMessages(sessionKey: String, onResponse: () -> Unit = {}): Boolean {
+    suspend fun syncMessages(sessionKey: String, afterReplace: suspend (List<MessageDto>) -> Unit = {}): Boolean {
         requireAppKey(sessionKey)
         return lock.withLock {
-            val (tip, rows) = fetchRows(sessionKey, onResponse) ?: return@withLock false
-            beforeSyncWrite()
-            db.withTransaction { replaceRows(sessionKey, tip, rows) }
+            val (tip, rows) = fetchRows(sessionKey) ?: return@withLock false
+            // The fetched rows, uncut: a row stored cut to the bound never decides delivery.
+            withContext(NonCancellable) { db.withTransaction { if (replaceRows(sessionKey, tip, rows)) afterReplace(rows) } }
             true
         }
     }
 
-    /**
-     * Like [syncMessages], and runs [afterReplace] with the fetched rows inside the transaction that writes them, so
-     * no observer sees a state between the two. Only the fetch is cancellable: from the write on, through
-     * [afterCommit] (run after the lock is released, only when the transaction committed with the block run), the
-     * call completes even if the caller is cancelled. [onResponse] runs as each page request returns successfully,
-     * before any mapping or database work. True when the transcript was fetched.
-     */
-    suspend fun syncMessages(
-        sessionKey: String,
-        onResponse: () -> Unit = {},
-        afterCommit: suspend () -> Unit = {},
-        afterReplace: suspend (List<MessageDto>) -> Unit,
-    ): Boolean {
-        requireAppKey(sessionKey)
-        lock.lock()
-        val fetched = try {
-            fetchRows(sessionKey, onResponse)
-        } catch (e: Throwable) {
-            lock.unlock()
-            throw e
-        }
-        if (fetched == null) {
-            lock.unlock()
-            return false
-        }
-        val (tip, rows) = fetched
-        withContext(NonCancellable) {
-            val written = try {
-                db.withTransaction {
-                    // The fetched rows, uncut: a row stored cut to the bound never decides delivery.
-                    replaceRows(sessionKey, tip, rows).also { if (it) afterReplace(rows) }
-                }
-            } finally {
-                lock.unlock()
-            }
-            if (written) afterCommit()
-        }
-        return true
-    }
-
     /** Under the lock: the server transcript, or null when the chat has no server copy (no request made). */
-    private suspend fun fetchRows(sessionKey: String, onResponse: () -> Unit): Pair<String, List<MessageDto>>? {
+    private suspend fun fetchRows(sessionKey: String): Pair<String, List<MessageDto>>? {
         val session = sessionDao.get(sessionKey) ?: return null
         if (!session.existsOnServer || session.hidden || !active()) return null
-        return fetchMessages(session.currentId, onResponse)
+        return fetchMessages(session.currentId)
     }
 
     /**
@@ -331,7 +289,7 @@ class ChatRepository(
         val current = sessionDao.get(sessionKey) ?: return false
         if (current.hidden) return false
         bindImages(sessionKey, messages)
-        val bound = db.imageBindingDao().forSession(sessionKey).associate { it.messageId to it.digests.digestList() }
+        val bound = db.imageBindingDao().forSession(sessionKey).associate { it.messageId to it.digests.commaList() }
         db.messageDao().replaceSession(sessionKey, messages.mapIndexed { i, m -> m.toEntity(sessionKey, i, bound[m.id]) })
         sessionDao.upsert(current.movedTo(tip).copy(stale = false))
         return true
@@ -349,7 +307,7 @@ class ChatRepository(
         if (kept.isNotEmpty()) {
             val byId = rows.groupBy { it.id }
             for (b in kept) {
-                val hints = b.digests.digestList().map { it.take(32) }
+                val hints = b.digests.commaList().map { it.take(32) }
                 val holds = byId[b.messageId].orEmpty().any {
                     it.startsTurn() && parseUserContent(it.content).images == hints
                 }
@@ -367,7 +325,7 @@ class ChatRepository(
             if (p.images.isEmpty()) continue
             val id = ids.getValue(m.key)
             // The matched row's own hints are the evidence: on display a row with the same id but other hints shows none.
-            val unambiguous = parseUserContent(m.raw).images == p.images.digestList().map { it.take(32) } &&
+            val unambiguous = parseUserContent(m.raw).images == p.images.commaList().map { it.take(32) } &&
                 shown.none { it !== m && delivers(p, it) } &&
                 sending.none { it !== p && delivers(it, m) } &&
                 (bound[id] ?: p.images) == p.images // after the check, only a binding whose digests share these prefixes
@@ -413,8 +371,11 @@ class ChatRepository(
             db.activeRunDao().allForSession(key).isEmpty()
     }
 
-    suspend fun rename(sessionKey: String, title: String) =
-        update(sessionKey, { api.patchSession(it, title = title) }) { it.copy(title = title) }
+    /** The server cleans a title: what it keeps is stored. */
+    suspend fun rename(sessionKey: String, title: String) {
+        var kept: String? = title
+        update(sessionKey, { kept = api.patchSession(it, title = title).title }) { it.copy(title = kept) }
+    }
 
     suspend fun setPinned(sessionKey: String, pinned: Boolean) =
         update(sessionKey, { api.patchSession(it, pinned = pinned) }) { it.copy(pinned = pinned) }
@@ -498,16 +459,6 @@ class ChatRepository(
     }
 
     /**
-     * Stores the chat's model choice on this phone only; see [changeChoice], whose order it shares. A name over
-     * [MAX_CHOICE_CHARS] is refused (IllegalArgumentException) before any lock, whether or not the chat exists.
-     */
-    suspend fun setChoice(sessionKey: String, choice: ChatModel) {
-        requireAppKey(sessionKey)
-        requireShortNames(choice)
-        changeChoice(sessionKey) { choice }
-    }
-
-    /**
      * Applies [change] to the chat's stored model choice on this phone only (no server call); sends stored from now on
      * carry it, and a [send] started after this call waits for it. The read and the write are one Room transaction, so two
      * changes never undo each other, whoever makes them, and a chat deleted meanwhile is not written back. It waits for no
@@ -539,18 +490,15 @@ class ChatRepository(
 
     private fun queue() = checkNotNull(sendQueue) { "no send queue" }
 
-    suspend fun resolveKey(serverSessionId: String): String? =
-        if (isReservedId(serverSessionId)) null else sessionDao.findByAnyId(serverSessionId)?.key
-
     /**
      * All pages of the transcript and the tip id that answered. If the tip changes between pages the read
      * starts over once; a second change, a reserved tip or endless paging is [ApiError.Protocol].
      * Null when the repository was closed before a request.
      */
-    private suspend fun fetchMessages(id: String, onResponse: () -> Unit): Pair<String, List<MessageDto>>? {
+    private suspend fun fetchMessages(id: String): Pair<String, List<MessageDto>>? {
         repeat(2) {
             if (!active()) return null
-            val first = api.messages(id, MESSAGE_PAGE, 0).also { onResponse() }
+            val first = api.messages(id, MESSAGE_PAGE, 0)
             val tip = first.sessionId
             if (isReservedId(tip)) throw ApiError.Protocol
             val all = first.messages.toMutableList()
@@ -559,7 +507,7 @@ class ChatRepository(
             while (last.size >= MESSAGE_PAGE) {
                 if (++pages > MAX_PAGES) throw ApiError.Protocol
                 if (!active()) return null
-                val page = api.messages(tip, MESSAGE_PAGE, all.size).also { onResponse() }
+                val page = api.messages(tip, MESSAGE_PAGE, all.size)
                 if (isReservedId(page.sessionId)) throw ApiError.Protocol
                 if (page.sessionId != tip) break
                 all += page.messages
@@ -639,7 +587,7 @@ internal fun matchIn(p: PendingSendEntity, shown: List<UserMessage>, used: Mutab
 private fun delivers(p: PendingSendEntity, m: UserMessage): Boolean {
     if (m.steered || m.timestamp < p.createdAt / 1000.0 - DELIVERY_WINDOW_S) return false
     if (m.shortened) return m.raw.isNotBlank() && p.text.trim().startsWith(m.raw.trim())
-    val digests = p.images.digestList()
+    val digests = p.images.commaList()
     if (digests.isEmpty()) return m.raw.trim() == p.text.trim()
     if (m.images.size != digests.size) return false // also keeps out steer rows, whose image block is never parsed
     val content = parseUserContent(m.raw)
@@ -647,14 +595,15 @@ private fun delivers(p: PendingSendEntity, m: UserMessage): Boolean {
         content.images.withIndex().all { (i, prefix) -> prefix == null || digests[i].startsWith(prefix) }
 }
 
-private fun String.digestList(): List<String> = split(',').filter { it.isNotEmpty() }
+/** The parts of a stored comma separated list. */
+private fun String.commaList(): List<String> = split(',').filter { it.isNotEmpty() }
 
 private fun requireAppKey(sessionKey: String) = require(!isReservedId(sessionKey)) { "reserved session id" }
 
 private fun SessionEntity.with(choice: ChatModel): SessionEntity =
     copy(model = choice.model, provider = choice.provider, reasoning = choice.reasoning, fast = choice.fast)
 
-private fun SessionEntity.lineage(): List<String> = lineageIds.split(',').filter { it.isNotEmpty() }
+private fun SessionEntity.lineage(): List<String> = lineageIds.commaList()
 
 /** Every server id of [row] to delete: the current one, the lineage newest first, the key (the lineage root) once and last. */
 internal fun deleteTargets(row: SessionEntity): List<String> =
@@ -720,10 +669,6 @@ private fun MessageDto.toEntity(sessionKey: String, position: Int, bound: List<S
     )
 }
 
-/** At most [n] characters, never ending on a high surrogate, so the stored text stays valid UTF-16. */
-private fun String.cutTo(n: Int): String =
-    if (length <= n) this else substring(0, if (n > 0 && this[n - 1].isHighSurrogate()) n - 1 else n)
-
 private fun MessageEntity.toDto() = MessageDto(
     id = id, role = role, displayKind = displayKind, content = content, reasoning = reasoning,
     toolCallsJson = toolCallsJson, toolCallId = toolCallId, toolName = toolName, timestamp = timestamp,
@@ -743,7 +688,7 @@ private fun PendingSendEntity.toItem() = UserMessage(
     error = error,
     attempted = attempted,
     runId = runId.takeIf { state == PendingState.SENDING }, // a steer's run id is the run it joined, not one it started
-    images = images.digestList(),
+    images = images.commaList(),
 )
 
 /**

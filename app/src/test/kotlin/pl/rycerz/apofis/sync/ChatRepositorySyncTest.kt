@@ -156,7 +156,6 @@ class ChatRepositorySyncTest {
         assertEquals("apofis-r", row.key)
         assertEquals("tip-9", row.currentId)
         assertTrue(row.stale)
-        assertEquals("apofis-r", repo.resolveKey("tip-9"))
     }
 
     @Test
@@ -261,7 +260,7 @@ class ChatRepositorySyncTest {
         respond(messagesJson("tip-2", listOf(10L, 11L, 12L))) // compressed meanwhile
         repo.syncMessages("apofis-s")
 
-        assertEquals(listOf(10L, 11L, 12L), db.messageDao().observe("apofis-s").first().map { it.id })
+        assertEquals(listOf(10L, 11L, 12L), db.messageDao().rows("apofis-s").map { it.id })
         assertEquals("pidem-1", repo.transcript("apofis-s").first().last().key)
         val row = db.sessionDao().get("apofis-s")!!
         assertEquals("tip-2", row.currentId)
@@ -300,8 +299,8 @@ class ChatRepositorySyncTest {
         respond(messagesJson("tip-2", full))
         respond(messagesJson("tip-2", listOf(600L)))
         repo.syncMessages("apofis-s")
-        assertEquals(501, db.messageDao().observe("apofis-s").first().size)
-        assertEquals(600L, db.messageDao().observe("apofis-s").first().last().id)
+        assertEquals(501, db.messageDao().rows("apofis-s").size)
+        assertEquals(600L, db.messageDao().rows("apofis-s").last().id)
         assertEquals("tip-2", db.sessionDao().get("apofis-s")!!.currentId)
         assertEquals("0", (1..3).map { server.takeRequest() }.last().url.queryParameter("offset"))
     }

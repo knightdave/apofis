@@ -1,7 +1,6 @@
 package pl.rycerz.apofis.run
 
 import android.content.Context
-import android.database.sqlite.SQLiteException
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import java.util.concurrent.ConcurrentHashMap
@@ -48,7 +47,7 @@ class FollowerNoticeTest {
     private lateinit var repo: ChatRepository
     private val routes = ConcurrentHashMap<String, (RecordedRequest) -> MockResponse>()
     private val sent = CopyOnWriteArrayList<Sent>()
-    private val cleared = CopyOnWriteArrayList<List<Any?>>() // key, run, ended
+    private val cleared = CopyOnWriteArrayList<Pair<String, String>>() // key, run
 
     @Before
     fun setUp() {
@@ -72,7 +71,7 @@ class FollowerNoticeTest {
     private fun TestScope.follower() = RunFollower(
         api, db, repo, backgroundScope, delayMs = {},
         onNotice = NoticeSink { k, r, s, n, e, g, replay -> sent += Sent(k, r, s, n, e, g, replay) },
-        onControlsCleared = { k, r, ended -> cleared += listOf(k, r, ended) }, generation = { GEN },
+        onControlsCleared = { k, r -> cleared += k to r }, generation = { GEN },
     )
 
     private fun on(path: String, vararg responses: () -> MockResponse) {
@@ -106,14 +105,15 @@ class FollowerNoticeTest {
         messages()
         on(STATUS, status("completed"))
         stored()
-        var failures = 1
-        f.afterOutboxWrite = { if (failures-- > 0) throw SQLiteException("disk I/O") }
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER full BEFORE DELETE ON ActiveRunEntity BEGIN SELECT RAISE(ABORT, 'full'); END")
 
-        f.settle(RUN) // the failure after the insert rolls back the run deletion and the row
+        f.settle(RUN) // the run cannot be deleted after the row is written: both roll back
         assertNotNull(db.activeRunDao().get(RUN))
         assertTrue(outbox().isEmpty())
         assertTrue(sent.isEmpty())
 
+        sql.execSQL("DROP TRIGGER full")
         f.settle(RUN)
         f.settle(RUN) // the run is gone: nothing more is told
         assertNull(db.activeRunDao().get(RUN))
@@ -162,7 +162,7 @@ class FollowerNoticeTest {
 
         assertEquals(Sent(KEY, RUN, 42L, Notice.NEEDS_ANSWER, "req:$RUN:p1:$GEN", GEN, replay = false), sent.first())
         assertEquals(listOf("req:$RUN:p1:$GEN", "req:$RUN:p2:$GEN"), sent.map { it.eventId })
-        assertEquals(listOf(listOf(KEY, RUN, false)), cleared)
+        assertEquals(listOf(KEY to RUN), cleared)
         assertTrue(outbox().isEmpty()) // never stored: the next status read derives it again
     }
 
@@ -178,7 +178,7 @@ class FollowerNoticeTest {
         on(STATUS, json("""{"error":{"code":"run_not_found"}}""", 404))
         f.settle(RUN)
 
-        assertEquals(listOf(listOf(KEY, RUN, true), listOf(KEY, RUN, true)), cleared)
+        assertEquals(listOf(KEY to RUN, KEY to RUN), cleared)
         assertTrue(sent.isEmpty())
         assertTrue(outbox().isEmpty())
     }

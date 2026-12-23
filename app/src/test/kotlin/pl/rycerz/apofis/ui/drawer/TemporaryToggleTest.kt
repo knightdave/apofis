@@ -121,7 +121,7 @@ class TemporaryToggleTest : TemporaryFixture() {
         val note = ComposerNote(NoteKind.FAST_ON)
         composer.setNote(old, note)
         val choice = ChatModel("model-x", "provider-y", "high", true)
-        connected.repo.setChoice(old, choice)
+        connected.repo.changeChoice(old) { choice }
 
         val tmp = vm.toggle()!!
         composer.setImage(ids[1], "d1") // still processing at the toggle: lands on the new key

@@ -82,14 +82,14 @@ class HermesApiTest {
     @Test
     fun runsAreStartedAndFollowed() = runTest {
         serve("run_start.json", 202)
-        assertEquals(RunStart("run_ef57074dc1694db39e37045230b1425c", false), api.startRun("{}", "k"))
+        assertEquals(RunStart("run_ef57074dc1694db39e37045230b1425c"), api.startRun("{}", "k"))
         serve("run_start_replayed.json", 202)
-        assertEquals(RunStart("run_ef57074dc1694db39e37045230b1425c", true), api.startRun("{}", "k"))
+        assertEquals(RunStart("run_ef57074dc1694db39e37045230b1425c"), api.startRun("{}", "k"))
         serve("run_status_running.json")
         assertEquals(1L, api.runStatus("r").executionGeneration)
         serve("run_status_completed.json")
         val done = api.runStatus("r")
-        assertEquals("completed" to "The command completed successfully: apofis-marker.", done.status to done.output)
+        assertEquals("completed", done.status)
     }
 
     @Test
@@ -130,12 +130,26 @@ class HermesApiTest {
             assertEquals("$code $body", expected, errorOf { api.runStatus("r") })
         }
         respond(503, "", "Retry-After" to "7")
-        assertEquals(ApiError.Unavailable(7), errorOf { api.runStatus("r") })
+        assertEquals(ApiError.Unavailable, errorOf { api.runStatus("r") })
         repeat(3) { server.enqueue(MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()) }
         assertTrue(errorOf { api.runStatus("r") } is ApiError.Network)
     }
 
     /** The server closes the connection while a too large body is still arriving: the status alone must do. */
+    @Test
+    fun aRefusedKeyIsSaidUntilAnAnswerSucceeds() = runTest {
+        assertFalse(api.keyRefused.value)
+        serve("error_401.json", 401)
+        errorOf { api.capabilities() }
+        assertTrue(api.keyRefused.value)
+        respond(500)
+        errorOf { api.capabilities() } // another failure says nothing about the key
+        assertTrue(api.keyRefused.value)
+        serve("capabilities.json")
+        api.capabilities()
+        assertFalse(api.keyRefused.value)
+    }
+
     @Test
     fun aTooLargeSendIsKnownWithoutTheAnswersBody() = runTest {
         server.enqueue(MockResponse.Builder().code(413).body("""{"error":{"code":"body_too_large"}}""").onResponseBody(SocketEffect.CloseSocket()).build())
