@@ -50,7 +50,6 @@ import kotlin.math.ceil
 @Stable
 class BackdropState internal constructor(internal val layer: GraphicsLayer?) {
     internal var origin by mutableStateOf(Offset.Unspecified)
-    internal var samples = 0 // blurred samples recorded from this backdrop (tests read it)
 }
 
 /** A backdrop that blurs only while [LocalBlur] is on (hardware rendering, not turned off; never in goldens). */
@@ -143,7 +142,6 @@ private class GlassNode(var state: BackdropState?, var shape: Shape, var fill: C
             val at = position - origin
             val w = ceil((size.width + 2 * margin) * SAMPLE_SCALE).toInt()
             val h = ceil((size.height + 2 * margin) * SAMPLE_SCALE).toInt()
-            state?.let { it.samples++ }
             layer.record(IntSize(w, h)) {
                 scale(SAMPLE_SCALE, SAMPLE_SCALE, pivot = Offset.Zero) { translate(margin - at.x, margin - at.y) { drawLayer(source) } }
             }
