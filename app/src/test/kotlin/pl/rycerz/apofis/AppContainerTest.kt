@@ -119,7 +119,7 @@ class AppContainerTest {
 
     private fun MockWebServer.credentials(apiKey: String = "k") = Credentials(url("/").toString(), apiKey)
 
-    private fun Composer.edit(key: String, text: String) = edit(key, text, current(key).revision)
+    private fun Composer.edit(key: String, text: String) = edit(key, current(key).draft, text)
 
     private fun assertClosed(block: () -> Unit) {
         try {
@@ -264,7 +264,7 @@ class AppContainerTest {
         val lock = launch(Dispatchers.IO) { withRepositoryLock { locked.complete(Unit); held.await() } }
         locked.await()
         val repo = old.repo
-        old.composer.sendWithImages("apofis-a") { t, _ -> repo.send("apofis-a", t) }!! // waits for the lock: not stored yet
+        old.composer.send("apofis-a") { t, _ -> repo.send("apofis-a", t) }!! // waits for the lock: not stored yet
         val connect = async(Dispatchers.IO) { container.connect(first.copy(apiKey = "k2")) }
         eventually("the switch has begun") { container.connected() == null }
         held.complete(Unit)
@@ -285,7 +285,7 @@ class AppContainerTest {
         val first = container.connected()!!
         first.composer.edit("apofis-a", "half a thought")
         first.composer.edit("apofis-b", "not stored")
-        first.composer.sendWithImages("apofis-b") { _, _ -> throw IllegalStateException("not stored") }!!.join()
+        first.composer.send("apofis-b") { _, _ -> throw IllegalStateException("not stored") }!!.join()
         failNextKeyUse = true
 
         assertTrue(runCatching { container.connect(A.copy(apiKey = "key-a2")) }.exceptionOrNull() is GeneralSecurityException)

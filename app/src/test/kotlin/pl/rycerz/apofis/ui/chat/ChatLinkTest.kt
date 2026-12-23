@@ -19,6 +19,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import pl.rycerz.apofis.chat.Question
 import pl.rycerz.apofis.R
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.settings.ThemeMode
@@ -48,7 +49,7 @@ class ChatLinkTest {
         rule.setContent {
             ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
                 CompositionLocalProvider(LocalUriHandler provides handler) {
-                    ChatScreen(state, object : ChatActions { override fun onSendClick() = true }, onOpenConnection = {}) // the holder takes the draft
+                    ChatScreen(state, object : ChatActions { override fun onSendClick(steerRun: String?, asked: Question?) = true }, onOpenConnection = {}) // the holder takes the draft
                 }
             }
         }

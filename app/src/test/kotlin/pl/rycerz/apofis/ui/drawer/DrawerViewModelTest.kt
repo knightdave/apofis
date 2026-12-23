@@ -196,7 +196,7 @@ class DrawerViewModelTest {
     private suspend fun refreshDone(vm: DrawerViewModel) =
         withContext(Dispatchers.Default) { withTimeout(60_000) { vm.refreshJob?.join() } }
 
-    private fun Composer.edit(key: String, text: String) = edit(key, text, current(key).revision)
+    private fun Composer.edit(key: String, text: String) = edit(key, current(key).draft, text)
 
     /** Room's chat keys now. */
     private suspend fun keys(): Set<String> = db.sessionDao().all().mapTo(HashSet()) { it.key }

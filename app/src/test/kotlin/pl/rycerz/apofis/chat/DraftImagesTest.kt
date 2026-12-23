@@ -80,7 +80,7 @@ class DraftImagesTest {
 
     private fun <T> wait(block: suspend () -> T): T = runBlocking { withTimeout(10_000) { block() } }
 
-    private fun type(key: String, text: String) = composer.edit(key, text, composer.current(key).revision)
+    private fun type(key: String, text: String) = composer.edit(key, composer.current(key).draft, text)
 
     /** Photos added and set ready with [digests], in order. */
     private fun ready(key: String, vararg digests: String) =
@@ -102,7 +102,7 @@ class DraftImagesTest {
     }
 
     /** Sends through [repo] the way the view model will; returns null when nothing started. */
-    private fun sendVia(repo: ChatRepository) = composer.sendWithImages(K) { text, images -> repo.send(K, text, images, onStored = { stored() }) }
+    private fun sendVia(repo: ChatRepository) = composer.send(K) { text, images -> repo.send(K, text, images, onStored = { stored() }) }
 
     private fun container(): AppContainer {
         WorkManagerTestInitHelper.initializeTestWorkManager(app)
@@ -179,10 +179,10 @@ class DraftImagesTest {
         val gate = CompletableDeferred<Unit>()
         val entered = CompletableDeferred<Unit>()
         c.convertImage = { entered.complete(Unit); gate.await(); Encoded.Ok(bytesOf(it)) }
-        c.composer.edit(K, "caption", c.composer.current(K).revision)
+        c.composer.edit(K, "", "caption")
         val job = c.connected()!!.attachImages(K, listOf(uri(1)))!!
         wait { entered.await() }
-        assertNull(c.composer.sendWithImages(K) { _, _ -> error("processing") })
+        assertNull(c.composer.send(K) { _, _ -> error("processing") })
 
         wait { c.connect(A.copy(apiKey = "key-2")) }
         wait { job.join() }
@@ -192,7 +192,7 @@ class DraftImagesTest {
         assertEquals(ComposerNote(NoteKind.IMAGE_FAILED), s.note)
         gate.complete(Unit)
         val stores = mutableListOf<List<String>>()
-        wait { c.composer.sendWithImages(K) { _, i -> stores += i }!!.join() } // Send works again
+        wait { c.composer.send(K) { _, i -> stores += i }!!.join() } // Send works again
         assertEquals(listOf(emptyList<String>()), stores)
         assertEquals(emptyList<String>(), imagesDir().list().orEmpty().toList())
     }
@@ -205,7 +205,7 @@ class DraftImagesTest {
         val entered = CompletableDeferred<Unit>()
         // A decoder that does not return on cancellation until its gate opens.
         c.convertImage = { entered.complete(Unit); withContext(NonCancellable) { gate.await() }; Encoded.Ok(bytesOf(it)) }
-        c.composer.edit(K, "draft", c.composer.current(K).revision)
+        c.composer.edit(K, "", "draft")
         val old = c.connected()!!
         val job = old.attachImages(K, listOf(uri(1)))!!
         wait { entered.await() }

@@ -266,23 +266,13 @@ class ModelSheetTest {
         addSession(ChatModel("alpha-large", "alpha"))
         val vm = vm()
         host(vm)
-        vm.openReasoningSheet()
+        vm.onDraftChange("", "/reasoning")
+        vm.onSendClick(null, null)
         waitFor(hasText("Medium"))
         assertEquals(listOf("Server default"), selected())
         rule.onNodeWithText("High").performClick()
         waitGone(hasText("Medium"))
         rule.waitUntil(10_000) { stored() == ChatModel("alpha-large", "alpha", "high") }
-        assertTrue(requests.isEmpty())
-    }
-
-    @Test
-    fun fastToggles() {
-        addSession()
-        val vm = vm()
-        for (on in listOf(true, false)) {
-            vm.andWait { vm.toggleFast() } // unset counts as off
-            assertEquals(ChatModel(fast = on), stored())
-        }
         assertTrue(requests.isEmpty())
     }
 

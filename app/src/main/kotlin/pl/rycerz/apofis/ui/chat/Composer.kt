@@ -192,7 +192,7 @@ internal class ExpandRoom {
  * The text is the holder's [draft]; only user edits call [onDraftChange]. [onSend] asks the holder and returns whether
  * it took the draft; only then the composer collapses. The button, the IME action (only with [enterToSend]) and
  * hardware Enter (see [enterKey]) all go through it. [busy]: see [primaryEnabled]; the field also takes no edits then.
- * [subject]: what the primary action acts on (the run for Stop, Steer and Send after, the chat and draft revision for Send); see [PrimaryButton].
+ * [subject]: what the primary action acts on (the run for Stop, Steer and Send after, the chat and its unsent text for Send); see [PrimaryButton].
  * [stopRun]: the run [onStop] stops, which keys the Stop beside the primary button.
  * [focusRequester] focuses the field. [answerGate]: in [ComposerMode.ANSWER], the request's press rule ([AnswerGate]):
  * the button counts a press only by it, and the IME action and hardware Enter are judged by it when they arrive.
@@ -201,7 +201,7 @@ internal class ExpandRoom {
 internal fun ComposerParts(
     draft: String,
     mode: ComposerMode,
-    onDraftChange: (String) -> Unit,
+    onDraftChange: (String, String) -> Unit, // the text the edit was made on, then the new one
     onSend: () -> Boolean,
     onStop: () -> Unit,
     busy: Boolean = false,
@@ -246,9 +246,9 @@ internal fun ComposerParts(
     val hint = if (mode == ComposerMode.ANSWER) R.string.chat_clarify_hint else R.string.chat_message_hint
     var closed by remember { mutableStateOf(false) } // the keyboard was closed and nothing typed since
     var inField by remember { mutableStateOf(false) }
-    val edited: (String) -> Unit = {
+    val edited: (String, String) -> Unit = { was, text ->
         closed = false
-        onDraftChange(it)
+        onDraftChange(was, text)
     }
     DraftField(draft, edited, submit, busy, enterToSend, expanded, style, pad, focusRequester, hint, onFocus = { inField = it }) { lines = it }
     val keyboard = keyboardOpens()
@@ -373,14 +373,14 @@ private val NAME_MIN = 72.dp
 /**
  * The field: the holder's [draft] with the field's own selection, in a scope of its own, so moving the cursor recomposes
  * the field only. A change the field did not make (a palette fill, Put back, another buffer) puts the cursor at the end.
- * A send still takes the holder's text, and nothing reads the composing region. Every edit whose text differs from the
- * drawn draft or from the field's previous value is passed on, so two edits in one frame that end on the drawn text
- * both reach the holder; a change of the selection alone is not an edit.
+ * A send still takes the holder's text, and nothing reads the composing region. An edit is passed on with the text it was
+ * made on, so two edits in one frame both reach the holder, one made on a text the holder has replaced changes nothing,
+ * and a change of the selection alone is not an edit.
  */
 @Composable
 private fun DraftField(
     draft: String,
-    onDraftChange: (String) -> Unit,
+    onDraftChange: (String, String) -> Unit, // the text the edit was made on, then the new one
     submit: () -> Unit,
     busy: Boolean,
     enterToSend: Boolean,
@@ -394,6 +394,8 @@ private fun DraftField(
 ) {
     var own by remember { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
     val seen = remember { arrayOf(draft) } // not state: only the holder's last text
+    val was = remember { arrayOf(draft) } // the text the next edit is made on: the one drawn, then the last edit's
+    was[0] = draft
     if (draft != seen[0]) {
         seen[0] = draft
         if (draft != own.text) own = TextFieldValue(draft, TextRange(draft.length))
@@ -403,9 +405,10 @@ private fun DraftField(
         { v ->
             // While [busy] it shows the text being stored, which no keystroke may change. Not readOnly: that closes the keyboard.
             if (!busy || v.text == draft) {
-                val was = own.text
                 own = v
-                if (v.text != draft || v.text != was) onDraftChange(v.text)
+                val before = was[0]
+                was[0] = v.text
+                if (v.text != before) onDraftChange(before, v.text)
             }
         },
         Modifier
@@ -568,7 +571,7 @@ internal fun MeasureScope.measureComposer(
 internal fun Composer(
     draft: String,
     mode: ComposerMode,
-    onDraftChange: (String) -> Unit,
+    onDraftChange: (String, String) -> Unit, // the text the edit was made on, then the new one
     onSend: () -> Boolean,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
@@ -601,7 +604,7 @@ internal val MARGIN_X = 12.dp // the card's side margin; the slash palette uses 
 /**
  * The primary button: Send, Steer or Stop, one stable control (one focus target, one labelled node) whatever the mode.
  * Two times on [clock]: `changedAt`, when the shown action or its [subject] changed (the run for Stop and Steer, the
- * chat and draft revision for Send), and `downAt`, the latest press-down on the button (a pointer, an indirect pointer, the first key-down
+ * chat and its unsent text for Send), and `downAt`, the latest press-down on the button (a pointer, an indirect pointer, the first key-down
  * of an activation key). A click from a pointer or a key counts only when its press came after the change; an
  * accessibility click, which has no press, runs the action shown when it arrives. No press is tracked beyond that, so
  * a lost release or a cancelled pointer can never block a later press. With [answerGate] (Answer), a click counts only

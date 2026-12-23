@@ -38,6 +38,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import pl.rycerz.apofis.chat.Question
 import pl.rycerz.apofis.api.ChatModel
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.ChatItem
@@ -55,7 +56,7 @@ private val history: List<ChatItem> = (1..20).flatMap {
     listOf(UserMessage("u$it", "Question $it", steered = false, timestamp = FIXED_NOW), AssistantReply("a$it", emptyList(), "Answer $it", FIXED_NOW))
 }
 
-private fun state(draft: String) = ChatUiState("k", "Chat", StatusLine.IDLE, history, ComposerMode.SEND, draft, "hermes.example", draftRevision = 3)
+private fun state(draft: String) = ChatUiState("k", "Chat", StatusLine.IDLE, history, ComposerMode.SEND, draft, "hermes.example")
 
 /** A palette row by its visible word (a slash and the command word), merged into its clickable row. */
 private fun row(word: String) = hasText("/$word")
@@ -76,17 +77,17 @@ class SlashPaletteTest {
 
     /** The screen's actions over the real draft holder; [ui] follows it, as the view model's state does. */
     private val actions = object : ChatActions {
-        override fun onDraftChange(text: String, basedOnRevision: Long) {
-            holder.edit("k", text, basedOnRevision)
+        override fun onDraftChange(was: String, text: String) {
+            holder.edit("k", was, text)
             sync()
         }
 
-        override fun onCommand(command: Command, drawnRevision: Long, drawnRun: String?): Boolean {
+        override fun onCommand(command: Command, drawnRun: String?): Boolean {
             commands += command
             return true
         }
 
-        override fun onSendClick(): Boolean {
+        override fun onSendClick(steerRun: String?, asked: Question?): Boolean {
             sends++
             return true
         }
@@ -95,7 +96,9 @@ class SlashPaletteTest {
     @After
     fun stop() = scope.cancel()
 
-    private fun sync() = holder.current("k").let { ui = ui.copy(draft = it.draft, draftRevision = it.revision) }
+    private fun sync() {
+        ui = ui.copy(draft = holder.current("k").draft)
+    }
 
     private fun frames(n: Int = 5) = repeat(n) {
         Snapshot.sendApplyNotifications()
@@ -103,7 +106,7 @@ class SlashPaletteTest {
     }
 
     private fun host(draft: String) {
-        holder.edit("k", draft, holder.current("k").revision)
+        holder.edit("k", "", draft)
         sync()
         rule.mainClock.autoAdvance = false
         rule.setContent {
