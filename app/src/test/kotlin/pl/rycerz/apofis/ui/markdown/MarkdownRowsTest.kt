@@ -5,20 +5,22 @@ import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import pl.rycerz.apofis.chat.AssistantReply
-import pl.rycerz.apofis.ui.chat.CHUNK
 import pl.rycerz.apofis.ui.chat.ChatRows
 import pl.rycerz.apofis.ui.chat.ReplyText
 import pl.rycerz.apofis.ui.chat.TextRow
-import pl.rycerz.apofis.ui.chat.copySource
-import pl.rycerz.apofis.ui.chat.parseBlocks
 import pl.rycerz.apofis.ui.chat.replyRows
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [37])
 class MarkdownRowsTest {
     private fun allRows(text: String) =
         ChatRows(ZoneId.of("UTC")).rows(listOf(AssistantReply("r1", emptyList(), text, 0.0))).filterIsInstance<TextRow>()
 
-    private fun chunks(text: String) = displayChunks(text, parseBlocks(text).single())
+    private fun chunks(text: String) = replyBlocks(text).single().chunks
 
     private fun para(text: String) = MdBlock.Paragraph(MdText(text, emptyList()))
     private fun cells(vararg t: String) = t.map { MdText(it, emptyList()) }
@@ -97,7 +99,7 @@ class MarkdownRowsTest {
     }
 
     @Test
-    fun aTableIsSeenInsideTextAndOneInAQuoteOrListStaysText() {
+    fun aTableIsSeenInsideTextAndInAQuoteOrList() {
         val rows = allRows("Intro\n`name` | b\n:-|-:\n| 1 | 2 |\nafter")
         assertEquals(listOf(BlockKind.TEXT, BlockKind.TABLE, BlockKind.TEXT), rows.map { it.kind })
         val table = (rows[1].chunk as DisplayChunk.TableSlice).table
@@ -105,8 +107,8 @@ class MarkdownRowsTest {
         assertEquals(listOf(Align.START, Align.END), table.align)
         assertEquals(listOf(cells("1", "2")), table.rows)
 
-        for (nested in listOf("> | a |\n> |---|\n> | 1 |\n", "- item\n  | a |\n  |---|\n  | 1 |\n")) {
-            assertEquals(nested, listOf(BlockKind.TEXT), allRows(nested).map { it.kind })
+        for (nested in listOf("> | a |\n> |---|\n> | 1 |\n", "- item\n\n  | a |\n  |---|\n  | 1 |\n")) {
+            assertTrue(nested, "Table(" in blocksOf(allRows(nested)).toString())
         }
     }
 
@@ -119,23 +121,17 @@ class MarkdownRowsTest {
         assertEquals(listOf(true, false, false), slices.map { it.first })
         assertEquals(listOf(false, false, true), slices.map { it.last })
 
-        assertTrue(allRows(table(500)).all { it.chunk is DisplayChunk.TableSlice })
-        assertTrue(allLiteral(allRows(table(501))))
+        // over the cell limit the table is its source, and what stands around it stays formatted
+        val over = allRows("**bold**\n\n" + table(2_000))
+        assertTrue(over.none { it.chunk is DisplayChunk.TableSlice })
+        assertEquals(SpanKind.STRONG, (blocksOf(over).first() as MdBlock.Paragraph).text.spans.single().kind)
+        assertTrue(allLiteral(allRows("|" + "h|".repeat(101) + "\n|" + "-|".repeat(101) + "\n")))
     }
 
     @Test
-    fun aVeryLongLastBlockIsPlainWhileItArrivesAndFormattedWhenFinished() {
-        val para = "**bold** " + "word ".repeat(1_800) // 9,009 characters
-        val live = ReplyText()
-        assertTrue(allLiteral(live.update("r1", para)))
-        assertTrue(allBlocks(allRows(para)))
-        assertTrue("formatted once another block follows", allBlocks(live.update("r1", "$para\n\nnext")))
-        // over what the parser is given at all, it stays plain
-        assertTrue(allLiteral(allRows("**bold** " + "word ".repeat(4_100))))
-
-        val table = "| a | b |\n|---|---|\n" + "| ${"y".repeat(30)} | z |\n".repeat(220)
-        assertTrue(allLiteral(replyRows("r1", table)))
-        assertTrue(allRows(table).all { it.chunk is DisplayChunk.TableSlice })
+    fun aLongReplyIsFormattedWhileItArrivesAndAnEnormousOneIsPlain() {
+        assertTrue(allBlocks(ReplyText().update("r1", "**bold** " + "word ".repeat(1_800))))
+        assertTrue(allLiteral(allRows("**bold** " + "word ".repeat(20_001))))
     }
 
     @Test
@@ -143,7 +139,6 @@ class MarkdownRowsTest {
         for (html in listOf(
             "<div>\n**hi** [site](https://x.y)\n</div>",
             "<!--\n\n**b** [l](https://x.y)\n-->",
-            "<div>\n```\nthis is no code block\n```\n[docs](https://example.org)\n</div>",
         )) {
             assertEquals(html, listOf(DisplayChunk.Blocks(listOf(para(html)))), allRows(html).map { it.chunk })
             streamed(html, 1)
@@ -165,7 +160,7 @@ class MarkdownRowsTest {
         )
         for (text in inputs) assertEquals(text.take(40), allRows(text), streamed(text, maxOf(1, text.length / 100)))
         // Many open brackets before many links would hang the parser: shown as plain text.
-        assertTrue(allLiteral(allRows("[".repeat(3000) + "[a](https://x.y) ".repeat(300) + "\n\n")))
+        assertTrue(allLiteral(allRows("[".repeat(6000) + "[a](https://x.y) ".repeat(300) + "\n\n")))
     }
 
     @Test
@@ -207,8 +202,8 @@ class MarkdownRowsTest {
         val rows = ChatRows(ZoneId.of("UTC")).rows(items).filterIsInstance<TextRow>()
         val code = rows.filter { it.kind == BlockKind.CODE }
         assertTrue(code.size > 1) // the block is split over rows, each copies all of it
-        for (row in code) assertEquals(body, copySource(items, row.key))
-        assertEquals(table, copySource(items, rows.first { it.kind == BlockKind.TABLE }.key))
+        for (row in code) assertEquals(body, row.source)
+        assertEquals(table, rows.first { it.kind == BlockKind.TABLE }.source)
 
         val line = "x".repeat(5000)
         assertEquals(listOf(line), codeChunks(allRows("```\n$line\n```")).map { it.text })

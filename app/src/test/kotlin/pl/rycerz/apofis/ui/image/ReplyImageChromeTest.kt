@@ -51,7 +51,7 @@ class ReplyImageChromeTest {
     fun theViewerSurvivesRecreationInTheChat() {
         val tile = hasContentDescription("A dot") and hasClickAction()
         val tester = StateRestorationTester(rule)
-        tester.setContent { Themed { ChatScreen(state, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY, currentState = { state }) } }
+        tester.setContent { Themed { ChatScreen(state, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY) } }
         rule.waitUntil(10_000) { exists(tile) }
         rule.onNode(tile).performSemanticsAction(SemanticsActions.OnClick)
         rule.waitUntil(10_000) { exists(hasContentDescription("Close image")) }

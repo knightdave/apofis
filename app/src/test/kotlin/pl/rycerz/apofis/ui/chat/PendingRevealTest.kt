@@ -52,7 +52,7 @@ class PendingRevealTest {
 
     private fun state(pending: PendingControl?): ChatUiState {
         val live = LiveReply("run_1", "running", "", steps, pending, Connection.LIVE)
-        return ChatUiState("apofis-1", "Images", StatusLine.WORKING, withLive(history, live) { FIXED_NOW }, ComposerMode.STOP, "", "hermes.example", live)
+        return ChatUiState("apofis-1", "Images", StatusLine.WORKING, history, ComposerMode.STOP, "", "hermes.example", live).withLive { FIXED_NOW }
     }
 
     private fun approval(generation: Long) = PendingControl("approval", "ctl_1", generation, "rm -rf ~/old", null)

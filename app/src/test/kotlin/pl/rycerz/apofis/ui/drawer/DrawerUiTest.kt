@@ -122,7 +122,7 @@ class DrawerUiTest {
 
     private fun withPending(pending: PendingControl): ChatUiState {
         val live = LiveReply("run_1", "running", "Checking.", emptyList(), pending, Connection.LIVE)
-        return chat.copy(items = withLive(items.take(4), live) { FIXED_NOW }, live = live)
+        return chat.copy(items = items.take(4), live = live).withLive { FIXED_NOW }
     }
 
     private val approval = PendingControl("approval", "ctl_1", 1, "rm -rf ~/old", null)

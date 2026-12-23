@@ -46,7 +46,6 @@ class MessagesScreenshotTest {
     private val options = RoborazziOptions(compareOptions = RoborazziOptions.CompareOptions(changeThreshold = 0.01f))
     private val question = UserMessage("u1", "How do I find the largest files in my home directory?", steered = false, timestamp = FIXED_NOW)
     private val answer = AssistantReply("r2", emptyList(), "Use du and sort. The biggest entry is your Downloads folder, at 4 GB.", FIXED_NOW)
-    private val actions = RowActions({ listOf(question, answer) })
 
     private fun component(content: @Composable () -> Unit) {
         rule.mainClock.autoAdvance = false
@@ -64,9 +63,9 @@ class MessagesScreenshotTest {
         val rows = ChatRows(ZoneOffset.UTC).rows(listOf(question, answer)).filter { it !is DateRow }
         component {
             for (row in rows) when (row) {
-                is UserRow -> UserBubble(row.message, onRetry = {}, onCancel = {}, actions = actions)
+                is UserRow -> UserBubble(row.message, onRetry = {}, onCancel = {})
                 is TextRow -> TextBlock(row)
-                is FooterRow -> ReplyFooter(row.reply, null, emptyMap(), answering = false, actions = object : ChatActions {}, rowActions = actions)
+                is FooterRow -> ReplyFooter(row.reply, null, emptyMap(), answering = false, actions = object : ChatActions {}, copy = true)
                 else -> error("unexpected $row")
             }
         }
@@ -76,7 +75,7 @@ class MessagesScreenshotTest {
     @Test
     fun user_bubble_collapsed() {
         val message = UserMessage("u1", (1..20).joinToString("\n") { "Line $it of a long pasted log" }, steered = false, timestamp = FIXED_NOW)
-        component { UserBubble(message, onRetry = {}, onCancel = {}, actions = RowActions({ listOf(message) })) }
+        component { UserBubble(message, onRetry = {}, onCancel = {}) }
         rule.onNodeWithTag("component").captureRoboImage("src/test/screenshots/user_bubble_collapsed.png", options)
     }
 

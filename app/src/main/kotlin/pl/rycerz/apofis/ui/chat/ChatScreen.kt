@@ -104,7 +104,6 @@ import pl.rycerz.apofis.chat.SendState
 import pl.rycerz.apofis.api.ApprovalChoice
 import androidx.compose.runtime.saveable.rememberSaveable
 import pl.rycerz.apofis.chat.Command
-import pl.rycerz.apofis.chat.ChatItem
 import kotlin.math.ceil
 import kotlinx.coroutines.launch
 import pl.rycerz.apofis.R
@@ -143,7 +142,6 @@ fun ChatScreen(
     zone: ZoneId = ZoneId.systemDefault(),
     today: LocalDate = LocalDate.now(zone),
     listState: LazyListState = rememberLazyListState(),
-    currentState: (() -> ChatUiState)? = null, // the owner's state now, for Copy at action time
     enterToSend: Boolean = false, // Return sends (the setting); off, it starts a new line
     dragArea: Modifier = Modifier, // where a horizontal drag may start (the push drawer): the top bar and the transcript, never the composer
     covered: Boolean = false, // the drawer covers the chat and owns Back (for composition)
@@ -152,7 +150,6 @@ fun ChatScreen(
 ) {
     val scope = rememberCoroutineScope()
     var detail by remember { mutableStateOf<StepSubject?>(null) } // the tool step shown in the sheet, fixed when opened
-    val steps = remember { StepIndex() }
     val uriHandler = LocalUriHandler.current
     var linkFailed by remember { mutableStateOf(false) } // shown until the next send or the next link that opens
     var viewer by rememberSaveable(stateSaver = ViewerImageSaver) { mutableStateOf<ViewerImage?>(null) } // the open image
@@ -163,13 +160,12 @@ fun ChatScreen(
     // The list follows the bottom when a send's row was stored (the view model's counter), never on the tap itself: a
     // refused send, a picker result or a finished photo moves nothing. Starts equal, so recreation pins nothing. The pin
     // waits until the transcript shows the stored row (by its key), so it acts on the list that holds it whichever
-    // reaches the screen first. Only the stored part is searched, once per change of it, never per streamed token.
+    // reaches the screen first. The stored items are searched once per change of them, never per streamed token.
     val seenStored = remember { longArrayOf(state.storedSends) }
     val pinPending = state.storedSends != seenStored[0]
-    @Suppress("UNCHECKED_CAST") val storedPart = (state.items as? Joined<ChatItem>)?.head ?: state.items
     val storedKey = state.storedKey
-    val storedShown = remember(storedPart, storedKey, pinPending) {
-        pinPending && storedKey != null && storedPart.asReversed().any { (it as? UserMessage)?.idempotencyKey == storedKey }
+    val storedShown = remember(state.items, storedKey, pinPending) {
+        pinPending && storedKey != null && state.items.asReversed().any { (it as? UserMessage)?.idempotencyKey == storedKey }
     }
     LaunchedEffect(state.storedSends, storedShown) {
         if (storedShown && state.storedSends != seenStored[0]) {
@@ -244,7 +240,6 @@ fun ChatScreen(
     val objects = rememberUpdatedState(Objects(listState, follow, backdrop, uriHandler))
     // Read by the transcript slot, and by the palette only inside a tap: the app passes a new lambda with every state,
     // which must not reach the composer.
-    val current = rememberUpdatedState(currentState)
     val drag = rememberUpdatedState(dragArea)
     val fontScale = rememberUpdatedState(chatFontScale) // read by the transcript slot only: never the header or the composer
 
@@ -292,9 +287,6 @@ fun ChatScreen(
             val matches = if (input.expanded || input.sending || input.loadFailed) emptyList() else input.matches
             val paletteRoom = remember { ExpandRoom() } // like the strip: composed only while the allocation gives it a share
             val fieldFocus = remember { FocusRequester() } // a row run or filled from a keyboard leaves; the field takes focus
-            // Read at tap time: onCommand claims and clears the whole draft, so a tap acts only while the draft now is
-            // still the slash word the row was drawn for (the drawn draft without an owner's state, as in tests).
-            val still = { c: Command -> c in scanPalette(current.value?.invoke()?.draft ?: input.draft) }
             // Answering: the request the buffer belongs to, and its press rule from when the composer first showed it.
             val asked = input.answer?.takeIf { input.mode == ComposerMode.ANSWER }?.let { Triple(it.runId, it.requestId, it.generation) }
             val settle = LocalViewConfiguration.current.doubleTapTimeoutMillis
@@ -364,13 +356,11 @@ fun ChatScreen(
                             SlashPalette(
                                 matches,
                                 input.model.name ?: stringResource(R.string.model_default),
-                                onRun = { c -> if (still(c) && actions.onCommand(c, input.draftRevision, input.runId)) fieldFocus.requestFocus() },
+                                onRun = { c -> if (actions.onCommand(c, input.draftRevision, input.runId)) fieldFocus.requestFocus() },
                                 onFill = { c ->
                                     gate.pass {
-                                        if (still(c)) {
-                                            actions.onDraftChange("/${c.word} ", input.draftRevision)
-                                            fieldFocus.requestFocus()
-                                        }
+                                        actions.onDraftChange("/${c.word} ", input.draftRevision)
+                                        fieldFocus.requestFocus()
                                     }
                                 },
                                 modifier = Modifier.fillMaxSize().onPreviewKeyEvent { !paletteRoom.now }.semantics { traversalIndex = -2f },
@@ -483,13 +473,13 @@ fun ChatScreen(
                                             drawRect(surface, Offset(0f, edge), Size(size.width, size.height - edge))
                                         },
                                     onLink = { url -> gate.pass { linkFailed = runCatching { objects.value.uri.openUri(url) }.isFailure } },
-                                    current = current.value?.let { now -> { now().items } },
+                                    liveItem = state.liveItem,
                                     onRevealGrew = follow::onGrew, // the follower read through the objects holder above
                                     onNewEnd = follow::onNewEnd,
                                 )
                             }
                             // The first fetch of a chat with no stored rows, over the still empty list (shown without a delay).
-                            if (state.firstLoad && state.items.isEmpty()) {
+                            if (state.firstLoad && state.items.isEmpty() && state.liveItem == null) {
                                 // Clipped above the line where the list's last row rests: in a short window (landscape, the
                                 // keyboard, the expanded editor) no bar draws under or around the composer.
                                 ChatSkeleton(
@@ -626,11 +616,11 @@ fun ChatScreen(
     }
     detail?.let { subject ->
         // Looked up on every change, so full arguments and the result show as soon as they exist; closes once gone.
-        val found = steps.find(state.items, subject)
+        val found = findStep(state.items, state.liveItem, subject)
         LaunchedEffect(found == null) { if (found == null) detail = null }
         found?.let {
             OverChat(overlays)
-            ToolDetailSheet(it.step, it.live, onDismiss = { detail = null })
+            ToolDetailSheet(it.first, it.second, onDismiss = { detail = null })
         }
     }
     viewer?.let { image ->

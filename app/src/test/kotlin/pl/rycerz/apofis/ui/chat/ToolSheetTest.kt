@@ -47,7 +47,7 @@ class ToolSheetTest {
 
     private fun liveState(): ChatUiState {
         val live = LiveReply("run_1", "running", "", listOf(liveStep), null, Connection.LIVE)
-        return ChatUiState("apofis-1", "Files", StatusLine.WORKING, withLive(listOf(user, stored), live) { FIXED_NOW }, ComposerMode.STOP, "", "h", live)
+        return ChatUiState("apofis-1", "Files", StatusLine.WORKING, listOf(user, stored), ComposerMode.STOP, "", "h", live).withLive { FIXED_NOW }
     }
 
     private fun storedState(items: List<ChatItem>) = ChatUiState("apofis-1", "Files", StatusLine.IDLE, items, ComposerMode.SEND_DISABLED, "", "h")

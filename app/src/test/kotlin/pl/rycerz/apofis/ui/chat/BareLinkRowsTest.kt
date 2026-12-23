@@ -4,6 +4,9 @@ import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import pl.rycerz.apofis.api.MessageDto
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.ChatItem
@@ -19,6 +22,8 @@ import pl.rycerz.apofis.ui.markdown.MdText
 import pl.rycerz.apofis.ui.markdown.SpanKind
 
 /** Which replies show bare web addresses as links, read from the rows [ChatRows] builds. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [37])
 class BareLinkRowsTest {
     private val polling = LiveReply("run", "running", "", emptyList(), null, Connection.POLLING)
     private val u0 = UserMessage("u0", "go", false, 0.0)
@@ -65,12 +70,14 @@ class BareLinkRowsTest {
         assertEquals(emptyList<MdSpan>(), links(rows))
     }
 
-    /** A link on a half-arrived address could name another host than the finished one. */
+    /** What the server stored is whole, so it links while a later run goes on; the live text never does. */
     @Test
-    fun anOpenRunsStoredReplyDoesNotLink() {
-        val rows = textRows(merger.merge(listOf(u, reply("r1", "see https://exam")), polling))
-        assertParsedWithoutLinks(rows)
-        assertEquals(listOf(addressLink), links(textRows(merger.merge(listOf(u.copy(runId = null), reply("r1", address)), null))))
+    fun aStoredReplyLinksDuringARunAndTheLiveOneDoesNot() {
+        val history = listOf(u0, reply("r0", address), u)
+        val live = LiveReply("run", "running", address, emptyList(), null, Connection.LIVE)
+        val (shown, reply) = merger.merge(history, live)
+        assertEquals(listOf(addressLink), links(textRows(shown)))
+        assertEquals(emptyList<MdSpan>(), links(rows.liveRows(reply!!, reply.text).filterIsInstance<TextRow>()))
     }
 
     @Test
@@ -97,7 +104,6 @@ class BareLinkRowsTest {
         val shown = fresh(items)
         assertEquals(2, shown.size)
         assertParsedWithoutLinks(shown) // the intact second row too
-        assertEquals(reply.text, actionable(items, reply.key))
         // Whole rows: both addresses link.
         assertEquals(
             listOf(link(4, 24, "https://a.example/pa"), link(5, 24, "https://b.example/x")),
@@ -118,7 +124,7 @@ class BareLinkRowsTest {
     @Test
     fun fencedCodeNeverLinks() {
         val shown = textRows(listOf(u0, reply("r1", "```\nhttps://a.example/x\n```")))
-        assertEquals(listOf(DisplayChunk.Code("https://a.example/x", 4, first = true, last = true)), shown.map { it.chunk })
+        assertEquals(listOf(DisplayChunk.Code("https://a.example/x", 4)), shown.map { it.chunk })
     }
 
     /** The inputs of the parser's slicing tests: a paragraph cut into rows and a list item cut inside. */

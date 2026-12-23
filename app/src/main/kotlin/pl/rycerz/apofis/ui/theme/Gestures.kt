@@ -69,14 +69,14 @@ fun Modifier.sidewaysScroll(state: ScrollState, density: Density): Modifier {
 }
 
 /**
- * Observe a single short tap without consuming the down, movement or release needed by text selection and scrolling: the
- * release, or null. With [watchFinal] a press consumed after [pass] ends it too.
+ * The release that ends a single short tap begun by [down], seen in [pass], or null. Consumes nothing that text
+ * selection and scrolling need. With [afterMain], each press is also checked once Main had it.
  */
-internal suspend fun AwaitPointerEventScope.shortTapUp(down: PointerInputChange, pass: PointerEventPass, watchFinal: Boolean = false): PointerInputChange? {
+internal suspend fun AwaitPointerEventScope.shortTap(down: PointerInputChange, pass: PointerEventPass, afterMain: Boolean = false): PointerInputChange? {
     while (true) {
-        if (watchFinal) {
+        if (afterMain) {
             val pressed = awaitPointerEvent(PointerEventPass.Final).changes.singleOrNull() ?: return null
-            if (pressed.id != down.id || pressed.isConsumed) return null
+            if (pressed.isConsumed || pressed.id != down.id) return null
         }
         val change = awaitPointerEvent(pass).changes.singleOrNull() ?: return null
         if (change.id != down.id || change.isConsumed ||

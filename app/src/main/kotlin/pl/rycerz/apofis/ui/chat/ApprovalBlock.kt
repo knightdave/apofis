@@ -89,7 +89,7 @@ internal fun ApprovalBlock(control: PendingControl, changed: Boolean, answering:
         if (command != null) {
             CodeSurface {
                 Text(
-                    oneLine(command),
+                    displayPrefix(command, ONE_LINE_MAX),
                     Modifier.sidewaysScroll(rememberScrollState(), LocalDensity.current).padding(horizontal = 12.dp, vertical = 8.dp),
                     style = ChatText.code,
                     color = MaterialTheme.colorScheme.onSurface,

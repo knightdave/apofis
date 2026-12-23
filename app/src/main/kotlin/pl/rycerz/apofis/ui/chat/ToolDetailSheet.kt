@@ -17,7 +17,6 @@ import androidx.compose.ui.unit.dp
 import pl.rycerz.apofis.R
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.ChatItem
-import pl.rycerz.apofis.chat.Step
 import pl.rycerz.apofis.chat.ToolStep
 import pl.rycerz.apofis.chat.TOOL_RESULT_DISPLAY_LIMIT
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,52 +30,20 @@ import pl.rycerz.apofis.ui.theme.ChatText
 internal data class StepSubject(val replyKey: String, val index: Int, val callId: String?, val name: String)
 
 /**
- * Resolves a [StepSubject] within its own reply only. With a call id: the one step of that reply with that id.
- * Without: the step at its index, if it also has no call id and the same tool name. Anything else is null, and the
- * sheet closes. The reply is resolved on every call (the live tail first, then the stored part, which is indexed by
- * reply key once per list instance). Only the step lookup is cached, by the identity of the reply's steps list and the
- * subject, so a streamed text token scans no step; [Found] is always built from the current reply. A live reply keeps
- * its key at run end when the stored reply was already known; a reply still keyed "live" has no stored key to map to,
- * so its sheet closes then.
+ * The step [subject] names, found in its own reply only, and whether that reply is the live one. With a call id: the
+ * one step of the reply with that id. Without: the step at its index, if it also has no call id and the same tool
+ * name. Null otherwise, and the sheet closes. A live reply keeps its key at run end when the stored reply was already
+ * known; a reply still keyed "live" has no stored key to map to, so its sheet closes then.
  */
-internal class StepIndex {
-    data class Found(val step: ToolStep, val live: Boolean)
-
-    /** Step lists scanned so far; for tests. */
-    var scans = 0
-        private set
-
-    private var head: List<ChatItem>? = null
-    private val byKey = HashMap<String, AssistantReply>()
-    private var steps: List<Step>? = null
-    private var subject: StepSubject? = null
-    private var step: ToolStep? = null
-
-    fun find(items: List<ChatItem>, subject: StepSubject): Found? {
-        val joined = items as? Joined<*>
-        @Suppress("UNCHECKED_CAST")
-        val stored = joined?.head as List<ChatItem>? ?: items
-        @Suppress("UNCHECKED_CAST")
-        val tail = joined?.tail as List<ChatItem>? ?: emptyList()
-        if (stored !== head) {
-            head = stored
-            byKey.clear()
-            for (item in stored) if (item is AssistantReply) byKey[item.key] = item
-        }
-        val reply = tail.lastOrNull { it is AssistantReply && it.key == subject.replyKey } as AssistantReply?
-            ?: byKey[subject.replyKey] ?: return null
-        if (reply.steps !== steps || subject != this.subject) {
-            scans++
-            steps = reply.steps
-            this.subject = subject
-            step = if (subject.callId != null) {
-                reply.steps.filter { it is ToolStep && it.callId == subject.callId }.singleOrNull() as ToolStep?
-            } else {
-                (reply.steps.getOrNull(subject.index) as? ToolStep)?.takeIf { it.callId.isEmpty() && it.name == subject.name }
-            }
-        }
-        return step?.let { Found(it, reply.live) }
+internal fun findStep(items: List<ChatItem>, live: AssistantReply?, subject: StepSubject): Pair<ToolStep, Boolean>? {
+    val reply = live?.takeIf { it.key == subject.replyKey }
+        ?: items.lastOrNull { it is AssistantReply && it.key == subject.replyKey } as AssistantReply? ?: return null
+    val step = if (subject.callId != null) {
+        reply.steps.singleOrNull { it is ToolStep && it.callId == subject.callId } as ToolStep?
+    } else {
+        (reply.steps.getOrNull(subject.index) as? ToolStep)?.takeIf { it.callId.isEmpty() && it.name == subject.name }
     }
+    return step?.let { it to reply.live }
 }
 
 /**
@@ -89,7 +56,7 @@ internal fun ToolDetailSheet(step: ToolStep, live: Boolean, onDismiss: () -> Uni
     ApofisSheet(onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
             Text(
-                oneLine(step.name),
+                displayPrefix(step.name, ONE_LINE_MAX),
                 Modifier.semantics { heading() }, // the other sheets' title style; no inset, so it lines up with the section labels
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,

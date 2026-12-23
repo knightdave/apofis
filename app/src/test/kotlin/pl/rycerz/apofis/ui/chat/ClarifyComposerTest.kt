@@ -546,9 +546,9 @@ class ClarifyComposerTest {
         val items = listOf(UserMessage("u1", "Clean up my files, please.", false, FIXED_NOW))
         val text = "Downloads, then Desktop"
         val state = ChatUiState(
-            KEY, "Files", StatusLine.WORKING, withLive(items, live) { FIXED_NOW }, ComposerMode.ANSWER, text, "hermes.example", live,
+            KEY, "Files", StatusLine.WORKING, items, ComposerMode.ANSWER, text, "hermes.example", live,
             answer = Answer(RUN, "q_a", 3, text),
-        )
+        ).withLive { FIXED_NOW }
         rule.shot("chat_clarify_answer") { ChatScreen(state, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY) }
     }
 }

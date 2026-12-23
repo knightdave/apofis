@@ -77,10 +77,10 @@ class StreamingUiTest {
         ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = reduceMotion, blur = false, content = content)
 
     @Composable
-    private fun Messages(items: List<ChatItem>, live: LiveReply?, state: LazyListState = rememberLazyListState(), onRevealGrew: () -> Unit = {}) {
+    private fun Messages(items: Pair<List<ChatItem>, AssistantReply?>, live: LiveReply?, state: LazyListState = rememberLazyListState(), onRevealGrew: () -> Unit = {}) {
         androidx.compose.foundation.layout.Box {
             MessageList(
-                items, live, emptyMap(), answering = false, actions = object : ChatActions {}, onCancel = {}, onStep = {},
+                items.first, live, emptyMap(), answering = false, actions = object : ChatActions {}, onCancel = {}, onStep = {}, liveItem = items.second,
                 listState = state, contentPadding = PaddingValues(), zone = ZoneOffset.UTC, today = FIXED_TODAY, onRevealGrew = onRevealGrew,
             )
             RunEndAnnouncer(live?.runId)
@@ -89,8 +89,11 @@ class StreamingUiTest {
 
     private fun run(id: String, text: String, connection: Connection = Connection.LIVE) = LiveReply(id, "running", text, emptyList(), null, connection)
 
-    private fun liveItems(text: String, head: List<ChatItem> = emptyList(), key: String = "live"): List<ChatItem> =
-        Joined(head, listOf(AssistantReply(key, emptyList(), text, FIXED_NOW, live = true)))
+    /** The stored items and the live reply under them, as the screen gets them. */
+    private fun liveItems(text: String, head: List<ChatItem> = emptyList(), key: String = "live") =
+        head to AssistantReply(key, emptyList(), text, FIXED_NOW, live = true)
+
+    private fun stored(vararg items: ChatItem): Pair<List<ChatItem>, AssistantReply?> = items.toList() to null
 
     private fun SemanticsNode.allText(): String =
         (config.getOrElseNullable(SemanticsProperties.Text) { null }?.joinToString("") { it.text } ?: "") + children.joinToString("") { it.allText() }
@@ -105,7 +108,7 @@ class StreamingUiTest {
 
     @Test
     fun streamedTextFollowsTheDotsInSlicesAndEndsWhole() {
-        var items by mutableStateOf(liveItems(""))
+        var items by mutableStateOf<Pair<List<ChatItem>, AssistantReply?>>(liveItems(""))
         var live by mutableStateOf<LiveReply?>(run("A", ""))
         var grew = 0
         rule.setContent { Themed { Messages(items, live, onRevealGrew = { grew++ }) } }
@@ -121,7 +124,7 @@ class StreamingUiTest {
         assertTrue("one slice: ${first.length}", first.isNotEmpty() && first.length < long.length && long.startsWith(first))
         assertEquals(0, dots())
         assertTrue("revealing reports growth", grew > 0)
-        items = listOf(AssistantReply("live", emptyList(), long, FIXED_NOW))
+        items = stored(AssistantReply("live", emptyList(), long, FIXED_NOW))
         live = null
         frame()
         assertEquals("a finished reply is whole on the next frame", long, shown("live"))
@@ -129,7 +132,7 @@ class StreamingUiTest {
 
     @Test
     fun reduceMotionShowsNewTextAtOnce() {
-        var items by mutableStateOf(liveItems("Hi"))
+        var items by mutableStateOf<Pair<List<ChatItem>, AssistantReply?>>(liveItems("Hi"))
         var live by mutableStateOf<LiveReply?>(run("A", "Hi"))
         rule.setContent { Themed(reduceMotion = true) { Messages(items, live) } }
         frame()
@@ -143,7 +146,7 @@ class StreamingUiTest {
     @Test
     fun aRecreatedScreenNeverReplaysTheReply() {
         var generation by mutableStateOf(0) // a rotation composes the list anew
-        var items by mutableStateOf(liveItems("Start"))
+        var items by mutableStateOf<Pair<List<ChatItem>, AssistantReply?>>(liveItems("Start"))
         var live by mutableStateOf<LiveReply?>(run("A", "Start"))
         rule.setContent { Themed { key(generation) { Messages(items, live) } } }
         frame()
@@ -164,7 +167,7 @@ class StreamingUiTest {
     @Test
     fun theScreenReaderHearsOnceThatAReplyEnded() {
         val user = UserMessage("u1", "hi", false, FIXED_NOW)
-        var items by mutableStateOf(liveItems("", listOf(user)))
+        var items by mutableStateOf<Pair<List<ChatItem>, AssistantReply?>>(liveItems("", listOf(user)))
         var live by mutableStateOf<LiveReply?>(run("A", ""))
         rule.setContent { Themed { Messages(items, live) } }
         frame()
@@ -172,13 +175,13 @@ class StreamingUiTest {
         live = run("A", letters)
         frame(3)
         assertEquals("streaming announces nothing", "", said())
-        items = listOf(user, AssistantReply("r1", emptyList(), letters, FIXED_NOW))
+        items = stored(user, AssistantReply("r1", emptyList(), letters, FIXED_NOW))
         live = null
         frame(3)
         assertEquals("Reply ended", said())
         rule.mainClock.advanceTimeBy(ANNOUNCE_MS, ignoreFrameDuration = true)
         frame()
-        items = listOf(user, AssistantReply("r1", emptyList(), "$letters edited", FIXED_NOW))
+        items = stored(user, AssistantReply("r1", emptyList(), "$letters edited", FIXED_NOW))
         frame(3)
         assertEquals("", said())
     }
@@ -233,7 +236,7 @@ class StreamingUiTest {
     fun aStoredUnfinishedToolCallIsStill() {
         val stuck = AssistantReply("r1", listOf(ToolStep("c1", "terminal", "ls", null, false, false, running = true)), "partial", FIXED_NOW)
         var live by mutableStateOf<LiveReply?>(null)
-        var items by mutableStateOf<List<ChatItem>>(listOf(stuck))
+        var items by mutableStateOf(stored(stuck))
         rule.setContent { Themed { Messages(items, live) } }
         frame(12)
         assertEquals("an idle chat animates nothing", 0L, PulseProbe.frames)
