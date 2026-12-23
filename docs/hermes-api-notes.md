@@ -48,8 +48,7 @@ canonical mode: runs go through the session authority (admissions, `execution_ge
 `reasoning.available` reaches `/v1/runs` events in canonical mode (see the table).
 
 ### GET /api/model/options
-No fixture in this task: the body describes the server's provider accounts, so a deliberately
-minimal capture is left to milestone 4 (model picker). Shape, from the live response and
+No fixture: the body describes the server's provider accounts. Shape, from the live response and
 `gateway/platforms/api_server.py:2434-2451`: `{providers: [...], model, provider}`, where the
 top-level `model`/`provider` are the server default. Each provider has `slug`, `name`,
 `is_current`, `is_user_defined`, `models` (list of model ids), `total_models`, `source`,
@@ -58,6 +57,16 @@ top-level `model`/`provider` are the server default. Each provider has `slug`, `
 `key_env` (an env var name), `warning`, `featured_models`, `pricing` and a `usage` object with
 account usage windows (must never be stored or shown). Only providers with `authenticated: true`
 are usable. Query parameters `refresh=true` and `include_unconfigured=false` exist.
+
+The app reads `model`, `provider` and, per provider, `slug`, `name`, `models`, `authenticated` and the
+two thinking flags of `capabilities`. A model has no readable name, so the app makes one from the id.
+`/v1/runs` takes the efforts none, minimal, low, medium, high, xhigh, max, ultra and persistent, and
+fits an effort to the model; the app offers all but minimal, ultra and persistent.
+
+`authenticated` can be true without a sign-in: a guest account that Hermes keeps for connectors
+(`auth_method: anonymous`) lists Nous Portal with its whole catalog, although such a guest runs no
+model, and no key of the row says so (read in `44dba15b` and in the main branch of 2026-12-23). The
+server hides a provider with `model_catalog.excluded_providers`, effective without a restart.
 
 ### POST /api/sessions
 Request `{"id": "...", "title": "..."}`. 201 `session_create.json`

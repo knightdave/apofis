@@ -5,12 +5,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -198,7 +200,7 @@ fun ChatScreen(
         BottomInput(
             state.draft, state.draftRevision, if (state.status == StatusLine.LOAD_FAILED) ComposerMode.SEND_DISABLED else state.composer,
             state.sending, state.composerNote, state.unsent, state.live?.runId, linkFailed, enterToSend, expanded, state.sessionKey,
-            state.status == StatusLine.LOAD_FAILED, state.images, state.choice.model.takeIf { Command.MODEL in matches }, matches,
+            state.status == StatusLine.LOAD_FAILED, state.images, remember(state.choice, state.models) { modelLabel(state.choice, state.models) }, matches,
             state.answer,
         ),
     )
@@ -270,6 +272,8 @@ fun ChatScreen(
     LaunchedEffect(barHidden) { snapshotFlow { barHidden.state.value }.collect { if (it && barHidden.focused) focusManager.clearFocus(force = true) } }
     val statusInsets = rememberUpdatedState(WindowInsets.statusBars)
     val bottomInsets = rememberUpdatedState(WindowInsets.ime.union(WindowInsets.navigationBars)) // max of the two, as the bottom area pads
+    @OptIn(ExperimentalLayoutApi::class)
+    val bottomEnd = rememberUpdatedState(WindowInsets.imeAnimationTarget.union(WindowInsets.navigationBars)) // the same once the keyboard stands still
     val bodyStyle = rememberUpdatedState(MaterialTheme.typography.bodyLarge)
     // The run-end announcer, in its own slot: it reads only the live run id, so a token recomposes nothing here.
     val runId = rememberUpdatedState(state.live?.runId)
@@ -292,10 +296,12 @@ fun ChatScreen(
             val asked = input.answer?.takeIf { input.mode == ComposerMode.ANSWER }?.let { Triple(it.runId, it.requestId, it.generation) }
             val settle = LocalViewConfiguration.current.doubleTapTimeoutMillis
             val answerGate = remember(asked) { asked?.let { AnswerGate({ answerClock.value() }, settle, overlays) } }
+            var focused by remember { mutableStateOf(false) }
             Column(
                 Modifier
                     .fillMaxWidth()
                     .testTag("chat.bottom")
+                    .onFocusChanged { focused = it.hasFocus }
                     .blockTouchesBelow()
                     .coverForAccessibility(order = 1f)
                     .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
@@ -345,12 +351,16 @@ fun ChatScreen(
                         onRemoveImage = actions::onRemoveImage,
                         focusRequester = fieldFocus,
                         answerGate = answerGate,
+                        focused = focused,
+                        model = input.model.takeIf { !input.loadFailed && input.sessionKey.isNotEmpty() },
+                        onModel = actions::openModelSheet,
+                        onTyping = actions::loadModels,
                     )
                     Box(Modifier.padding(horizontal = MARGIN_X)) {
                         if (matches.isNotEmpty() && paletteRoom.state.value) {
                             SlashPalette(
                                 matches,
-                                input.model ?: stringResource(R.string.model_default),
+                                input.model.name ?: stringResource(R.string.model_default),
                                 onRun = { c -> if (still(c) && actions.onCommand(c, input.draftRevision, input.runId)) fieldFocus.requestFocus() },
                                 onFill = { c ->
                                     gate.pass {
@@ -372,15 +382,15 @@ fun ChatScreen(
                     // SheetRow's metrics (48 dp, or one bodyLarge line and 24 dp of padding) and its two 1 dp borders.
                     val row = maxOf(d.target, ceil(d.line).toInt() + 24.dp.roundToPx())
                     val natural = if (matches.isEmpty()) 0 else minOf(2 * matches.size, 9) * row / 2 + 2.dp.roundToPx()
+                    val band = constraints.maxHeight - statusTop
                     val (shares, composer) = measureComposer(
-                        measurables.subList(1, 7), look!!, width, available = constraints.maxHeight - statusTop, bar = barHeight,
+                        measurables.subList(1, 8), look!!, width, band, settled = band - (bottomEnd.value.getBottom(this) - bottomInsets.value.getBottom(this)), bar = barHeight,
                         notes = measurables[0].maxIntrinsicHeight(width), unsent = input.unsent != null, palette = natural,
                     )
                     val shown = shares.palette > 0
-                    paletteRoom.now = shown
-                    if (paletteRoom.state.value != shown) paletteRoom.state.value = shown
+                    paletteRoom.set(shown)
                     val notes = measurables[0].measure(Constraints.fixed(width, shares.notes))
-                    val palette = measurables[7].measure(Constraints.fixed(width, shares.palette))
+                    val palette = measurables[8].measure(Constraints.fixed(width, shares.palette))
                     layout(width, shares.notes + shares.palette + shares.composer) {
                         notes.place(0, 0)
                         if (shown) palette.place(0, shares.notes)
@@ -626,11 +636,11 @@ fun ChatScreen(
     when (val sheet = state.sheet) {
         is ChoiceSheet.Model -> {
             OverChat(overlays) // once per showing: the list arriving is the same window
-            ModelSheet(sheet, state.choice, gated::pickModel, gated::openModelSheet, gated::closeSheet)
+            ModelSheet(sheet, state.choice, gated::pickModel, { gated.pickReasoning(it, close = false) }, gated::openModelSheet, gated::closeSheet)
         }
         ChoiceSheet.Reasoning -> {
             OverChat(overlays)
-            ReasoningSheet(state.choice, gated::pickReasoning, gated::closeSheet)
+            ReasoningSheet(state.choice, state.models, { gated.pickReasoning(it) }, gated::closeSheet)
         }
         null -> {}
     }
@@ -762,16 +772,14 @@ private data class BottomInput(
     val sessionKey: String,
     val loadFailed: Boolean,
     val images: List<DraftImage>,
-    // The chat's model choice for the palette's /model row, only while the draft shows that row: a choice made
-    // otherwise recomposes nothing here.
-    val model: String?,
+    val model: ModelLabel, // for the model button and the palette's /model row
     val matches: List<Command>, // the palette's commands for the draft (see [scanPalette])
     val answer: Answer?, // the clarify answer the field shows (live or expired), null otherwise
 )
 
 /** What the transcript reads: without the composer's fields or the choice sheets', so neither recomposes it; with firstLoad (the skeleton). */
 private fun ChatUiState.forTranscript() =
-    copy(composer = ComposerMode.SEND_DISABLED, draft = "", composerNote = null, sending = false, unsent = null, confirmDiscard = null, draftRevision = 0, choice = ChatModel(), sheet = null, images = emptyList(), storedSends = 0, storedKey = null, answer = null)
+    copy(composer = ComposerMode.SEND_DISABLED, draft = "", composerNote = null, sending = false, unsent = null, confirmDiscard = null, draftRevision = 0, choice = ChatModel(), models = null, sheet = null, images = emptyList(), storedSends = 0, storedKey = null, answer = null)
 
 private data class BarCallbacks(
     val onOpenConnection: () -> Unit,
@@ -825,11 +833,12 @@ internal class CoveredActions(private val actions: () -> ChatActions, private va
     override fun onApproval(runId: String, requestId: String, executionGeneration: Long, choice: ApprovalChoice) = gate.pass { actions().onApproval(runId, requestId, executionGeneration, choice) }
     override fun onClarify(runId: String, requestId: String, executionGeneration: Long, answer: String) = gate.pass { actions().onClarify(runId, requestId, executionGeneration, answer) }
     override fun onResolveUnknown() = gate.pass { actions().onResolveUnknown() }
+    override fun loadModels() = gate.pass { actions().loadModels() }
     override fun openModelSheet() = gate.pass { actions().openModelSheet() }
     override fun openReasoningSheet() = gate.pass { actions().openReasoningSheet() }
     override fun closeSheet() = actions().closeSheet()
     override fun pickModel(provider: String?, model: String?) = gate.pass { actions().pickModel(provider, model) }
-    override fun pickReasoning(level: String?) = gate.pass { actions().pickReasoning(level) }
+    override fun pickReasoning(level: String?, close: Boolean) = gate.pass { actions().pickReasoning(level, close) }
     override fun toggleFast() = gate.pass { actions().toggleFast() }
     override fun onImagesPicked(uris: List<Uri>) = actions().onImagesPicked(uris)
     override fun onRemoveImage(id: Long) = gate.pass { actions().onRemoveImage(id) }

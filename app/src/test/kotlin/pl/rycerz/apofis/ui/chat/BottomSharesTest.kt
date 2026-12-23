@@ -133,6 +133,34 @@ class BottomSharesTest {
         assertEquals(128, s.transcript)
     }
 
+    /** The typing composer's second line comes only out of what every other part leaves: nothing gives way for it. */
+    @Test
+    fun theSecondLineTakesNothingFromTheOthers() {
+        var fitted = 0
+        for (fontScale in listOf(1f, 2f)) {
+            val d = Density(2f, fontScale).bottomDims(style)
+            for (window in 100..800 step 10) for (lines in listOf(1, 3, 5, 9)) for (notes in listOf(0, 108)) for (strip in listOf(0, 214)) for (expanded in listOf(false, true)) {
+                val available = 2 * window
+                if (!secondLineFits(available, 112, notes, strip, 0, lines, d)) continue
+                fitted++
+                val natural = d.field(minOf(lines, 5))
+                val wantsExpand = expanded || lines >= 3
+                fun shares(tools: Int) = bottomShares(available, 112, notes, notes > 0, wantsExpand, if (expanded) Expansion(1f, lines) else null, d, strip, 0, tools) { minOf(it, natural) }
+                val one = shares(0)
+                val two = shares(d.target)
+                val case = "scale $fontScale window $window lines $lines notes $notes strip $strip expanded $expanded: $two"
+                assertEquals(case, available, two.bar + two.notes + two.palette + two.composer + two.transcript)
+                assertEquals(case, listOf(one.bar, one.notes, one.strip, one.marginTop, one.paddingTop, one.paddingBottom, one.marginBottom), listOf(two.bar, two.notes, two.strip, two.marginTop, two.paddingTop, two.paddingBottom, two.marginBottom))
+                assertTrue(case, two.tools == d.target && two.transcript >= d.transcriptMin && two.field >= natural)
+                assertEquals("$case: Expand stands beside the text, Send under it", if (wantsExpand) 2 * d.target else d.target, two.actions)
+            }
+            assertTrue("a phone on its side with the keyboard", !secondLineFits(2 * 160, 112, 0, 0, 0, 1, d))
+            val just = (100..800).first { secondLineFits(2 * it, 112, 0, 0, 436, 1, d) } // with the slash palette open
+            assertTrue("the palette keeps a row", bottomShares(2 * just, 112, 0, false, false, null, d, 0, 436, d.target) { d.field(1) }.palette >= d.target)
+        }
+        assertTrue("$fitted", fitted > 1_000)
+    }
+
     /** The draft strip gets space last, after the card's decoration, and whole or not at all: the first piece to go. */
     @Test
     fun theStripGetsSpaceLast() {

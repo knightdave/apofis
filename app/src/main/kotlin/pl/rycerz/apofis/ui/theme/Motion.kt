@@ -18,6 +18,7 @@ object Motion {
     const val SCROLL_BUTTON_SLIDE = 280
     const val TIMELINE_SIZE = 300
     const val COMPOSER_EXPAND = 320
+    const val COMPOSER_TYPING = 240
     const val GROUP_HEADER = 180
     const val SCROLL_BUTTON_HIDE = 2000
     const val FOLLOW_HOLD = 450

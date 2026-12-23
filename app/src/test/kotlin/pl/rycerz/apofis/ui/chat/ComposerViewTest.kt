@@ -605,6 +605,26 @@ class ComposerViewTest {
     }
 
     @Test
+    fun aSendBeingStoredKeepsTheKeyboardAndTakesNoEdit() {
+        draft = "hi"
+        show()
+        focusAtEnd()
+        busy = true
+        rule.waitForIdle()
+        val typing = connection() // a read-only field has none, and its keyboard closes
+        rule.runOnUiThread { typing.commitText("x", 1) }
+        rule.waitForIdle()
+        assertEquals("hi", shownText())
+        assertEquals(emptyList<String>(), edits)
+        busy = false
+        rule.waitForIdle()
+        val again = connection()
+        rule.runOnUiThread { again.commitText("y", 1) }
+        rule.waitForIdle()
+        assertEquals("hiy", draft)
+    }
+
+    @Test
     fun expandDoesNotWriteDraft() {
         draft = "one\ntwo\nthree"
         mode = ComposerMode.SEND

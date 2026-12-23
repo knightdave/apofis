@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
@@ -33,6 +34,7 @@ import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -201,14 +203,15 @@ class ModelSheetTest {
         { _: RecordedRequest -> MockResponse.Builder().code(code).body(body).addHeader("Content-Type", "application/json").build() }
 
     private val minimal =
-        """{"providers":[{"slug":"alpha","models":["alpha-large","alpha-small"],"usage":{"used":1}},{"slug":"beta","models":["beta-1"]}],""" +
+        """{"providers":[{"slug":"alpha","name":"Alpha Inc","models":["alpha-large","alpha-small"],"usage":{"used":1},""" +
+            """"capabilities":{"alpha-large":{"can_disable_reasoning":false},"alpha-small":{"reasoning":false}}},{"slug":"beta","models":["beta-1"]}],""" +
             """"model":"alpha-large","provider":"alpha"}"""
 
-    private fun addSession(choice: ChatModel = ChatModel(), key: String = KEY, onServer: Boolean = false) = runBlocking {
+    private fun addSession(choice: ChatModel = ChatModel(), key: String = KEY, onServer: Boolean = false, active: Double? = null) = runBlocking {
         db.sessionDao().upsert(
             SessionEntity(
                 key = key, currentId = key, lineageIds = "", title = "Plans", pinned = false, archived = false, startedAt = 1.0,
-                lastActiveAt = null, messageCount = 0, preview = null, stale = false, existsOnServer = onServer,
+                lastActiveAt = active, messageCount = 0, preview = null, stale = false, existsOnServer = onServer,
                 model = choice.model, provider = choice.provider, reasoning = choice.reasoning, fast = choice.fast,
             ),
         )
@@ -242,9 +245,10 @@ class ModelSheetTest {
 
     private fun waitGone(m: SemanticsMatcher) = rule.waitUntil(10_000) { !exists(m) }
 
-    /** The model list's rows and headings in order, as TalkBack reads them. */
-    private fun listed() = rule.onNode(hasTestTag("model.list")).onChildren().fetchSemanticsNodes()
-        .map { it.config.getOrElse(SemanticsProperties.Text) { emptyList() }.joinToString() }
+    /** A page's rows and headings from top to bottom. */
+    private fun rows(page: String) = rule.onNode(hasTestTag(page)).onChildren().fetchSemanticsNodes().filter { SemanticsProperties.Text in it.config }.sortedBy { it.boundsInRoot.top }
+
+    private fun listed(page: String = "model.menu") = rows(page).map { it.config[SemanticsProperties.Text].joinToString() }
 
     private fun selected() = rule.onAllNodes(isSelected()).fetchSemanticsNodes().map { it.config[SemanticsProperties.Text].joinToString() }
 
@@ -258,27 +262,35 @@ class ModelSheetTest {
     }
 
     @Test
-    fun defaultFirstAndCurrentChecked() {
-        addSession(ChatModel("alpha-small", "alpha"))
+    fun theMenuStartsWithTheDefaultAndChecksTheChoice() {
+        addSession(ChatModel("beta-1", "beta"))
+        addSession(ChatModel("gone-1", "signed-out"), key = "apofis-b") // used by another chat; its provider is not set up any more
         routes[OPTIONS] = json(minimal)
         val vm = vm()
         host(vm)
-        rule.waitUntil(10_000) { vm.state.value.choice.model == "alpha-small" }
+        rule.waitUntil(10_000) { vm.state.value.choice.model == "beta-1" }
         vm.openModelSheet()
-        waitFor(hasText("beta-1"))
-        assertEquals(
-            listOf("Model for this chat", "The server may use another model", "Server default", "alpha", "alpha-large", "alpha-small", "beta", "beta-1"),
-            listed(),
-        )
-        assertEquals(listOf("alpha-small"), selected())
-        assertTrue(exists(hasText("alpha") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)))
-        vm.closeSheet()
-        waitGone(hasText("beta-1"))
+        waitFor(hasText("Alpha Large"))
+        assertEquals(listOf("Model", "Alpha Large, Server default", "Beta 1, beta", "Alpha Small, Alpha Inc", "Thinking, Server default", "More models"), listed())
+        assertEquals(listOf("Beta 1, beta"), selected())
+        assertTrue(exists(hasText("Model") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)))
         runBlocking { connected.repo.setChoice(KEY, ChatModel()) }
         rule.waitUntil(10_000) { vm.state.value.choice == ChatModel() } // the check reads the state, not the row
-        vm.openModelSheet()
-        waitFor(hasText("beta-1"))
-        assertEquals(listOf("Server default"), selected())
+        rule.waitForIdle()
+        assertEquals(listOf("Alpha Large, Server default"), selected())
+        rule.onNodeWithText("More models").performClick()
+        assertEquals("the default's provider first", listOf("Alpha Inc, 2", "Alpha Large", "Alpha Small", "beta, 1", "Beta 1"), listed("model.list"))
+        assertEquals("the default is marked among all of them too", listOf("Alpha Large"), selected())
+    }
+
+    @Test
+    fun usedModelsComeByTheLatestActivityEachOnce() {
+        addSession(ChatModel("m", "a"), key = "apofis-1", active = 5.0)
+        addSession(ChatModel("m", "b"), key = "apofis-2", active = 9.0)
+        addSession(ChatModel("m", "a"), key = "apofis-3", active = 20.0)
+        addSession(ChatModel("new", "a"), key = "apofis-4") // never active: by its start
+        addSession(ChatModel(reasoning = "high"), key = "apofis-5", active = 30.0) // the server's default
+        assertEquals(listOf("a m", "b m", "a new"), runBlocking { db.sessionDao().usedModels() }.map { "${it.provider} ${it.model}" })
     }
 
     @Test
@@ -288,12 +300,60 @@ class ModelSheetTest {
         val vm = vm()
         host(vm)
         vm.openModelSheet()
-        waitFor(hasText("beta-1"))
-        vm.andWait { rule.onNodeWithText("beta-1").performClick() } // the write has ended: a request it made would be recorded
-        waitGone(hasText("beta-1")) // the sheet closes on a pick
+        waitFor(hasText("Alpha Large"))
+        rule.onNodeWithText("More models").performClick()
+        vm.andWait { rule.onNodeWithText("Beta 1").performClick() } // the write has ended: a request it made would be recorded
+        waitGone(hasText("Beta 1")) // the sheet closes on a pick
         assertEquals(ChatModel("beta-1", "beta", "high", true), stored())
         assertNull(vm.state.value.sheet)
         assertEquals(listOf(OPTIONS), requests.map { it.target.substringBefore('?') }) // the list, and nothing for the pick
+    }
+
+    @Test
+    fun theSearchFindsByNameIdAndProvider() {
+        addSession()
+        routes[OPTIONS] = json(minimal)
+        val vm = vm()
+        host(vm)
+        vm.openModelSheet()
+        waitFor(hasText("Alpha Large"))
+        rule.onNodeWithText("More models").performClick()
+        val search = rule.onNode(hasContentDescription("Search models"))
+        for ((query, found) in listOf(
+            "SMALL" to listOf("Alpha Inc, 1", "Alpha Small"), "beta-1" to listOf("beta, 1", "Beta 1"), "inc large" to listOf("Alpha Inc, 1", "Alpha Large"), "gamma" to listOf("No model with this name"),
+        )) {
+            search.performTextReplacement(query)
+            rule.waitForIdle()
+            assertEquals(query, found, listed("model.list"))
+        }
+        rule.runOnUiThread { topDialog().onBackPressedDispatcher.onBackPressed() } // Back leads to the menu, not out of the sheet
+        rule.waitForIdle()
+        assertTrue(exists(hasTestTag("model.menu")))
+    }
+
+    private fun topDialog() = org.robolectric.shadows.ShadowDialog.getLatestDialog() as androidx.activity.ComponentDialog
+
+    @Test
+    fun theThinkingLevelsFitTheModel() {
+        addSession()
+        routes[OPTIONS] = json(minimal)
+        val vm = vm()
+        host(vm)
+        vm.openModelSheet()
+        waitFor(hasText("Alpha Large"))
+        rule.onNodeWithText("Thinking").performClick()
+        assertEquals("alpha-large cannot stop thinking", listOf("Thinking", "Server default", "Low", "Medium", "High", "Extra high", "Max"), listed("thinking.list"))
+        vm.andWait { rule.onNodeWithText("Extra high").performClick() }
+        rule.waitUntil(10_000) { vm.state.value.choice.reasoning == "xhigh" }
+        rule.waitForIdle()
+        assertTrue("back in the menu: ${listed()}", "Thinking, Extra high" in listed())
+        assertEquals(ChatModel(reasoning = "xhigh"), stored())
+        vm.andWait { rule.onNodeWithText("Alpha Small").performClick() } // cannot think: the level stays stored and is not offered
+        rule.waitUntil(10_000) { vm.state.value.choice.model == "alpha-small" }
+        vm.openModelSheet()
+        waitFor(hasText("Not available"))
+        rule.onNodeWithText("Thinking").assertIsNotEnabled()
+        assertEquals(ChatModel("alpha-small", "alpha", "xhigh"), stored())
     }
 
     @Test
@@ -345,26 +405,47 @@ class ModelSheetTest {
 
     @Test
     fun failureShowsRetryAndDefaultStaysSelectable() {
-        addSession(ChatModel("alpha-large", "alpha"))
+        addSession(ChatModel("alpha-small", "alpha"))
         val calls = AtomicInteger()
-        routes[OPTIONS] = { if (calls.getAndIncrement() == 0) MockResponse.Builder().code(500).build() else json(minimal)(it) }
+        routes[OPTIONS] = { if (calls.getAndIncrement() < 2) MockResponse.Builder().code(500).build() else json(minimal)(it) }
         val vm = vm()
         host(vm)
         vm.openModelSheet()
         waitFor(hasText("Could not load models"))
-        assertTrue(exists(hasText("Try again")))
-        assertTrue(!exists(hasText("alpha-large")))
-        rule.onNodeWithText("Try again").performClick()
-        waitFor(hasText("alpha-large"))
-        assertTrue(!exists(hasText("Could not load models")))
-        assertEquals(2, optionRequests())
-        vm.closeSheet()
-        routes[OPTIONS] = json("{", 200) // malformed: also a failure
+        assertEquals("the default and the chat's own model", listOf("Server default", "Alpha Small, alpha"), listed().slice(1..2))
+        rule.onNodeWithText("More models").assertIsNotEnabled()
+        vm.andWait { rule.onAllNodes(hasText("Server default"))[0].performClick() }
+        assertEquals(ChatModel(), stored())
+        assertNull(vm.state.value.sheet)
         vm.openModelSheet()
         waitFor(hasText("Could not load models"))
-        rule.onNodeWithText("Server default").performClick()
-        rule.waitUntil(10_000) { stored() == ChatModel() }
-        assertNull(vm.state.value.sheet)
+        rule.onNodeWithText("Try again").performClick()
+        waitFor(hasText("Alpha Large"))
+        assertTrue(!exists(hasText("Could not load models")))
+        assertEquals(3, optionRequests())
+        vm.closeSheet()
+        routes[OPTIONS] = json("{", 200) // malformed: also a failure, but a list is known now
+        vm.andWait { vm.openModelSheet() }
+        waitFor(hasText("Alpha Large"))
+        assertTrue(!exists(hasText("Could not load models")))
+    }
+
+    @Test
+    fun typingNamesTheDefaultWithOneRequest() {
+        addSession()
+        val answer = gate()
+        routes[OPTIONS] = held(answer, minimal)
+        val vm = vm()
+        host(vm)
+        assertTrue(!exists(hasTestTag(MODEL_TAG)))
+        rule.onNode(hasTestTag(FIELD_TAG)).performClick()
+        waitFor(hasTestTag(MODEL_TAG) and hasText("Server default"))
+        answer.countDown()
+        waitFor(hasTestTag(MODEL_TAG) and hasText("Alpha Large"))
+        vm.andWait { vm.loadModels() }
+        assertEquals(1, optionRequests())
+        rule.onNode(hasTestTag(MODEL_TAG)).performClick()
+        waitFor(hasTestTag("model.menu"))
     }
 
     @Test
@@ -421,18 +502,18 @@ class ModelSheetTest {
         val release = gate()
         val arrivedA = CountDownLatch(1)
         val calls = AtomicInteger()
-        val a = held(release, """{"providers":[{"slug":"p","models":["from-a"]}]}""", arrivedA) // signals once it holds request A
-        routes[OPTIONS] = { if (calls.getAndIncrement() == 0) a(it) else json("""{"providers":[{"slug":"p","models":["from-b"]}]}""")(it) }
+        val a = held(release, """{"providers":[{"slug":"p","models":["from-a"]}],"model":"d","provider":"p"}""", arrivedA) // signals once it holds request A
+        routes[OPTIONS] = { if (calls.getAndIncrement() == 0) a(it) else json("""{"providers":[{"slug":"p","models":["from-b"]}],"model":"d","provider":"p"}""")(it) }
         val vm = vm()
         host(vm)
         val fetchA = heldFetch(vm, arrivedA)
         vm.openModelSheet() // again, while the first is loading
-        waitFor(hasText("from-b"))
+        waitFor(hasText("From B"))
         release.countDown() // the first answer, released afterwards, changes nothing
         runBlocking { withTimeout(10_000) { fetchA.join() } }
         vm.settle()
-        assertTrue(exists(hasText("from-b")))
-        assertTrue(!exists(hasText("from-a")))
+        assertTrue(exists(hasText("From B")))
+        assertTrue(!exists(hasText("From A")))
     }
 
     @Test
@@ -460,8 +541,8 @@ class ModelSheetTest {
         host(vm)
         rule.waitUntil(10_000) { vm.state.value.choice == retired }
         vm.openModelSheet()
-        waitFor(hasText("beta-1"))
-        assertEquals(emptyList<String>(), selected()) // not in the list: nothing checked, not even Server default
+        waitFor(hasText("Alpha Large"))
+        assertEquals(emptyList<String>(), selected()) // not in the list: nothing checked, not even the default
         vm.closeSheet()
         runBlocking { connected.repo.send(KEY, "hi") }
         assertEquals(buildRunBody(KEY, "hi", choice = retired), requests.single { it.target == "/v1/runs" }.body!!.utf8())
@@ -475,12 +556,48 @@ class ModelSheetTest {
         val vm = vm()
         host(vm)
         vm.openModelSheet()
-        waitFor(hasText("p0-m0"))
-        val composed = rule.onAllNodes(hasText("-m", substring = true)).fetchSemanticsNodes().size
+        rule.waitUntil(10_000) { vm.state.value.models != null }
+        rule.onNodeWithText("More models").performClick()
+        waitFor(hasText("P0 M0"))
+        val composed = rule.onAllNodes(hasText(" M", substring = true)).fetchSemanticsNodes().size
         assertTrue("only what is on screen is composed: $composed of 1000", composed in 1..24) // one provider holds 25
-        rule.onNode(hasTestTag("model.list")).performScrollToNode(hasText("p39-m24"))
-        rule.onNodeWithText("p39-m24").assertIsDisplayed().performClick()
+        rule.onNode(hasTestTag("model.list")).performScrollToNode(hasText("P39 M24"))
+        rule.onNodeWithText("P39 M24").assertIsDisplayed().performClick()
         rule.waitUntil(10_000) { stored() == ChatModel("p39-m24", "p39") }
+    }
+
+    @Test
+    fun anotherSearchStartsAtItsFirstHit() {
+        addSession()
+        fun models(prefix: String) = (0 until 40).joinToString(",") { "\"$prefix-$it\"" }
+        routes[OPTIONS] = json("""{"providers":[{"slug":"b","models":[${models("red")},${models("blue")}]},{"slug":"a","models":[${models("blue")}]}],"model":"red-0","provider":"b"}""")
+        val vm = vm()
+        host(vm)
+        vm.openModelSheet()
+        rule.waitUntil(10_000) { vm.state.value.models != null }
+        rule.onNodeWithText("More models").performClick()
+        rule.onNode(hasTestTag("model.list")).performScrollToNode(hasText("Blue 9"))
+        val search = rule.onNode(hasContentDescription("Search models"))
+        for ((query, first) in listOf("a blue" to "a, 40", "blue" to "b, 40", "red" to "b, 40")) { // the hits of the second stand above those of the first
+            search.performTextReplacement(query)
+            rule.waitForIdle()
+            assertEquals(query, first, listed("model.list").first())
+            assertTrue("${listed("model.list")}", listed("model.list")[1].endsWith(" 0"))
+        }
+    }
+
+    @Test
+    fun modelsWithOneNameShowTheirIds() {
+        addSession()
+        routes[OPTIONS] = json("""{"providers":[{"slug":"local","models":["one/qwen3-8b","two/qwen3-8b","one/other"]}],"model":"one/other","provider":"local"}""")
+        val vm = vm()
+        host(vm)
+        vm.openModelSheet()
+        waitFor(hasText("Other"))
+        assertEquals(listOf("Other, Server default", "Qwen 3 8B, one/qwen3-8b", "Qwen 3 8B, two/qwen3-8b"), listed().slice(1..3))
+        rule.onNodeWithText("More models").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("local, 3", "Qwen 3 8B, one/qwen3-8b", "Qwen 3 8B, two/qwen3-8b", "Other"), listed("model.list"))
     }
 
     @Test
@@ -491,58 +608,31 @@ class ModelSheetTest {
         val vm = vm()
         host(vm, ViewHaptics({ calls += it; true }, { true }))
         vm.openModelSheet()
-        waitFor(hasText("beta-1"))
-        rule.onNodeWithText("beta-1").performClick()
-        waitGone(hasText("beta-1"))
+        waitFor(hasText("Alpha Small"))
+        rule.onNodeWithText("Alpha Small").performClick()
+        waitGone(hasText("Alpha Small"))
         assertEquals(1, calls.size)
         vm.openReasoningSheet()
-        waitFor(hasText("Low"))
-        rule.onNodeWithText("Low").performClick()
-        waitGone(hasText("Low"))
+        waitFor(hasTestTag("thinking.list"))
+        assertEquals("alpha-small cannot think", listOf("Thinking", "Server default"), listed("thinking.list"))
+        rule.onNodeWithText("Server default").performClick()
+        waitGone(hasTestTag("thinking.list"))
         assertEquals(2, calls.size)
     }
 
     @Test
-    fun sheetsSayRequested() {
-        addSession()
-        routes[OPTIONS] = json(minimal)
-        val vm = vm()
-        host(vm)
-        vm.openModelSheet()
-        waitFor(hasText("Model for this chat"))
-        rule.onNodeWithText("The server may use another model").assertIsDisplayed()
-        vm.openReasoningSheet()
-        waitFor(hasText("Reasoning for this chat"))
-        rule.onNodeWithText("The server may ignore this setting").assertIsDisplayed()
-        assertTrue(!exists(hasText("The server may use another model")))
-    }
-
-    @Test
-    fun aRepeatedModelIsSelectedOnce() {
-        addSession(ChatModel("m", "p"))
-        routes[OPTIONS] = json("""{"providers":[{"slug":"p","models":["m","m","n"]},{"slug":"p","models":["m"]}]}""")
-        val vm = vm()
-        host(vm)
-        rule.waitUntil(10_000) { vm.state.value.choice.model == "m" }
-        vm.openModelSheet()
-        waitFor(hasText("n"))
-        assertEquals(listOf("Server default", "p", "m", "n"), listed().drop(2))
-        assertEquals(listOf("m"), selected())
-    }
-
-    @Test
-    fun theMarkFollowsTheProvider() {
+    fun theMarkFollowsTheProviderAndARepeatedModelShowsOnce() {
         addSession(ChatModel("shared", "beta"))
-        routes[OPTIONS] = json("""{"providers":[{"slug":"alpha","models":["shared"]},{"slug":"beta","models":["shared"]}]}""")
+        routes[OPTIONS] = json("""{"providers":[{"slug":"alpha","models":["shared"]},{"slug":"beta","models":["shared","shared","n"]},{"slug":"beta","models":["shared"]}]}""")
         val vm = vm()
         host(vm)
         rule.waitUntil(10_000) { vm.state.value.choice.provider == "beta" }
         vm.openModelSheet()
-        waitFor(hasText("beta"))
-        val rows = rule.onNode(hasTestTag("model.list")).onChildren().fetchSemanticsNodes()
-        val marked = rows.indices.filter { rows[it].config.getOrElse(SemanticsProperties.Selected) { false } }
-        val beta = rows.indexOfFirst { it.config.getOrElse(SemanticsProperties.Text) { emptyList() }.joinToString() == "beta" }
-        assertEquals("one row, the one under beta", listOf(beta + 1), marked)
+        rule.waitUntil(10_000) { vm.state.value.models != null }
+        rule.onNodeWithText("More models").performClick()
+        waitFor(hasText("N"))
+        assertEquals(listOf("alpha, 1", "Shared", "beta, 2", "Shared", "N"), listed("model.list"))
+        assertEquals("one row, the one under beta", listOf(3), rows("model.list").mapIndexedNotNull { i, row -> i.takeIf { row.config.getOrElse(SemanticsProperties.Selected) { false } } })
     }
 
     @Test
@@ -558,7 +648,7 @@ class ModelSheetTest {
             }
         }
         vm.openModelSheet()
-        waitFor(hasText("beta-1"))
+        waitFor(hasText("Alpha Large"))
         covered = true // the drawer came out over the chat with the sheet already showing
         rule.waitForIdle()
         val roots = rule.onAllNodes(isRoot())
@@ -566,7 +656,7 @@ class ModelSheetTest {
         rule.waitUntil(10_000) { vm.state.value.sheet == null }
         covered = false
         rule.waitForIdle()
-        assertTrue(!exists(hasText("beta-1")))
+        assertTrue(!exists(hasText("Alpha Large")))
         assertNull(vm.state.value.sheet)
     }
 
@@ -657,7 +747,8 @@ class ModelSheetTest {
         val frames = { n: Int -> repeat(n) { Snapshot.sendApplyNotifications(); rule.mainClock.advanceTimeByFrame() } }
         frames(5)
         val bar = ChromeProbe.barCompositions
-        val bottom = ChromeProbe.bottomCompositions
+        var bottom = ChromeProbe.bottomCompositions
+        var chosen = ui.choice
         val body = ChromeProbe.bodyCompositions
         val root = ChromeProbe.rootMeasures
         for (next in listOf(
@@ -670,7 +761,10 @@ class ModelSheetTest {
             ui = next
             frames(5)
             assertEquals("header recomposed by $next", bar, ChromeProbe.barCompositions)
-            assertEquals("composer recomposed by $next", bottom, ChromeProbe.bottomCompositions)
+            // The model button names the choice: the composer follows a change of it, and nothing else here.
+            if (next.choice == chosen) assertEquals("composer recomposed by $next", bottom, ChromeProbe.bottomCompositions)
+            chosen = next.choice
+            bottom = ChromeProbe.bottomCompositions
             assertEquals("transcript recomposed by $next", body, ChromeProbe.bodyCompositions)
             assertEquals("root measured by $next", root, ChromeProbe.rootMeasures)
         }

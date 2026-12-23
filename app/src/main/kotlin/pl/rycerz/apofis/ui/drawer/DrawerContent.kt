@@ -1,6 +1,5 @@
 package pl.rycerz.apofis.ui.drawer
 
-import pl.rycerz.apofis.ui.theme.claimSideways
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 import pl.rycerz.apofis.ui.theme.PulsingDot
 import androidx.annotation.DrawableRes
@@ -23,11 +22,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -45,8 +39,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import pl.rycerz.apofis.ui.theme.transparent
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -55,7 +47,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -68,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
 import pl.rycerz.apofis.R
+import pl.rycerz.apofis.ui.SearchField
 import pl.rycerz.apofis.sync.OtherRef
 import pl.rycerz.apofis.sync.isTemporaryKey
 
@@ -137,7 +129,7 @@ fun DrawerContent(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    if (!empty) SearchField(query, onQuery, transient = transientSearch)
+                    if (!empty) SearchField(query, onQuery, stringResource(R.string.drawer_search_hint), transient = transientSearch) // with Others exposed an Other's title is never saved
                     Box(Modifier.padding(top = 8.dp)) { IconRow(R.drawable.lucide_square_pen, stringResource(R.string.drawer_new_chat), onNewChat) }
                 }
                 ChatList(rows, query, hasArchived, actions, onArchived, onOpenOther, list, lazy = !short)
@@ -229,38 +221,6 @@ private fun ChatList(rows: List<DrawerRow>, query: String, hasArchived: Boolean,
             if (hasArchived) archived()
         }
     }
-}
-
-@Composable
-private fun SearchField(query: String, onQuery: (String) -> Unit, transient: Boolean = false) {
-    val scheme = MaterialTheme.colorScheme
-    val style = MaterialTheme.typography.bodyMedium.copy(color = scheme.onSurface)
-    val hint = stringResource(R.string.drawer_search_hint)
-    val state = if (transient) remember { TextFieldState(query) } else rememberTextFieldState(query) // with Others exposed an Other's title is never saved
-    val latest by rememberUpdatedState(onQuery)
-    LaunchedEffect(state) { snapshotFlow { state.text.toString() }.collect { latest(it) } }
-    BasicTextField(
-        state,
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).claimSideways().semantics { contentDescription = hint },
-        textStyle = style,
-        lineLimits = TextFieldLineLimits.SingleLine,
-        cursorBrush = SolidColor(scheme.primary),
-        decorator = { field ->
-            Row(
-                Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(scheme.surfaceContainerHighest)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(painterResource(R.drawable.lucide_search), null, Modifier.size(16.dp), tint = scheme.onSurfaceVariant)
-                Box(Modifier.padding(start = 10.dp).weight(1f)) {
-                    if (state.text.isEmpty()) Text(hint, style = style, color = scheme.onSurfaceVariant)
-                    field()
-                }
-            }
-        },
-    )
 }
 
 @Composable

@@ -80,6 +80,7 @@ data class ChatUiState(
     val draftRevision: Long = 0, // the draft's revision: an edit is applied only on the revision it was typed on
     val loaded: Boolean = true, // false only before the stored transcript first arrives (items empty but not known empty)
     val choice: ChatModel = ChatModel(), // the chat's model choice, stored on this phone only
+    val models: ModelOptions? = null, // the server's models as last read on this connection
     val sheet: ChoiceSheet? = null, // the model or reasoning sheet while it is open
     // From the moment an open decides to fetch the history of a chat with no stored rows until that fetch ends, the wait
     // for the repository's lock included (another request may hold it meanwhile).
@@ -90,16 +91,17 @@ data class ChatUiState(
     val answer: Answer? = null, // the clarify answer the field shows instead of the draft (see [ComposerMode.ANSWER])
 )
 
-/** The reasoning sheet's levels: null is the server's default, "none" is Off; five of the server's eight. */
-val REASONING_LEVELS = listOf(null, "none", "low", "medium", "high")
+/** The thinking levels offered: null is the server's default, "none" is Off; the ones every kind of model knows. */
+val REASONING_LEVELS = listOf(null, "none", "low", "medium", "high", "xhigh", "max")
 
 /** An open choice sheet. */
 sealed interface ChoiceSheet {
     /**
-     * [options]: the server's models once fetched, held only here and never stored; [failed]: the fetch failed. Not a
-     * data class: each open is its own sheet, so a second open while the first is loading replaces it.
+     * [options]: the server's models, the last known ones until this sheet's own read answers; [failed]: none are known
+     * and the read failed; [used]: the models this phone's chats used last. [id]: each open is its own sheet, so a second
+     * open while the first is loading replaces it.
      */
-    class Model(val options: ModelOptions? = null, val failed: Boolean = false) : ChoiceSheet
+    data class Model(val options: ModelOptions? = null, val failed: Boolean = false, val used: List<ChatModel> = emptyList(), val id: Any = Any()) : ChoiceSheet
     data object Reasoning : ChoiceSheet
 }
 
@@ -168,6 +170,9 @@ interface ChatActions {
     fun onClarify(runId: String, requestId: String, executionGeneration: Long, answer: String) {}
     fun onResolveUnknown() {}
 
+    /** Reads the server's models once per connection, quietly, so the model button can name the default. */
+    fun loadModels() {}
+
     /** Opens the model sheet and asks the server for its models; again while open, asks again (Retry). */
     fun openModelSheet() {}
     fun openReasoningSheet() {}
@@ -175,7 +180,9 @@ interface ChatActions {
 
     /** Stores the chat's model on this phone (null and null: the server's default) and closes the sheet; no request. */
     fun pickModel(provider: String?, model: String?) {}
-    fun pickReasoning(level: String?) {}
+
+    /** Stores the chat's thinking level on this phone; [close]: and closes the sheet. */
+    fun pickReasoning(level: String?, close: Boolean = true) {}
 
     /** Flips this chat's stored fast mode on this phone (unset counts as off). */
     fun toggleFast() {}
@@ -207,7 +214,7 @@ private data class Local(
     val storedKey: String? = null,
 )
 
-private data class Env(val title: String, val online: Boolean, val rejected: Boolean, val choice: ChatModel)
+private data class Env(val title: String, val online: Boolean, val rejected: Boolean, val choice: ChatModel, val models: ModelOptions?)
 
 /** One chat. [online] is the device's connectivity (see [onlineFlow]); it defaults to always online for tests. */
 class ChatViewModel(
@@ -233,8 +240,8 @@ class ChatViewModel(
 
     private val content = combine(repo.transcript(sessionKey), follower.live(sessionKey)) { t, l -> merger.merge(t, l) to l }
 
-    private val env = combine(repo.session(sessionKey), online.distinctUntilChanged(), follower.credentialsRejected) { s, o, r ->
-        Env(s?.title.orEmpty(), o, r, s?.choice() ?: ChatModel())
+    private val env = combine(repo.session(sessionKey), online.distinctUntilChanged(), follower.credentialsRejected, connected.models) { s, o, r, m ->
+        Env(s?.title.orEmpty(), o, r, s?.choice() ?: ChatModel(), m)
     }
 
     val state: StateFlow<ChatUiState> = combine(content, composer.state(sessionKey), env, local) { (items, live), c, e, l ->
@@ -281,6 +288,7 @@ class ChatViewModel(
             confirmDiscard = c.unsent?.takeIf { it.id == l.confirmDiscard },
             draftRevision = c.revision,
             choice = e.choice,
+            models = e.models,
             sheet = l.sheet,
             firstLoad = l.firstLoad,
             images = if (a != null) emptyList() else c.images,
@@ -305,6 +313,7 @@ class ChatViewModel(
     internal var opening: Job? = null // the running or last open; read by tests to wait for it
         private set
     private var fetch: Job? = null // the model sheet's request
+    private var naming: Job? = null // the quiet read of the models
     @Volatile private var recheck = false // an open was asked for while one was running
 
     /** Test-only: runs just before an open's first-load write. */
@@ -665,20 +674,32 @@ class ChatViewModel(
 
     override fun onResolveUnknown() = request { follower.resolveUnknown(sessionKey) }
 
+    /** The server's models, kept for the connection; null when they could not be read or the connection was closed meanwhile. */
+    private suspend fun readModels(): ModelOptions? = try {
+        connected.api.modelOptions().takeIf { connected.isOpen }?.also { connected.models.value = it }
+    } catch (_: ApiError) {
+        null
+    } catch (_: IllegalStateException) {
+        null // closed by a switch
+    }
+
+    override fun loadModels() {
+        if (connected.models.value == null && naming?.isActive != true) naming = viewModelScope.launch { readModels() }
+    }
+
     override fun openModelSheet() {
-        val asked = ChoiceSheet.Model() // this request's sheet: its answer applies only while this very instance is open
+        val asked = ChoiceSheet.Model(connected.models.value)
         local.update { it.copy(sheet = asked) }
         fetch?.cancel()
         fetch = viewModelScope.launch {
-            val options = try {
-                connected.api.modelOptions()
-            } catch (_: ApiError) {
-                null
-            } catch (_: IllegalStateException) {
-                return@launch // the connection was closed by a switch
-            }
             // A closed connection is an old generation: its answer is dropped, as is one for a sheet closed or opened again.
-            if (connected.isOpen) local.update { if (it.sheet === asked) it.copy(sheet = ChoiceSheet.Model(options, failed = options == null)) else it }
+            fun show(change: (ChoiceSheet.Model) -> ChoiceSheet.Model) {
+                if (connected.isOpen) local.update { l -> (l.sheet as? ChoiceSheet.Model)?.takeIf { it.id === asked.id }?.let { l.copy(sheet = change(it)) } ?: l }
+            }
+            val used = connected.db.sessionDao().usedModels().map { ChatModel(it.model, it.provider) }
+            show { it.copy(used = used) }
+            val read = readModels()
+            show { it.copy(options = read ?: it.options, failed = read == null && it.options == null) }
         }
     }
 
@@ -696,8 +717,8 @@ class ChatViewModel(
         choose { it.copy(model = model, provider = provider) }
     }
 
-    override fun pickReasoning(level: String?) {
-        choose { it.copy(reasoning = level) }
+    override fun pickReasoning(level: String?, close: Boolean) {
+        choose(close) { it.copy(reasoning = level) }
     }
 
     override fun toggleFast() {

@@ -10,8 +10,8 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * `GET /api/model/options` (docs/hermes-api-notes.md): only `model`, `provider` and each provider's `slug` and `models`
- * are read. The bodies are hand-written and account-free, kept here rather than under fixtures/ (HermesApiTest serves
+ * `GET /api/model/options` (docs/hermes-api-notes.md): only `model`, `provider` and each provider's `slug`, `name`,
+ * `models`, `authenticated` and what its `capabilities` say about thinking are read. The bodies are hand-written and account-free, kept here rather than under fixtures/ (HermesApiTest serves
  * every file there).
  */
 class ModelOptionsTest {
@@ -43,7 +43,7 @@ class ModelOptionsTest {
 
     private val expected = ModelOptions(
         "alpha-large", "alpha",
-        listOf(ProviderModels("alpha", listOf("alpha-large", "alpha-small")), ProviderModels("beta", listOf("beta-1"))),
+        listOf(ProviderModels("alpha", listOf("alpha-large", "alpha-small"), "Alpha", alwaysThinking = setOf("alpha-large")), ProviderModels("beta", listOf("beta-1"), "Beta")),
     )
 
     @Test
@@ -88,12 +88,26 @@ class ModelOptionsTest {
     }
 
     @Test
+    fun namesAndThinkingAreOptional() = runTest {
+        // Only a plain false counts; a name or capabilities of another shape are as good as none and never fail the list.
+        respond(
+            """{"providers":[{"slug":"a","name":"A Inc.","models":["m","n","o","p"],"capabilities":{"m":{"reasoning":false},"n":{"reasoning":true,"can_disable_reasoning":false},"o":{"reasoning":"no"},"p":7,"gone":{"reasoning":false}}},""" +
+                """{"slug":"b","name":{"en":"B"},"models":["m"],"capabilities":["m"]},{"slug":"c","name":" ","models":["m"],"capabilities":null}]}""",
+        )
+        assertEquals(
+            listOf(ProviderModels("a", listOf("m", "n", "o", "p"), "A Inc.", setOf("m"), setOf("n")), ProviderModels("b", listOf("m"), "b"), ProviderModels("c", listOf("m"), "c")),
+            api.modelOptions().providers,
+        )
+    }
+
+    @Test
     fun usageNeverParsed() = runTest {
         // A usage object, a warning, an env var name, pricing and featured models: none can change or enter the result.
         respond(
             """{"providers":[{"slug":"alpha","models":["alpha-large","alpha-small"],"auth_type":"api_key","key_env":"ALPHA_API_KEY",""" +
                 """"warning":"quota nearly used","usage":{"windows":[{"used":99,"limit":100,"account":"someone"}]},"pricing":{"x":[1,2]},""" +
-                """"featured_models":[{"id":"z"}]},{"slug":"beta","models":["beta-1"],"usage":"text","limit":5}],""" +
+                """"featured_models":[{"id":"z"}],"name":"Alpha","capabilities":{"alpha-large":{"can_disable_reasoning":false}}},""" +
+                """{"slug":"beta","name":"Beta","models":["beta-1"],"usage":"text","limit":5}],""" +
                 """"model":"alpha-large","provider":"alpha","usage":{"total":1},"limit":{"a":null},"warning":["w"]}""",
         )
         assertEquals(expected, api.modelOptions())

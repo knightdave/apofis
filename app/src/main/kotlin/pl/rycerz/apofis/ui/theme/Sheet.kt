@@ -41,15 +41,16 @@ import pl.rycerz.apofis.R
 /**
  * The app's bottom sheet: 20 dp top corners on the page color, no tint or shadow, a small round handle. While
  * [dismissible] is false (an action is running) drag, scrim and Back cannot hide it, so a failure still shows in it.
+ * [full]: a content taller than half the window opens at its full height, not half open.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ApofisSheet(onDismiss: () -> Unit, dismissible: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+fun ApofisSheet(onDismiss: () -> Unit, dismissible: Boolean = true, full: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     val handle = stringResource(R.string.sheet_handle)
     val canHide by rememberUpdatedState(dismissible)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(confirmValueChange = { it != SheetValue.Hidden || canHide }),
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = full, confirmValueChange = { it != SheetValue.Hidden || canHide }),
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
