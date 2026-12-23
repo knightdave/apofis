@@ -1,55 +1,34 @@
 package pl.rycerz.apofis.ui.chat
 
 import kotlinx.coroutines.launch
-import android.content.Context
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import androidx.room.Room
-import androidx.test.core.app.ApplicationProvider
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.job
-import kotlinx.coroutines.joinAll
-import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
-import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import mockwebserver3.SocketEffect
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import pl.rycerz.apofis.Connected
+import pl.rycerz.apofis.LocalChat
+import pl.rycerz.apofis.plansChat
+import pl.rycerz.apofis.send
 import pl.rycerz.apofis.api.ApprovalChoice
-import pl.rycerz.apofis.api.HermesApi
 import pl.rycerz.apofis.api.fixture
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.ComposeError
@@ -59,16 +38,10 @@ import pl.rycerz.apofis.chat.Notice
 import pl.rycerz.apofis.chat.SendState
 import pl.rycerz.apofis.chat.UserMessage
 import pl.rycerz.apofis.db.ActiveRunEntity
-import pl.rycerz.apofis.db.AppDatabase
 import pl.rycerz.apofis.db.PendingSendEntity
-import pl.rycerz.apofis.db.SessionEntity
 import pl.rycerz.apofis.run.AnswerResult
 import pl.rycerz.apofis.run.Connection
 import pl.rycerz.apofis.run.LiveReply
-import pl.rycerz.apofis.run.RunFollower
-import pl.rycerz.apofis.settings.Credentials
-import pl.rycerz.apofis.sync.ChatRepository
-import pl.rycerz.apofis.sync.SendQueue
 
 private const val KEY = "apofis-a"
 private const val RUN = "run_1"
@@ -78,69 +51,20 @@ private const val APPROVAL = "/v1/runs/$RUN/approval"
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class ChatViewModelTest {
-    private lateinit var server: MockWebServer
-    private lateinit var db: AppDatabase
-    private lateinit var connected: Connected
-    private lateinit var follower: RunFollower
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @get:Rule
+    val chat = LocalChat()
+    private val routes = chat.routes
+    private val requests = chat.requests
+    private val server get() = chat.server
+    private val db get() = chat.db
+    private val connected get() = chat.connected
+    private val follower get() = chat.follower
     private val online = MutableStateFlow(true)
-    private val routes = ConcurrentHashMap<String, (RecordedRequest) -> MockResponse>()
-    private val requests = CopyOnWriteArrayList<RecordedRequest>()
-    private val store = ViewModelStore()
-    private val vms = mutableListOf<ChatViewModel>()
-    private val latches = mutableListOf<CountDownLatch>()
 
-    /** Holds a response or a send; tearDown opens all of them. */
-    private fun latch() = CountDownLatch(1).also { latches += it }
-
-    /** When set, a send waits before anything is stored until it completes. */
-    @Volatile private var storeGate: CompletableDeferred<Unit>? = null
-    private fun holdStore() = CompletableDeferred<Unit>().also { storeGate = it }
-
-    @Before
-    fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
-        server = MockWebServer()
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                requests += request
-                return routes[request.target.substringBefore('?')]?.invoke(request) ?: MockResponse.Builder().code(500).build()
-            }
-        }
-        server.start()
-        db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).allowMainThreadQueries().build()
-        val api = HermesApi(server.url("/").toString(), "secret-key")
-        lateinit var f: RunFollower
-        val queue = SendQueue(api, db, { s, r -> f.onRunStarted(s, r) }, System::currentTimeMillis, instructions = { storeGate?.await(); null })
-        val repo = ChatRepository(api, db, System::currentTimeMillis, queue)
-        f = RunFollower(api, db, repo, scope, delayMs = { delay(minOf(it, 20L)) })
-        follower = f
-        connected = Connected(Credentials(server.url("/").toString(), "secret-key"), api, db, repo, queue, f, AtomicBoolean(true), scope)
-    }
-
-    @After
-    fun tearDown() {
-        latches.forEach { it.countDown() }
-        storeGate?.complete(Unit)
-        // Every coroutine must end before the next test: the send locks are process-wide.
-        val jobs = vms.map { it.viewModelScope.coroutineContext.job }
-        store.clear()
-        runBlocking { withTimeout(60_000) { jobs.joinAll() } }
-        follower.pauseAll()
-        runBlocking { withTimeout(60_000) { scope.coroutineContext.job.cancelAndJoin() } }
-        db.close()
-        server.close()
-        Dispatchers.resetMain()
-    }
-
-    private fun vm(): ChatViewModel = ViewModelProvider.create(store, viewModelFactory { initializer { ChatViewModel(KEY, connected, online) } })
-        .get("vm${vms.size}", ChatViewModel::class).also { vms += it }
+    private fun vm(): ChatViewModel = chat.model(ChatViewModel::class) { ChatViewModel(KEY, connected, online) }
 
     /** A user edit made on the current state, as the screen does after a redraw. */
     private fun ChatViewModel.type(text: String) = onDraftChange(composer().draft, text)
-
-    /** The screen's Send, for the run it shows. */
-    private fun ChatViewModel.send() = onSendClick(state.value.live?.runId, state.value.answer?.question)
 
     private fun composer() = connected.composer.current(KEY)
 
@@ -171,19 +95,14 @@ class ChatViewModelTest {
     private val sessions = """{"object":"list","data":[{"id":"$KEY","source":"api_server","title":"Plans","pinned":false,"archived":false,""" +
         """"hidden":false,"started_at":1.0,"last_active":2.0,"message_count":2,"preview":"p"}],"has_more":false}"""
 
-    private suspend fun addSession(onServer: Boolean = false, stale: Boolean = false) = db.sessionDao().upsert(
-        SessionEntity(
-            key = KEY, currentId = KEY, lineageIds = "", title = "Plans", pinned = false, archived = false, startedAt = 1.0,
-            lastActiveAt = null, messageCount = 0, preview = null, stale = stale, existsOnServer = onServer,
-        ),
-    )
+    private suspend fun addSession(onServer: Boolean = false, stale: Boolean = false) = db.sessionDao().upsert(plansChat(KEY, onServer, stale))
 
     private suspend fun pending(key: String, state: String, attempted: Boolean = false) = db.pendingSendDao().upsert(
         PendingSendEntity(key, KEY, "later", "{}", System.currentTimeMillis(), state, null, null, attempted = attempted),
     )
 
     /** A followed run whose stream stays open until [release]; then it completes. [first] is served once before that. */
-    private suspend fun heldRun(release: CountDownLatch = latch(), first: List<String> = emptyList(), runStatus: (RecordedRequest) -> MockResponse = status("running")) {
+    private suspend fun heldRun(release: CountDownLatch = chat.latch(), first: List<String> = emptyList(), runStatus: (RecordedRequest) -> MockResponse = status("running")) {
         routes["/v1/runs/$RUN"] = runStatus
         val attaches = AtomicInteger()
         routes["/v1/runs/$RUN/events"] = {
@@ -226,7 +145,7 @@ class ChatViewModelTest {
         routes[MESSAGES] = { json(if (fetches() == 1) """{"session_id":"$KEY","data":[]}""" else serverRows)(it) }
         val vm = vm()
         until { fetches() >= 1 }
-        val release = latch()
+        val release = chat.latch()
         heldRun(release, first = listOf(delta(0, "Hel"), delta(1, "lo")))
 
         val streaming = vm.await { it.liveItem?.text == "Hello" }
@@ -256,7 +175,7 @@ class ChatViewModelTest {
     fun sendIsSingleFlightAndTakesTheCurrentDraft() = runTest {
         addSession()
         val vm = vm()
-        val held = holdStore()
+        val held = chat.holdStore()
         vm.type("fir")
         vm.type("first")
         assertTrue(vm.send())
@@ -287,7 +206,7 @@ class ChatViewModelTest {
     @Test
     fun failedSendGivesTheTextBackWithoutLosingTheNewDraft() = runTest {
         val vm = vm() // no session row: the send is refused before anything is stored
-        val held = holdStore()
+        val held = chat.holdStore()
         vm.type("first")
         vm.send()
         assertEquals("first", vm.await { it.sending }.draft) // kept until it is stored
@@ -357,11 +276,11 @@ class ChatViewModelTest {
     fun sendSurvivesLeavingTheChat() = runTest {
         addSession()
         val vm = vm()
-        val held = holdStore()
+        val held = chat.holdStore()
         vm.type("Remember the milk")
         vm.send()
         vm.await { it.sending }
-        store.clear() // another chat is opened before the message is stored
+        chat.leave() // another chat is opened before the message is stored
         held.complete(Unit)
 
         until { composer().draft.isEmpty() }
@@ -371,11 +290,11 @@ class ChatViewModelTest {
     @Test
     fun failedSendAfterLeavingIsThereOnReturn() = runTest {
         val vm = vm() // no session row: the send is refused
-        val held = holdStore()
+        val held = chat.holdStore()
         vm.type("first")
         vm.send()
         vm.await { it.sending }
-        store.clear()
+        chat.leave()
         held.complete(Unit)
 
         until { composer().unsent != null }
@@ -386,7 +305,7 @@ class ChatViewModelTest {
     fun aDraftIsThereWhenTheChatIsOpenedAgain() = runTest {
         addSession()
         vm().type("half a thought")
-        store.clear()
+        chat.leave()
         assertEquals("half a thought", vm().await { it.title == "Plans" }.draft)
     }
 

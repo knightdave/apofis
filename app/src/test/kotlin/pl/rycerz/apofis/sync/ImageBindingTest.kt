@@ -5,11 +5,13 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -21,6 +23,7 @@ import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -30,9 +33,11 @@ import pl.rycerz.apofis.api.HermesApi
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.ChatItem
 import pl.rycerz.apofis.chat.UserMessage
+import pl.rycerz.apofis.db.ActiveRunEntity
 import pl.rycerz.apofis.db.AppDatabase
 import pl.rycerz.apofis.db.PendingSendEntity
 import pl.rycerz.apofis.db.SessionEntity
+import pl.rycerz.apofis.run.RunFollower
 
 private const val KEY = "apofis-s"
 private const val RUN = "run_1"
@@ -40,7 +45,10 @@ private const val DB_FILE = "bindings.db"
 private val D1 = "a1".repeat(32)
 private val D2 = "b2".repeat(32)
 
-/** Photos are shown only through a binding written at an unambiguous delivery of this phone's send and checked on every sync. */
+/**
+ * The delivery match, when a server row shows a started send, and the photos bound by it: they show only through a binding
+ * written at an unambiguous delivery of this phone's send and checked on every sync.
+ */
 @RunWith(RobolectricTestRunner::class)
 class ImageBindingTest {
     private val app = ApplicationProvider.getApplicationContext<Context>()
@@ -198,5 +206,42 @@ class ImageBindingTest {
         sync(row(1, "one"), row(2, "two" + block(D1)))
         assertEquals(emptyMap<Long, String>(), bindings())
         assertEquals(listOf(emptyList(), listOf(null)), users().map { it.images })
+    }
+
+    // ---- a run's end, through the follower ----
+
+    /** A real run follower follows the run of send "k" to its end; the server then returns [rows]. */
+    private suspend fun TestScope.runEndsWith(text: String, images: List<String>, vararg rows: String) {
+        serve(*rows)
+        routes["/v1/runs/$RUN/events"] = {
+            MockResponse.Builder().body(": open\n\nid: 0\ndata: {\"event\":\"run.completed\",\"seq\":0}\n\n")
+                .addHeader("Content-Type", "text/event-stream").build()
+        }
+        val done = CompletableDeferred<Unit>()
+        val follower = RunFollower(HermesApi(server.url("/").toString(), "secret-key"), db, repo, backgroundScope, onRunFinished = { done.complete(Unit) })
+        follower.resumeAll() // before the run is stored, so only the start below follows it (as RunFollowerTest's started)
+        seed("k", text, images)
+        db.activeRunDao().upsert(ActiveRunEntity(RUN, KEY, null, "running", 1L))
+        follower.onRunStarted(KEY, RUN)
+        done.await()
+    }
+
+    @Test
+    fun settlementUsesRaw() = runTest {
+        runEndsWith("caption", listOf(D1), row(10, "caption\n\n${hint(D1)}\n[screenshot]"), row(11, "A cat.", role = "assistant"))
+
+        assertNull(db.pendingSendDao().get("k")) // confirmed and removed, not marked unconfirmed
+        assertEquals(listOf("u10", "r11"), shown().map { it.key })
+        assertEquals(mapOf(10L to D1), bindings()) // bound by the sync before the settlement removed the send
+    }
+
+    @Test
+    fun settlementRefusesTheSameCaptionWithAnotherPhoto() = runTest {
+        runEndsWith("caption", listOf(D1), row(10, "caption\n\n${hint(D2)}\n[screenshot]"), row(11, "A dog.", role = "assistant"))
+
+        val left = db.pendingSendDao().get("k")!!
+        assertEquals("failed", left.state)
+        assertEquals("unconfirmed", left.error)
+        assertEquals(emptyMap<Long, String>(), bindings())
     }
 }

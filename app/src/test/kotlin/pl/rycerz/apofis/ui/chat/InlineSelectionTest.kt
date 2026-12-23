@@ -1,5 +1,6 @@
 package pl.rycerz.apofis.ui.chat
 
+import android.content.ClipboardManager
 import android.view.ActionMode
 import android.view.Window
 import androidx.activity.ComponentActivity
@@ -25,6 +26,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -34,8 +36,10 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.text.TextLayoutResult
 import java.time.ZoneOffset
@@ -256,6 +260,27 @@ class InlineSelectionTest {
             selectWord(tag, word, word)
         }
         assertChat("s")
+    }
+
+    @Test
+    fun anAccessibilityServiceSelectsAPartAndCopiesIt() {
+        mount(state("s", listOf(reply("r1", "Pick some of these words"))))
+        val text = rule.onNode(textMatcher("reply:r1/b0/c0", "some"), useUnmergedTree = true)
+        text.performSemanticsAction(SemanticsActions.SetSelection) { it(5, 12, false) }
+        rule.waitForIdle()
+        text.performSemanticsAction(SemanticsActions.CopyText)
+        val copied = rule.activity.getSystemService(ClipboardManager::class.java).primaryClip
+        assertEquals("some of", copied?.getItemAt(0)?.text?.toString())
+    }
+
+    @Test
+    fun aLinkInAReplyOpensWithEnterAndWithAScreenReadersClick() {
+        mount(state("s", listOf(reply("r1", "See [first](https://a.example) and [second](https://b.example)."))))
+        fun link(label: String) = rule.onNode(hasContentDescription(label) and hasClickAction(), useUnmergedTree = true)
+        link("second").requestFocus()
+        link("second").performKeyInput { pressKey(Key.Enter) }
+        link("first").performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(listOf("https://b.example", "https://a.example"), links.opened)
     }
 
     @Test

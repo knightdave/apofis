@@ -1,14 +1,18 @@
 package pl.rycerz.apofis.sync
 
 import android.content.Context
+import android.content.ContextWrapper
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.ListenableWorker
+import androidx.work.testing.TestListenableWorkerBuilder
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -40,6 +44,12 @@ import pl.rycerz.apofis.db.PendingSendEntity
 import pl.rycerz.apofis.db.SessionEntity
 
 private const val RUN_ID = "run_ef57074dc1694db39e37045230b1425c"
+
+/** The worker's application context: hands out the queue under test. */
+private class QueueCtx(base: Context, private val queue: () -> SendQueue?) : ContextWrapper(base), SendQueueProvider {
+    override val sendQueue get() = queue()
+    override fun getApplicationContext(): Context = this
+}
 
 @RunWith(RobolectricTestRunner::class)
 class SendQueueTest {
@@ -806,5 +816,92 @@ class SendQueueTest {
         assertTrue(rows().isEmpty())
         queue.enqueue("apofis-a", "x".repeat(MAX_ROW_BYTES / 2 - 200))
         assertEquals(1, rows().size)
+    }
+
+    // ---- SendWorker, run directly (no WorkManager) ----
+
+    private fun worker() =
+        TestListenableWorkerBuilder.from(QueueCtx(ApplicationProvider.getApplicationContext()) { queue }, SendWorker::class.java).build()
+
+    // Served only to a request a regression sends, so it fails on the request count at once instead of stalling.
+    private fun canary() = respond("""{"error":{"code":"weird_thing"}}""", 500)
+
+    /** A steer of the running run, stored and never sent, as a process death right after the commit leaves it. */
+    private suspend fun storedSteer() {
+        dyingQueue().submit("apofis-a", "also do this")
+        val row = rows().single()
+        assertEquals("steering", row.state)
+        assertFalse(row.attempted)
+    }
+
+    // A new send replaces the worker (REPLACE cancels it); a steer in flight still completes.
+    @Test
+    fun storeDoesNotCancelSteer() = runTest {
+        addSession("apofis-a")
+        addSession("apofis-b")
+        running()
+        storedSteer()
+        val gate = holding.hold(
+            MockResponse.Builder().code(200).body(fixture("steer_response.json")).addHeader("Content-Type", "application/json").build(),
+        )
+        canary()
+        lateinit var workerJob: Job
+        queue = SendQueue(api, db, { _, _ -> }, { clock }, schedule = { workerJob.cancel() })
+        val w = worker()
+        workerJob = launch(Dispatchers.Default) { w.doWork() }
+        assertEquals("/v1/runs/run_1/steer", take().target) // the steer is in flight
+
+        queue.enqueue("apofis-b", "a new message") // arms the worker again: REPLACE cancels the running one
+        assertTrue(workerJob.isCancelled)
+        gate.countDown()
+        workerJob.join()
+
+        assertEquals("steered", rows("apofis-a").single().state)
+        val b = rows("apofis-b").single()
+        assertEquals("queued", b.state) // the cancelled drain went no further
+        assertFalse(b.attempted)
+        assertEquals(1, server.requestCount)
+    }
+
+    // A steer deferred by a delete in progress is work left.
+    @Test
+    fun deferredSteerRetries() = runTest {
+        addSession("apofis-a")
+        running()
+        storedSteer()
+        canary()
+        val repo = ChatRepository(api, db, { clock }, queue)
+        repo.beginDelete("apofis-a")
+        try {
+            assertEquals(ListenableWorker.Result.retry(), worker().doWork())
+        } finally {
+            repo.endDelete("apofis-a")
+        }
+        assertEquals(0, server.requestCount)
+        val row = rows("apofis-a").single()
+        assertEquals("steering", row.state)
+        assertEquals("run_1", row.runId)
+        assertFalse(row.attempted)
+    }
+
+    // A refused key ends the worker's run at once: nothing is settled, and no second message is tried.
+    @Test
+    fun aRefusedKeyStopsTheWorkerBeforeItSettlesAnyRun() = runTest {
+        addSession("apofis-a")
+        addSession("apofis-c")
+        running("run_a")
+        var settled = 0
+        queue = SendQueue(api, db, { _, _ -> }, { clock }, settle = { settled++ })
+        queue.enqueue("apofis-a", "behind the run")
+        clock += 1
+        queue.enqueue("apofis-c", "refused")
+        respond("""{"error":{"code":"invalid_api_key"}}""", 401)
+        canary()
+
+        assertEquals(ListenableWorker.Result.retry(), worker().doWork())
+
+        assertEquals(1, server.requestCount)
+        assertEquals(0, settled)
+        assertEquals(SendError.UNAUTHORIZED, rows("apofis-c").single().error)
     }
 }

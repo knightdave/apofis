@@ -1,6 +1,7 @@
 package pl.rycerz.apofis.share
 
 import android.app.Application
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.compose.runtime.Composable
@@ -21,8 +22,10 @@ import java.time.ZoneOffset
 import kotlin.time.Duration
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
+import pl.rycerz.apofis.OPEN_CHAT
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.UserMessage
+import pl.rycerz.apofis.notify.chatUri
 import pl.rycerz.apofis.ui.DrawerButton
 import pl.rycerz.apofis.ui.FIXED_NOW
 import pl.rycerz.apofis.ui.FIXED_TODAY
@@ -478,5 +481,29 @@ class ShareSheetTest : ShareFixture() {
         acceptedFrom(SHARED_A, filled("from the archive"))
         rule.waitUntil(10_000) { !visible(str(R.string.archived_title)) && !shown(str(R.string.settings_title)) }
         waitVisible("from the archive") // the new chat's composer
+    }
+
+    /** A tapped notification while the chat list is open: its chat is shown and the list closes. */
+    @Test
+    fun aTappedNotificationClosesTheChatListAndShowsItsChat() {
+        newContainer()
+        try {
+            connect(SHARED_A) {
+                seedA()()
+                session("apofis-b")
+                message("apofis-b", "from the other chat")
+            }
+            show { AppNav(container) }
+            rule.waitUntil(10_000) { shown("hello") }
+            rule.onNodeWithContentDescription(str(R.string.drawer_open)).performClick()
+            rule.waitUntil(10_000) { shown(str(R.string.settings_title)) }
+
+            val tap = Intent(Intent.ACTION_VIEW, chatUri(container.epoch(), "apofis-b")).setClassName(app, OPEN_CHAT)
+            assertTrue(bounded { container.openChat(tap) })
+
+            rule.waitUntil(10_000) { shown("from the other chat") && !shown(str(R.string.settings_title)) }
+        } finally {
+            finish()
+        }
     }
 }

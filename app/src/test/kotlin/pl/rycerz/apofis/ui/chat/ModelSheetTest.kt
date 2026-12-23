@@ -2,10 +2,8 @@ package pl.rycerz.apofis.ui.chat
 
 import pl.rycerz.apofis.api.fixture
 import pl.rycerz.apofis.api.buildRunBody
-import android.content.Context
 import org.junit.Assert.assertFalse
 import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -20,60 +18,31 @@ import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import androidx.room.Room
-import androidx.test.core.app.ApplicationProvider
-import java.time.ZoneOffset
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
-import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
-import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import pl.rycerz.apofis.Connected
+import pl.rycerz.apofis.LocalChat
+import pl.rycerz.apofis.hostChat
+import pl.rycerz.apofis.plansChat
 import pl.rycerz.apofis.api.ChatModel
-import pl.rycerz.apofis.api.HermesApi
-import pl.rycerz.apofis.db.AppDatabase
-import pl.rycerz.apofis.db.SessionEntity
 import pl.rycerz.apofis.db.choice
-import pl.rycerz.apofis.run.RunFollower
-import pl.rycerz.apofis.settings.Credentials
-import pl.rycerz.apofis.settings.ThemeMode
-import pl.rycerz.apofis.sync.ChatRepository
-import pl.rycerz.apofis.sync.SendQueue
-import pl.rycerz.apofis.ui.FIXED_TODAY
-import pl.rycerz.apofis.ui.theme.ApofisTheme
 
 private const val KEY = "apofis-a"
 private const val OPTIONS = "/api/model/options"
@@ -87,44 +56,12 @@ class ModelSheetTest {
     @get:Rule
     val rule = createComposeRule()
 
-    private lateinit var server: MockWebServer
-    private lateinit var db: AppDatabase
-    private lateinit var connected: Connected
-    private val open = AtomicBoolean(true)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val routes = ConcurrentHashMap<String, (RecordedRequest) -> MockResponse>()
-    private val requests = CopyOnWriteArrayList<RecordedRequest>()
-    private val stores = mutableListOf<ViewModelStore>()
-    private val vms = mutableListOf<ChatViewModel>()
-
-    @Before
-    fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
-        server = MockWebServer()
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                requests += request
-                return routes[request.target.substringBefore('?')]?.invoke(request) ?: MockResponse.Builder().code(500).build()
-            }
-        }
-        server.start()
-        db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).allowMainThreadQueries().build()
-        val api = HermesApi(server.url("/").toString(), "secret-key")
-        val queue = SendQueue(api, db, { _, _ -> }, System::currentTimeMillis) // no run is followed here
-        val repo = ChatRepository(api, db, System::currentTimeMillis, queue)
-        connected = Connected(Credentials(server.url("/").toString(), "secret-key"), api, db, repo, queue, RunFollower(api, db, repo, scope), open, scope)
-    }
-
-    @After
-    fun tearDown() {
-        val jobs = vms.map { it.viewModelScope.coroutineContext.job }
-        stores.forEach { it.clear() }
-        runBlocking { withTimeout(60_000) { jobs.joinAll() } }
-        runBlocking { withTimeout(60_000) { scope.coroutineContext.job.cancelAndJoin() } }
-        db.close()
-        server.close()
-        Dispatchers.resetMain()
-    }
+    @get:Rule(order = 0)
+    val chat = LocalChat()
+    private val routes = chat.routes
+    private val requests = chat.requests
+    private val db get() = chat.db
+    private val connected get() = chat.connected
 
     private fun json(body: String, code: Int = 200) =
         { _: RecordedRequest -> MockResponse.Builder().code(code).body(body).addHeader("Content-Type", "application/json").build() }
@@ -136,33 +73,21 @@ class ModelSheetTest {
 
     private fun addSession(choice: ChatModel = ChatModel(), key: String = KEY, active: Double? = null, onServer: Boolean = false) = runBlocking {
         db.sessionDao().upsert(
-            SessionEntity(
-                key = key, currentId = key, lineageIds = "", title = "Plans", pinned = false, archived = false, startedAt = 1.0,
-                lastActiveAt = active, messageCount = 0, preview = null, stale = false, existsOnServer = onServer,
-                model = choice.model, provider = choice.provider, reasoning = choice.reasoning, fast = choice.fast,
+            plansChat(key, onServer).copy(
+                lastActiveAt = active, model = choice.model, provider = choice.provider, reasoning = choice.reasoning, fast = choice.fast,
             ),
         )
     }
 
     private fun stored() = runBlocking { db.sessionDao().get(KEY)!!.choice() }
 
-    private fun vm(): ChatViewModel {
-        val store = ViewModelStore().also { stores += it }
-        return ViewModelProvider.create(store, viewModelFactory { initializer { ChatViewModel(KEY, connected) } })[ChatViewModel::class].also { vms += it }
-    }
-
-    private fun host(vm: ChatViewModel) = rule.setContent {
-        ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
-            val state by vm.state.collectAsState()
-            ChatScreen(state, vm, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY)
-        }
-    }
+    private fun vm(): ChatViewModel = chat.model(ChatViewModel::class) { ChatViewModel(KEY, connected) }
 
     /** The chat screen with the model sheet open and the server's [list] read. */
     private fun modelSheet(list: String = minimal, shown: String = "Alpha Large"): ChatViewModel {
         routes[OPTIONS] = json(list)
         val vm = vm()
-        host(vm)
+        rule.hostChat(vm)
         vm.openModelSheet()
         waitFor(hasText(shown))
         return vm
@@ -265,7 +190,7 @@ class ModelSheetTest {
     fun reasoningPick() {
         addSession(ChatModel("alpha-large", "alpha"))
         val vm = vm()
-        host(vm)
+        rule.hostChat(vm)
         vm.onDraftChange("", "/reasoning")
         vm.onSendClick(null, null)
         waitFor(hasText("Medium"))
@@ -282,7 +207,7 @@ class ModelSheetTest {
         val calls = AtomicInteger()
         routes[OPTIONS] = { if (calls.getAndIncrement() < 2) MockResponse.Builder().code(500).build() else json(minimal)(it) }
         val vm = vm()
-        host(vm)
+        rule.hostChat(vm)
         vm.openModelSheet()
         waitFor(hasText("Could not load models"))
         assertEquals("the default and the chat's own model", listOf("Server default", "Alpha Small, alpha"), listed().slice(1..2))
@@ -300,7 +225,7 @@ class ModelSheetTest {
         addSession()
         routes[OPTIONS] = json(minimal)
         val vm = vm()
-        host(vm)
+        rule.hostChat(vm)
         assertFalse(exists(hasTestTag(MODEL_TAG)))
         rule.onNode(hasTestTag(FIELD_TAG)).performClick()
         waitFor(hasTestTag(MODEL_TAG) and hasText("Alpha Large"))
@@ -324,7 +249,7 @@ class ModelSheetTest {
         val vm = vm()
         val fetch = vm.launchedBy { vm.openModelSheet() }.single()
         assertTrue(arrived.await(10, TimeUnit.SECONDS))
-        open.set(false)
+        chat.open.set(false)
         release.countDown()
         runBlocking { withTimeout(10_000) { fetch.join() } }
         assertNull((vm.state.value.sheet as ChoiceSheet.Model?)?.options)
