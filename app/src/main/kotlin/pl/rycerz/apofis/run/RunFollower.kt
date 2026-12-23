@@ -438,9 +438,9 @@ class RunFollower(
         private suspend fun save() {
             val seq = lastSeq ?: return
             if (unsaved == 0) return
-            unsaved = 0
-            savedAt = System.nanoTime()
             db.activeRunDao().updateLastSeq(id, seq)
+            unsaved = 0 // only now: a save that is cancelled is made up for when the stream is left
+            savedAt = System.nanoTime()
         }
 
         private suspend fun status(): Next {

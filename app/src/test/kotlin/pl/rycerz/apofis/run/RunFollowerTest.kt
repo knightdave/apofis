@@ -1,5 +1,6 @@
 package pl.rycerz.apofis.run
 
+import androidx.room.withTransaction
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -356,6 +357,32 @@ class RunFollowerTest {
 
         assertEquals(setOf("apofis-a", "apofis-b"), finished.toSet())
         assertTrue(requestsTo("/v1/runs/run_b/events").isEmpty())
+    }
+
+    /** The app leaves the screen while the place in the stream is being saved: it is saved after all, so nothing shows twice. */
+    @Test
+    fun aPauseWhileThePlaceIsBeingSavedKeepsIt() = runFollowerTest {
+        val f = follower()
+        messages()
+        val stream = gate()
+        routes[EVENTS] = {
+            stream.pass()
+            heldStream(*Array(20) { delta(it.toLong(), "x") })() // the 20th is the one that saves
+        }
+        started(f)
+        awaitUntil { requestsTo(EVENTS).size == 1 }
+        val holding = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        backgroundScope.launch(Dispatchers.IO) { db.withTransaction { holding.complete(Unit); release.await() } } // the save waits for it
+        holding.await()
+        stream.countDown()
+        f.live(KEY).first { it?.text?.length == 20 }
+
+        f.pauseAll()
+        release.complete(Unit)
+
+        awaitUntil { f.following.isEmpty() }
+        assertEquals(19L, db.activeRunDao().get(RUN)!!.lastSeq)
     }
 
     @Test

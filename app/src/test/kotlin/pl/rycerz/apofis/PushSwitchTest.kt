@@ -1,5 +1,8 @@
 package pl.rycerz.apofis
 
+import pl.rycerz.apofis.sync.SendWorker
+import pl.rycerz.apofis.db.SessionEntity
+import org.junit.Assert.assertTrue
 import android.app.Application
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -35,8 +38,9 @@ class PushSwitchTest {
     private val atRevocation = mutableListOf<Pair<Boolean, Long>>()
     private val push = FakePrefs(mutableMapOf(Keys.ENABLED to true, Keys.GENERATION to 1L)) {
         if (Keys.GENERATION in it) atRevocation += cache.contains(SWITCH_MARKER) to connectionEpoch(app)
-        true
+        diskWorks
     }
+    private var diskWorks = true
 
     // WorkManager holds its work: in these tests nothing runs it in the background (it would use the app's own
     // container); each test runs what the jobs run, on its own container.
@@ -68,5 +72,22 @@ class PushSwitchTest {
         assertEquals(1, WorkManager.getInstance(app).getWorkInfosForUniqueWork(PublishWorker.NAME).get().size)
         container.push.sync()
         assertEquals(listOf("unregister g2", "save io.heckel.ntfy", "register g3"), port.calls)
+    }
+
+    /** Nothing has changed yet at this step: the old connection goes on, and with it what waits to be sent. */
+    @Test
+    fun aSwitchThatCannotWithdrawTheOldAddressLeavesTheOldConnectionGoing() = runTest {
+        val container = AppContainer(app, store, port, push) { db }
+        container.connect(Credentials("https://a.example/", "key-a"))
+        db.sessionDao().upsert(SessionEntity("apofis-a", "apofis-a", "", null, false, false, 1.0, null, 0, null, false, true))
+        container.connected()!!.sendQueue.enqueue("apofis-a", "later")
+        val work = WorkManager.getInstance(app)
+        work.cancelUniqueWork(SendWorker.WORK_NAME).result.get() // as a worker ends that finds no connection meanwhile
+        diskWorks = false
+
+        assertTrue(runCatching { container.connect(Credentials("https://b.example/", "key-b")) }.isFailure)
+
+        assertEquals("https://a.example/", container.connected()!!.credentials.baseUrl)
+        assertEquals(1, work.getWorkInfosForUniqueWork(SendWorker.WORK_NAME).get().count { !it.state.isFinished })
     }
 }

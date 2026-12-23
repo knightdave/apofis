@@ -54,9 +54,10 @@ class PushReceiver : MessagingReceiver() {
     override fun onNewEndpoint(context: Context, endpoint: PushEndpoint, instance: String) {
         val prefs = pushPrefs(context)
         // Every register is answered with the endpoint again: an unchanged one schedules nothing, or the job would loop.
-        if (instance != instanceOf(prefs) || prefs.getString(Keys.ENDPOINT_NEW, null) == endpoint.url) return
-        prefs.write { putString(Keys.ENDPOINT_NEW, endpoint.url) }
-        PublishWorker.recover(context, prefs)
+        val new = whileCurrent(prefs, instance) {
+            (prefs.getString(Keys.ENDPOINT_NEW, null) != endpoint.url).also { if (it) prefs.write { putString(Keys.ENDPOINT_NEW, endpoint.url) } }
+        }
+        if (new) PublishWorker.recover(context, prefs)
     }
 
     override fun onUnregistered(context: Context, instance: String) = off(context, instance)
@@ -65,9 +66,8 @@ class PushReceiver : MessagingReceiver() {
 
     private fun off(context: Context, instance: String) {
         val prefs = pushPrefs(context)
-        if (instance != instanceOf(prefs) || !prefs.getBoolean(Keys.ENABLED, false)) return
-        revoke(prefs, off = true)
-        PublishWorker.recover(context, prefs)
+        val revoked = whileCurrent(prefs, instance) { prefs.getBoolean(Keys.ENABLED, false).also { if (it) revoke(prefs, off = true) } }
+        if (revoked) PublishWorker.recover(context, prefs)
     }
 
     override fun onMessage(context: Context, message: PushMessage, instance: String) {

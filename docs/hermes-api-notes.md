@@ -224,7 +224,9 @@ an assistant row as the collapsible reasoning step. A stop inside streamed text 
 `run_status_cancelled.json` has `output: ""`.
 
 ### POST /v1/runs/{id}/approval and /clarify
-Source-derived (not provoked live). Body must be exactly `{request_id, execution_generation, choice}` or
+Refusals seen live for `/clarify` on a private server on 2026-12-23: another request id, another generation, a second answer
+and an answer after the end of the run are 409, an unknown run is 404 `run_not_found`. The app relies on that: it posts
+without asking first. The rest is from the source. Body must be exactly `{request_id, execution_generation, choice}` or
 `{request_id, execution_generation, answer}`; `request_id` is the prompt's `prompt_id`;
 `choice` is one of the prompt's `choices`. Success is 200
 `{"run_id": "run_...", "status": "resolved", "prompt_id": "..."}`, or

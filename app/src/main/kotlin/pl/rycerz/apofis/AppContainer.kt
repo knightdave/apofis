@@ -517,6 +517,8 @@ class AppContainer(
                 push.prepareSwitch()
             } catch (e: Throwable) {
                 synchronized(this@AppContainer) { switching = false }
+                scheduleQueuedSends() // what looked for a connection meanwhile found none
+                resumeSoon()
                 throw e
             }
             var next: Connected? = null

@@ -32,6 +32,10 @@ internal fun SharedPreferences.write(edit: SharedPreferences.Editor.() -> Unit) 
     if (!edit().apply(edit).commit()) throw IOException("push prefs not written")
 }
 
+/** Runs [block] while [instance] is the current one, so that no [revoke] falls between the check and what it writes. */
+@Synchronized
+internal fun whileCurrent(prefs: SharedPreferences, instance: String, block: () -> Boolean): Boolean = instance == instanceOf(prefs) && block()
+
 /**
  * One commit: the current instance is to be unregistered, the next one is a new topic, and the record is left behind.
  * [off] also turns push off.
