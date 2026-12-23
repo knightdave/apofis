@@ -21,14 +21,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.NonSkippableComposable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.platform.LocalViewConfiguration
 import android.os.SystemClock
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
@@ -73,11 +70,10 @@ import pl.rycerz.apofis.ui.theme.scaled
 /**
  * One display chunk of a logical block: markdown (flat, full width) or a fenced code block (monospace, scrolls
  * sideways). Chunks of one block sit flush against each other: only the first has the top spacing and the header, only
- * the last the bottom. [tableScroll] is shared by the slices of one table; [source] gives the raw source of the whole
- * block for Copy.
+ * the last the bottom. [tableScroll] is shared by the slices of one table.
  */
 @Composable
-internal fun TextBlock(row: TextRow, onLink: (String) -> Unit = {}, tableScroll: ScrollState = rememberScrollState(), source: () -> String? = { null }) {
+internal fun TextBlock(row: TextRow, onLink: (String) -> Unit = {}, tableScroll: ScrollState = rememberScrollState()) {
     if (row.kind != BlockKind.CODE) {
         // Half the 0.9 b block spacing above and below each block.
         val half = with(LocalDensity.current) { (scaled(ChatText.assistant).fontSize * 0.45f).toDp() }
@@ -86,7 +82,7 @@ internal fun TextBlock(row: TextRow, onLink: (String) -> Unit = {}, tableScroll:
             onLink,
             Modifier.padding(start = 20.dp, end = 20.dp, top = if (row.first) half else 0.dp, bottom = if (row.joinBelow) 0.dp else half),
             tableScroll,
-            source,
+            row.source.takeIf { row.kind == BlockKind.TABLE },
         )
         return
     }
@@ -112,7 +108,7 @@ internal fun TextBlock(row: TextRow, onLink: (String) -> Unit = {}, tableScroll:
             ) {
                 // At most 32 characters of one word (see infoWord), on one line.
                 Text(row.lang, Modifier.weight(1f), style = TextStyle(fontSize = 12.sp), color = colors.codeLabel, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                CopyButton(R.string.code_copy, source)
+                CopyButton(R.string.code_copy, row.source)
             }
         }
         val layout = rememberExcerptLayout(text.text)
@@ -143,10 +139,9 @@ internal fun CodeSurface(modifier: Modifier = Modifier, content: @Composable () 
 
 /**
  * Under a reply: the live indicators, the pending request, the outcome notice and whole-message Copy ([MessageActionRow]),
- * shown only while the chat has no live or unsettled run ([active], see [unsettled]). A CHANGED note shows inside the
+ * offered with [copy]: while the chat has no live or unsettled run (see [unsettled]). A CHANGED note shows inside the
  * block of the request that replaced the answered one, and only while that request is drawn (GONE notes: [GoneRow]).
  */
-@NonSkippableComposable // comparing two replies would compare their steps one by one; it reads only text, outcome and cut marks
 @Composable
 internal fun ReplyFooter(
     reply: AssistantReply,
@@ -154,8 +149,7 @@ internal fun ReplyFooter(
     notes: Map<RequestRef, AnswerNote>,
     answering: Boolean,
     actions: ChatActions,
-    rowActions: RowActions? = null,
-    active: Boolean = false,
+    copy: Boolean = false,
     shownText: String = reply.text, // the live text as revealed (see [rememberSmoothedText]): the dots stay until it shows
 ) {
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -167,19 +161,12 @@ internal fun ReplyFooter(
             if (pending != null) {
                 val run = live.runId // the run this block is drawn for: its answers, gate, menu and note belong to it
                 val changed = showsChanged(notes, pending, run)
-                // Double-tap protection (see [AnswerGate]): the interval counts from when this block first showed this
-                // request, or the request changed. Accepted limit: a request that waited behind a sheet or out of view
-                // accepts an answer as soon as it is revealed. A press begun before a window opened over the chat
-                // answers nothing ([Overlays]).
-                val clock = LocalAnswerClock.current
-                val settle = LocalViewConfiguration.current.doubleTapTimeoutMillis
-                val overlays = LocalOverlays.current ?: remember { Overlays() }
-                val gate = remember(run, pending.requestId, pending.executionGeneration) { AnswerGate(clock, settle, overlays) }
+                val settled = rememberSettled(run, pending.requestId, pending.executionGeneration)
                 // Another run, id or generation is a new block: a held press, an open menu or a typed answer never carries over.
                 key(run, pending.requestId, pending.executionGeneration) {
                     when (pending.kind) {
-                        "approval" -> ApprovalBlock(pending, changed, answering, gate) { id, gen, choice -> actions.onApproval(run, id, gen, choice) }
-                        "clarify" -> ClarifyBlock(pending, changed, answering, gate) { id, gen, answer -> actions.onClarify(run, id, gen, answer) }
+                        "approval" -> ApprovalBlock(pending, changed, answering, settled) { id, gen, choice -> actions.onApproval(run, id, gen, choice) }
+                        "clarify" -> ClarifyBlock(pending, changed, answering, settled) { id, gen, answer -> actions.onClarify(run, id, gen, answer) }
                         else -> UnsupportedBlock()
                     }
                 }
@@ -195,13 +182,13 @@ internal fun ReplyFooter(
         if (reply.droppedToolCalls > 0) Notice(R.string.chat_tool_calls_not_stored, count = reply.droppedToolCalls)
         if (reply.shortened) Notice(R.string.chat_reply_shortened)
         // The first icon lines up with the 20 dp text inset (a 16 dp icon centred in its 48 dp target).
-        if (rowActions != null && !reply.live && !active && hasText(reply.text)) { // the tap check's own bounded rule
-            MessageActionRow(reply, rowActions, Modifier.padding(start = 4.dp))
+        if (copy && !reply.live && reply.text.isNotBlank()) {
+            MessageActionRow(reply.text, Modifier.padding(start = 4.dp))
         }
     }
 }
 
-/** Monotonic milliseconds for the answer guard in [ReplyFooter]; tests provide their manual clock. */
+/** Monotonic milliseconds for [rememberSettled]; tests provide their manual clock. */
 internal val LocalAnswerClock = staticCompositionLocalOf<() -> Long> { SystemClock::uptimeMillis }
 
 /**

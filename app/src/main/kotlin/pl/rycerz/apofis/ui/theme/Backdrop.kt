@@ -1,5 +1,7 @@
 package pl.rycerz.apofis.ui.theme
 
+import androidx.compose.foundation.background
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -50,7 +52,6 @@ import kotlin.math.ceil
 @Stable
 class BackdropState internal constructor(internal val layer: GraphicsLayer?) {
     internal var origin by mutableStateOf(Offset.Unspecified)
-    internal var samples = 0 // blurred samples recorded from this backdrop (tests read it)
 }
 
 /** A backdrop that blurs only while [LocalBlur] is on (hardware rendering, not turned off; never in goldens). */
@@ -81,11 +82,15 @@ fun Modifier.backdropSource(state: BackdropState, background: Color): Modifier {
 /**
  * Glass: with a recorded backdrop, a blurred copy of only the backdrop under this element (its bounds plus [blur] on each
  * side) clipped to [shape]; then [fill] and a 1 dp [border]. Without one (blur off, software rendering, goldens) only
- * [fill] and [border]. The copy references the source layer's display list, so it follows the source's redraws without
- * being recorded again; it is recorded again only when this element or the source moves or resizes.
+ * [fill] and [border], over a page backplate: else the content under the glass would cost its text and icons their
+ * contrast. The copy references the source layer's display list, so it follows the source's redraws without being
+ * recorded again; it is recorded again only when this element or the source moves or resizes.
  */
-fun Modifier.frostedGlass(state: BackdropState?, shape: Shape, fill: Color, border: Color, blur: Dp = 24.dp): Modifier =
-    this then GlassElement(state, shape, fill, border, blur)
+@Composable
+fun Modifier.frostedGlass(state: BackdropState?, shape: Shape, fill: Color, border: Color, blur: Dp = 24.dp): Modifier {
+    val page = if (state?.layer == null || !ApofisTheme.blur) Modifier.background(MaterialTheme.colorScheme.surface, shape) else Modifier
+    return this then page then GlassElement(state, shape, fill, border, blur)
+}
 
 /** [this] with alpha 0, for gradients that fade a token out (interpolating toward transparent black would grey it). */
 internal fun Color.transparent(): Color = copy(alpha = 0f)
@@ -143,7 +148,6 @@ private class GlassNode(var state: BackdropState?, var shape: Shape, var fill: C
             val at = position - origin
             val w = ceil((size.width + 2 * margin) * SAMPLE_SCALE).toInt()
             val h = ceil((size.height + 2 * margin) * SAMPLE_SCALE).toInt()
-            state?.let { it.samples++ }
             layer.record(IntSize(w, h)) {
                 scale(SAMPLE_SCALE, SAMPLE_SCALE, pivot = Offset.Zero) { translate(margin - at.x, margin - at.y) { drawLayer(source) } }
             }
@@ -153,7 +157,8 @@ private class GlassNode(var state: BackdropState?, var shape: Shape, var fill: C
         }
         drawOutline(outline, fill)
         val stroke = 1.dp.toPx()
-        inset(stroke / 2) { drawOutline(shape.createOutline(size, layoutDirection, this), border, style = Stroke(stroke)) }
+        // A keyboard over the whole window leaves no height, and an inset into less than nothing throws.
+        if (size.minDimension > stroke) inset(stroke / 2) { drawOutline(shape.createOutline(size, layoutDirection, this), border, style = Stroke(stroke)) }
         drawContent()
     }
 }

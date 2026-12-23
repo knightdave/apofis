@@ -7,7 +7,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.time.ZoneOffset
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -31,7 +31,8 @@ class CodeScreenshotTest {
     val rule = createComposeRule()
 
     private fun code(name: String, text: String, mode: ThemeMode = ThemeMode.LIGHT, live: Boolean = false) {
-        val rows = ChatRows(ZoneOffset.UTC).rows(listOf(AssistantReply("r1", emptyList(), text, FIXED_NOW, live = live))).filterIsInstance<TextRow>()
+        val reply = AssistantReply("r1", emptyList(), text, FIXED_NOW, live = live)
+        val rows = ChatRows(ZoneOffset.UTC).run { if (live) liveRows(reply, text) else rows(listOf(reply)) }.filterIsInstance<TextRow>()
         rule.shot(name, mode) {
             Column(Modifier.width(360.dp).background(MaterialTheme.colorScheme.surface)) {
                 for (row in rows) TextBlock(row)

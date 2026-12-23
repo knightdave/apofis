@@ -31,9 +31,9 @@ import androidx.compose.ui.semantics.setSelection
 import androidx.compose.ui.semantics.textSelectionRange
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
-import pl.rycerz.apofis.ui.theme.shortTapUp
+import pl.rycerz.apofis.ui.theme.shortTap
 
-internal class ActiveConversationSelection(val available: () -> Boolean = { true }) {
+internal class ActiveConversationSelection {
     var current by mutableStateOf<SelectionState?>(null)
     val hasSelection get() = current != null
 
@@ -71,7 +71,6 @@ internal fun Modifier.accessibleExcerpt(layout: ExcerptLayout): Modifier {
         val local = range()
         if (local != null) textSelectionRange = local
         setSelection { start, end, _ ->
-            if (owner?.available?.invoke() == false) return@setSelection false
             if (start == -1 && end == -1) {
                 if (range() != null) state.clear()
                 return@setSelection true
@@ -94,7 +93,7 @@ internal fun Modifier.accessibleExcerpt(layout: ExcerptLayout): Modifier {
             range() == TextRange(start, end)
         }
         if (local != null && !local.collapsed) copyText {
-            if (owner?.available?.invoke() == false || range()?.collapsed != false) return@copyText false
+            if (range()?.collapsed != false) return@copyText false
             // Same extractor as stock keyboard and toolbar Copy: no separator after the last nonempty leaf.
             val excerpt = state.manager?.getSelectedText()?.text
             if (excerpt.isNullOrEmpty()) return@copyText false
@@ -130,7 +129,7 @@ internal fun Modifier.dismissSelectionOnTap(selected: ActiveConversationSelectio
     return pointerInput(selected) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            if (shortTapUp(down, PointerEventPass.Initial) != null) selected.clear()
+            if (shortTap(down, PointerEventPass.Initial) != null) selected.clear()
         }
     }
 }

@@ -1,6 +1,5 @@
 package pl.rycerz.apofis.ui.markdown
 
-import pl.rycerz.apofis.ui.theme.shortTapUp
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -37,6 +36,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import pl.rycerz.apofis.ui.chat.LocalSelectableBody
+import pl.rycerz.apofis.ui.theme.shortTap
 
 /**
  * The link drawn under [point]: a character of the link, on the line at [point], whose own box holds it. Every box of
@@ -86,11 +86,11 @@ internal fun SelectableLinkText(
                 val down = awaitFirstDown()
                 val link = laidOut()?.linkAt(down.position, links) ?: return@awaitEachGesture
                 pressed = link
-                // The stock text detector sees Main before this modifier and consumes a repeat-tap up: check each press
-                // after Main, then take the release before the text resolves it as a double tap.
                 try {
+                    // The stock text detector sees Main before this modifier and consumes a repeat-tap up: check each
+                    // press after Main, then take the release before the text resolves it as a double tap.
                     val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                        shortTapUp(down, PointerEventPass.Initial, watchFinal = true)
+                        shortTap(down, PointerEventPass.Initial, afterMain = true)
                     }
                     if (up != null && laidOut()?.linkAt(up.position, links) == link) {
                         up.consume()

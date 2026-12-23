@@ -1,60 +1,44 @@
 package pl.rycerz.apofis.ui.markdown
 
-import pl.rycerz.apofis.BuildConfig
 import androidx.compose.ui.text.AnnotatedString
-import java.text.BreakIterator
-import java.text.StringCharacterIterator
-import pl.rycerz.apofis.ui.chat.CHUNK
-import pl.rycerz.apofis.ui.chat.Work
-import pl.rycerz.apofis.ui.chat.chunkRanges
+import org.commonmark.ext.gfm.tables.TableBlock
+import org.commonmark.node.ListBlock
+import org.commonmark.node.Node
+import pl.rycerz.apofis.ui.text.graphemeCut
+
+/** Longest chunk of text laid out as one row, so one streamed token never re-lays out a whole long block. */
+internal const val CHUNK = 1500
 
 enum class BlockKind { TEXT, TABLE, CODE }
-enum class BlockMode { PARSED, LITERAL }
 
 /**
- * One logical block of a reply: a paragraph group, a table or a fenced code block. [start] and [end] bound its content
- * in the reply text; [stable]: nothing appended to the text can change it; [fenceClosed] (CODE only): a closing fence
- * line was seen, even if that line is not finished yet; [next]: where parsing resumes after a stable block;
- * [refused] (TABLE only): over a table budget (characters, rows, cells or columns, the cells and columns as the table
- * parser splits a row; the live cutoff is not one), so finishing the reply leaves a literal table literal.
+ * One block of a reply, from the line at [start] of the reply text (line endings LF): markdown with no blank line in it
+ * (or lists in a row), a table or a fenced code block. [closed] (CODE): the closing fence was seen, or nothing more can
+ * arrive. [source] (CODE and TABLE): what Copy gives.
  */
-data class LogicalBlock(
-    val index: Int,
-    val start: Int,
-    val end: Int,
-    val kind: BlockKind,
-    val lang: String,
-    val stable: Boolean,
-    val fenceClosed: Boolean,
-    val mode: BlockMode,
-    val next: Int,
-    val refused: Boolean = false,
-)
+data class LogicalBlock(val start: Int, val kind: BlockKind, val lang: String, val closed: Boolean, val source: String, val chunks: List<DisplayChunk>)
 
-/** An open TEXT or TABLE block longer than this is LITERAL until it is stable. */
-const val OPEN_PARSE_LIMIT = 8000
+/** The most markdown handed to the parser at once; more shows as plain text. */
+const val PARSE_MAX_CHARS = 100_000
 
-/** The most source handed to the markdown parser at once; a longer block, even a stable one, shows as literal text. */
-const val PARSE_MAX_CHARS = 20000
-
-/**
- * The most `[` in a block handed to the parser: completing a link walks every pending bracket, so many unmatched
- * brackets before many links would cost their product. A block with more shows as literal text.
- */
-const val PARSE_MAX_BRACKETS = 1000
-const val TABLE_MAX_CHARS = 20000
-const val TABLE_MAX_ROWS = 500
+/** The most `[` handed to the parser: completing a link walks every pending bracket, so their cost multiplies. */
+const val PARSE_MAX_BRACKETS = 5_000
 const val TABLE_MAX_CELLS = 4000
 const val TABLE_ROWS_PER_CHUNK = 40
 
-/** A table wider than this is LITERAL: even one row of it would be too many cells for one display row. */
+/** A wider table is plain text: even one row of it would be too many cells for one display row. */
 const val TABLE_MAX_COLUMNS = 100
 
 /** Cells one table slice lays out at most (fewer rows per slice for wide tables). */
 private const val SLICE_CELLS = 400
 
+/** The longest code line kept whole in one row. */
+private const val LINE_MAX = 20_000
+
 /** What a block or list item costs in a display row besides its characters: a whole row holds at most about 50. */
 private const val NODE_COST = 30
+
+private const val FENCE = "```"
 
 /** What one display row shows. */
 sealed interface DisplayChunk {
@@ -68,112 +52,200 @@ sealed interface DisplayChunk {
     data class Literal(val text: String) : DisplayChunk
 
     /**
-     * Monospace code; [start] is the offset of this slice in the reply text (line endings LF). [highlighted]: [text]
-     * with theme-free syntax annotations (see [tokens]), sliced from the whole block; null while the fence is open, for
-     * a plain language or over [HIGHLIGHT_MAX_CHARS].
+     * Monospace code; [start] is the offset of this slice in the reply text. [highlighted]: [text] with theme-free
+     * syntax annotations (see [tokens]), sliced from the whole block; null while the fence is open, for a plain language
+     * or over [HIGHLIGHT_MAX_CHARS].
      */
-    data class Code(val text: String, val start: Int, val first: Boolean, val last: Boolean, val highlighted: AnnotatedString? = null) : DisplayChunk
+    data class Code(val text: String, val start: Int, val highlighted: AnnotatedString? = null) : DisplayChunk
 }
 
 /**
- * The display chunks of [block] in [source] (line breaks LF only). A PARSED block is parsed whole once and then
- * sliced, so styles, list numbering and table widths survive the cuts; LITERAL and CODE blocks are cut as raw text by
- * [rawPieces]. Whatever the parser should not get, or returns in a shape the slicer does not expect, shows as literal
- * text: a stored reply always opens. With [links], the parse also makes bare web addresses links ([parseMarkdown]).
+ * The blocks of the reply [text] (line endings LF) from [from], the start of a block. Only fences (at any indent, also
+ * inside a list) and the end of a table are found here; the text between them is parsed as markdown. [done]: nothing
+ * more can arrive, so an open fence is closed. [links]: bare web addresses become links. A closed code block that
+ * [known] holds is taken from there, not highlighted again.
  */
-fun displayChunks(source: CharSequence, block: LogicalBlock, links: Boolean = false): List<DisplayChunk> {
-    if (block.kind == BlockKind.CODE || block.mode == BlockMode.LITERAL || !parseable(source, block)) {
-        val out = ArrayList<DisplayChunk>()
-        // A closed fence is highlighted once over its whole source, so a comment or string keeps its color across cuts.
-        val whole = if (highlighted(block)) tokens(source.subSequence(block.start, block.end), languageOf(block.lang)!!) else null
-        rawPieces(source, block, block.start) { s, e, _, last -> out += rawChunk(source, block, s, e, last, whole) }
-        return out
-    }
-    if (BuildConfig.DEBUG) Work.markdownParses++
-    if (BuildConfig.DEBUG) Work.largestParse = maxOf(Work.largestParse, block.end - block.start)
-    val chunks = try {
-        val blocks = parseMarkdown(source.substring(block.start, block.end), tables = block.kind == BlockKind.TABLE, links = links)
-        // A scanned table parses to exactly one table; anything else (the scanner and the parser disagree) is literal.
-        if (block.kind == BlockKind.TABLE && blocks.singleOrNull() !is MdBlock.Table) null else sliceBlocks(blocks)
-    } catch (_: RuntimeException) {
-        if (BuildConfig.DEBUG) Work.parseFailures++
-        null
-    }
-    // A block that cannot be cut small enough (a picture with a huge alt text, say) shows as literal text instead.
-    if (chunks == null || chunks.any { it is DisplayChunk.Blocks && it.blocks.sumOf(::cost) > 2 * CHUNK }) {
-        return displayChunks(source, block.copy(mode = BlockMode.LITERAL))
-    }
-    return chunks
-}
-
-/** Whether [block] is within what the parser is given: [PARSE_MAX_CHARS] characters and [PARSE_MAX_BRACKETS] brackets. */
-private fun parseable(source: CharSequence, block: LogicalBlock): Boolean {
-    if (block.end - block.start > PARSE_MAX_CHARS) return false
-    var brackets = 0
-    for (k in block.start until block.end) if (source[k] == '[' && ++brackets > PARSE_MAX_BRACKETS) return false
-    return true
-}
-
-/** Whether [block] is shown highlighted: a closed fence of a known language within [HIGHLIGHT_MAX_CHARS]. */
-internal fun highlighted(block: LogicalBlock): Boolean =
-    block.kind == BlockKind.CODE && block.fenceClosed && block.end - block.start <= HIGHLIGHT_MAX_CHARS && languageOf(block.lang) != null
-
-/** The chunk for piece [s, e) of a LITERAL or CODE block; [whole]: the highlighted block, sliced here. */
-internal fun rawChunk(source: CharSequence, block: LogicalBlock, s: Int, e: Int, last: Boolean, whole: AnnotatedString? = null): DisplayChunk =
-    if (block.kind == BlockKind.CODE) {
-        DisplayChunk.Code(source.substring(s, e), s, first = s == block.start, last = last, whole?.subSequence(s - block.start, e - block.start))
-    } else {
-        DisplayChunk.Literal(source.substring(s, e))
-    }
-
-/**
- * Cuts a LITERAL or CODE block from [from] (a piece start) to its end. [emit] gets each piece, the offset up to which
- * its cut was decided (it stays the same while the text up to there and an end beyond it stay), and whether it is last.
- */
-internal fun rawPieces(source: CharSequence, block: LogicalBlock, from: Int, emit: (start: Int, end: Int, decided: Int, last: Boolean) -> Unit) {
-    if (block.kind == BlockKind.CODE) codeRanges(source, from, block.end, emit)
-    else chunkRanges(source, from, block.end) { s, e, last -> emit(s, e, if (last) block.end else s + CHUNK, last) }
-}
-
-/**
- * Like [chunkRanges], but a line longer than [CHUNK] stays whole up to [TABLE_MAX_CHARS], so code is cut only at line
- * breaks (the break is dropped). One forward pass.
- */
-internal fun codeRanges(text: CharSequence, start: Int, end: Int, emit: (start: Int, end: Int, decided: Int, last: Boolean) -> Unit) {
-    var s = start
-    var i = start
-    var lastBreak = -1
-    while (end - s > CHUNK) {
-        val limit = s + CHUNK
-        while (i <= limit) {
-            if (text[i] == '\n') lastBreak = i
-            i++
-            if (BuildConfig.DEBUG) Work.chunkSteps++
-        }
-        if (lastBreak > s) {
-            emit(s, lastBreak, limit, false)
-            s = lastBreak + 1
+fun replyBlocks(text: String, from: Int = 0, done: Boolean = false, links: Boolean = false, known: List<LogicalBlock> = emptyList()): List<LogicalBlock> {
+    val out = ArrayList<LogicalBlock>()
+    var prose = from // where the markdown not yet parsed starts
+    var table = false // a delimiter row since the last blank line, of a table that is not inside a list
+    var pipeAbove = false
+    var pos = from
+    while (pos < text.length) {
+        val end = lineEnd(text, pos)
+        val first = firstNonSpace(text, pos, end)
+        if (text.startsWith(FENCE, first)) {
+            textBlocks(text, prose, pos, links, out)
+            val body = minOf(end + 1, text.length)
+            var line = body
+            var close = -1
+            var last = end
+            while (line < text.length && close < 0) {
+                last = lineEnd(text, line)
+                val f = firstNonSpace(text, line, last)
+                if (text.startsWith(FENCE, f) && firstNonSpace(text, f + FENCE.length, last) == last) close = line
+                line = last + 1
+            }
+            val code = text.substring(body, if (close < 0) text.length else maxOf(body, close - 1))
+            out += codeBlock(pos, body, code, infoWord(text, first + FENCE.length, end), done || close >= 0, known)
+            prose = minOf(last + 1, text.length)
+            pos = prose
+            table = false
+            pipeAbove = false
             continue
         }
-        val far = minOf(end, s + TABLE_MAX_CHARS + 1) // a break right at the limit still ends the line
-        while (i < far && text[i] != '\n') {
-            i++
-            if (BuildConfig.DEBUG) Work.chunkSteps++
+        val blank = first == end
+        val pipe = !blank && (first until end).any { text[it] == '|' }
+        // A table ends before a line without a pipe; the parser alone would take that line as one more row.
+        if (table && !blank && !pipe) {
+            textBlocks(text, prose, pos, links, out)
+            prose = pos
         }
-        if (i < far) { // the long line ends here
-            emit(s, i, i, false)
-            s = i + 1
-            i = s
-        } else if (end - s > TABLE_MAX_CHARS) {
-            val bound = s + TABLE_MAX_CHARS
-            val cut = if (Character.isHighSurrogate(text[bound - 1])) bound - 1 else bound
-            emit(s, cut, bound, false)
-            s = cut
+        table = pipe && (table || (pipeAbove && first == pos && isDelimiterRow(text, first, end)))
+        pipeAbove = pipe
+        pos = end + 1
+    }
+    textBlocks(text, prose, text.length, links, out)
+    return out
+}
+
+private fun isDelimiterRow(text: String, first: Int, end: Int) =
+    (first until end).all { text[it] in "|-: \t" } && (first until end).any { text[it] == '-' }
+
+private fun lineEnd(text: String, from: Int) = text.indexOf('\n', from).let { if (it < 0) text.length else it }
+
+private fun firstNonSpace(text: String, from: Int, end: Int): Int {
+    var k = from
+    while (k < end && text[k].isWhitespace()) k++
+    return k
+}
+
+/**
+ * The blocks of the markdown text[from, to). Over the parser's bounds it is read in two parts, cut at a blank line; where
+ * there is none, it is one block of plain text (a table too large: its source), as it is should parsing fail: a stored
+ * reply always opens.
+ */
+private fun textBlocks(text: String, from: Int, to: Int, links: Boolean, out: MutableList<LogicalBlock>) {
+    val source = text.substring(from, to)
+    val fits = source.length <= PARSE_MAX_CHARS && source.count { it == '[' } <= PARSE_MAX_BRACKETS
+    var document = if (fits) parseDocument(source) else null
+    if (document == null) {
+        val middle = from + source.length / 2
+        val blank = text.lastIndexOf("\n\n", middle).takeIf { it > from } ?: text.indexOf("\n\n", middle).takeIf { it in middle until to - 2 }
+        if (blank != null) {
+            textBlocks(text, from, blank + 1, links, out)
+            textBlocks(text, blank + 1, to, links, out)
+            return
+        }
+        if (fits) document = parseDocument(source, tables = false)
+    }
+    out += document?.let { parsedBlocks(it, source, from, links) } ?: listOf(plain(from, BlockKind.TEXT, source.trim('\n')))
+}
+
+/**
+ * The blocks of [document], parsed from [source], which starts at [from]; null should that fail. A block that cannot be cut
+ * small enough, or a table too wide, is plain text.
+ */
+private fun parsedBlocks(document: Node, source: String, from: Int, links: Boolean): List<LogicalBlock>? = try {
+    val out = ArrayList<LogicalBlock>()
+    var next: Node? = document.firstChild
+    while (next != null) {
+        var node: Node = next
+        val start = lineStart(source, node)
+        val kind = if (node is TableBlock) BlockKind.TABLE else BlockKind.TEXT
+        val content = ArrayList(blocksOf(node, links))
+        while (node.next?.let { joins(source, node, it) } == true) {
+            node = node.next
+            content += blocksOf(node, links)
+        }
+        val markdown = source.substring(start, node.sourceSpans.last().let { it.inputIndex + it.length })
+        val wide = content.any { it is MdBlock.Table && node is TableBlock && it.header.size > TABLE_MAX_COLUMNS }
+        val chunks = if (wide) null else sliceBlocks(content)
+        out += if (chunks == null || chunks.any { it is DisplayChunk.Blocks && it.blocks.sumOf(::cost) > 2 * CHUNK }) {
+            plain(from + start, kind, markdown)
+        } else {
+            LogicalBlock(from + start, kind, "", false, if (kind == BlockKind.TABLE) markdown else "", chunks)
+        }
+        next = node.next
+    }
+    out
+} catch (_: RuntimeException) {
+    null
+}
+
+private fun plain(start: Int, kind: BlockKind, markdown: String) =
+    LogicalBlock(start, kind, "", false, if (kind == BlockKind.TABLE) markdown else "", literal(markdown))
+
+private fun lineStart(source: String, node: Node) = source.lastIndexOf('\n', node.sourceSpans.first().inputIndex) + 1
+
+/**
+ * Whether two neighbouring nodes make one block: no blank line between them, or two lists in a row. A table is always a
+ * block of its own.
+ */
+private fun joins(source: String, a: Node, b: Node): Boolean {
+    if (a is TableBlock || b is TableBlock) return false
+    if (a is ListBlock && b is ListBlock) return true
+    val start = lineStart(source, b)
+    return source.substring(source.lastIndexOf('\n', start - 2) + 1, start).isNotBlank()
+}
+
+private fun literal(text: String): List<DisplayChunk> {
+    val out = ArrayList<DisplayChunk>()
+    chunkRanges(text) { s, e -> out += DisplayChunk.Literal(text.substring(s, e)) }
+    return out
+}
+
+/** A fenced block: highlighted once closed, over its whole source, so a comment or string keeps its colour across cuts. */
+private fun codeBlock(start: Int, body: Int, code: String, lang: String, closed: Boolean, known: List<LogicalBlock>): LogicalBlock {
+    if (closed) {
+        known.firstOrNull { it.kind == BlockKind.CODE && it.closed && it.start == start && it.lang == lang && it.source == code }?.let { return it }
+    }
+    val language = languageOf(lang)
+    val whole = if (closed && code.length <= HIGHLIGHT_MAX_CHARS && language != null) tokens(code, language) else null
+    val chunks = ArrayList<DisplayChunk>()
+    codeRanges(code) { s, e -> chunks += DisplayChunk.Code(code.substring(s, e), body + s, whole?.subSequence(s, e)) }
+    return LogicalBlock(start, BlockKind.CODE, lang, closed, code, chunks)
+}
+
+/** [end] moved off the middle of a surrogate pair. */
+private fun whole(text: String, end: Int) = if (Character.isHighSurrogate(text[end - 1])) end - 1 else end
+
+/** The last line break within [CHUNK] after [s], or [s] or less. Looks no further back than that. */
+private fun lastBreak(text: String, s: Int) = s + text.substring(s, s + CHUNK + 1).lastIndexOf('\n')
+
+/**
+ * Cuts [text] into pieces of at most [CHUNK] characters, after the last line break within the bound (the break itself
+ * is dropped) or else at the bound. A piece before the last depends only on the characters before its cut.
+ */
+internal fun chunkRanges(text: String, emit: (start: Int, end: Int) -> Unit) {
+    var s = 0
+    while (text.length - s > CHUNK) {
+        val line = lastBreak(text, s)
+        val end = if (line > s) line else whole(text, s + CHUNK)
+        emit(s, end)
+        s = if (line > s) end + 1 else end
+    }
+    emit(s, text.length)
+}
+
+/** Like [chunkRanges], but a line longer than [CHUNK] stays whole up to [LINE_MAX], so code is cut only between lines. */
+internal fun codeRanges(text: String, emit: (start: Int, end: Int) -> Unit) {
+    var s = 0
+    while (text.length - s > CHUNK) {
+        var end = lastBreak(text, s)
+        if (end <= s) end = text.indexOf('\n', s + CHUNK).let { if (it < 0) text.length else it }
+        if (end - s > LINE_MAX) {
+            end = whole(text, s + LINE_MAX)
+            emit(s, end)
+            s = end
+        } else if (end < text.length) {
+            emit(s, end)
+            s = end + 1
         } else {
             break
         }
     }
-    emit(s, end, end, true)
+    emit(s, text.length)
 }
 
 /**
@@ -212,7 +284,7 @@ internal fun sliceBlocks(blocks: List<MdBlock>, room: Int = 2 * CHUNK): List<Dis
             }
             b is MdBlock.Quote && cost > CHUNK -> {
                 flush()
-                // Only blocks go in a quote; anything else (no table reaches here) is shown as it is.
+                // Only blocks go in a quote; a slice of a long table is shown as it is.
                 sliceBlocks(b.blocks, room - NODE_COST).mapTo(out) { if (it is DisplayChunk.Blocks) DisplayChunk.Blocks(listOf(MdBlock.Quote(it.blocks))) else it }
             }
             else -> {
@@ -232,7 +304,7 @@ internal fun cost(b: MdBlock): Int = NODE_COST + when (b) {
     is MdBlock.Heading -> b.text.text.length
     is MdBlock.Quote -> b.blocks.sumOf(::cost)
     is MdBlock.ListBlock -> b.items.sumOf(::cost)
-    is MdBlock.Table -> b.header.sumOf { it.text.length } + b.rows.sumOf { r -> r.sumOf { it.text.length } }
+    is MdBlock.Table -> b.rows.size * NODE_COST + b.header.sumOf { it.text.length } + b.rows.sumOf { r -> r.sumOf { it.text.length } }
     is MdBlock.Image -> if (b.data.isEmpty()) b.alt.length else CHUNK // a decoded picture: a row of its own
     MdBlock.Rule -> 0
 }
@@ -248,24 +320,12 @@ internal fun sliceText(text: MdText): List<MdText> {
         val bound = a + CHUNK
         var cut = bound
         while (cut > a && s[cut - 1] != ' ' && s[cut - 1] != '\n') cut--
-        cut = graphemeCut(s, a, if (cut == a) bound else cut)
+        cut = graphemeCut(s, a, if (cut == a) bound else cut, up = false)
         out += clip(text, a, cut)
         a = cut
     }
     out += clip(text, a, s.length)
     return out
-}
-
-/**
- * [bound], moved back to the start of the character (with its marks or joined parts) it would split, when within 32;
- * the break search looks at no more than 64 characters around [bound].
- */
-private fun graphemeCut(s: String, a: Int, bound: Int): Int {
-    val breaks = BreakIterator.getCharacterInstance()
-    breaks.setText(StringCharacterIterator(s, maxOf(a, bound - 32), minOf(s.length, bound + 32), bound))
-    if (breaks.isBoundary(bound)) return bound
-    val back = breaks.preceding(bound)
-    return if (back > a && bound - back <= 32) back else if (Character.isHighSurrogate(s[bound - 1])) bound - 1 else bound
 }
 
 private fun clip(text: MdText, a: Int, b: Int) = MdText(
@@ -289,7 +349,7 @@ private fun sliceList(list: MdBlock.ListBlock, room: Int): List<DisplayChunk> {
         if (NODE_COST + s > room) {
             if (i > firstIndex) out += group(i)
             sliceBlocks(item.blocks, room - 2 * NODE_COST).mapIndexedTo(out) { k, piece ->
-                // Only blocks go in an item; anything else (no table reaches here) is shown as it is.
+                // Only blocks go in an item; a slice of a long table is shown as it is.
                 if (piece !is DisplayChunk.Blocks) piece else slice(i, listOf(item.copy(blocks = piece.blocks, continued = k > 0)))
             }
             firstIndex = i + 1

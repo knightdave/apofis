@@ -46,7 +46,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import pl.rycerz.apofis.R
-import pl.rycerz.apofis.ui.drawer.chatTitle
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 import pl.rycerz.apofis.ui.theme.EaseOutCubic
 import pl.rycerz.apofis.ui.theme.Motion
@@ -67,7 +66,10 @@ internal val TopFade = 24.dp
  */
 @Composable
 internal fun ChatTopBar(
-    state: ChatUiState,
+    title: String,
+    status: StatusLine,
+    host: String,
+    readOnly: Boolean,
     onOpenConnection: () -> Unit,
     onRetryLoad: () -> Unit,
     navigationIcon: @Composable () -> Unit,
@@ -100,7 +102,7 @@ internal fun ChatTopBar(
         ) {
             CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
                 navigationIcon()
-                Box(Modifier.weight(1f)) { Title(state, onOpenConnection, onRetryLoad) }
+                Box(Modifier.weight(1f)) { Title(title, status, host, readOnly, onOpenConnection, onRetryLoad) }
                 actions()
             }
         }
@@ -108,9 +110,9 @@ internal fun ChatTopBar(
 }
 
 @Composable
-private fun Title(state: ChatUiState, onOpenConnection: () -> Unit, onRetryLoad: () -> Unit) {
+private fun Title(title: String, status: StatusLine, host: String, readOnly: Boolean, onOpenConnection: () -> Unit, onRetryLoad: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val action = when (state.status) {
+    val action = when (status) {
         StatusLine.KEY_REJECTED -> stringResource(R.string.chat_status_open_connection) to onOpenConnection
         StatusLine.LOAD_FAILED -> stringResource(R.string.chat_load_retry) to onRetryLoad
         else -> null
@@ -124,7 +126,6 @@ private fun Title(state: ChatUiState, onOpenConnection: () -> Unit, onRetryLoad:
             .padding(horizontal = 4.dp),
         verticalArrangement = Arrangement.Center,
     ) {
-        val title = chatTitle(state.sessionKey, state.title, state.readOnly)
         AnimatedContent(
             title,
             transitionSpec = {
@@ -144,8 +145,8 @@ private fun Title(state: ChatUiState, onOpenConnection: () -> Unit, onRetryLoad:
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        val (icon, text, color) = when (state.status) {
-            StatusLine.IDLE -> if (state.readOnly) Triple(R.drawable.lucide_lock, stringResource(R.string.chat_read_only), ApofisTheme.colors.muted) else Triple(null, state.host, ApofisTheme.colors.muted)
+        val (icon, text, color) = when (status) {
+            StatusLine.IDLE -> if (readOnly) Triple(R.drawable.lucide_lock, stringResource(R.string.chat_read_only), ApofisTheme.colors.muted) else Triple(null, host, ApofisTheme.colors.muted)
             StatusLine.WORKING -> Triple(null, stringResource(R.string.chat_status_working), scheme.primary)
             StatusLine.QUEUED -> Triple(null, stringResource(R.string.chat_status_queued), scheme.primary)
             StatusLine.OFFLINE -> Triple(R.drawable.lucide_wifi_off, stringResource(R.string.chat_status_offline), scheme.error)

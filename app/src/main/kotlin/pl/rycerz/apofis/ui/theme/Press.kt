@@ -142,7 +142,8 @@ private class PressNode(private val source: InteractionSource, private val style
         if (focused) {
             val stroke = 2.dp.toPx()
             val color = style.ring.takeOrElse { currentValueOf(LocalFocusRing) }
-            inset(1.dp.toPx() + stroke / 2) { drawOutline(style.shape.createOutline(size, layoutDirection, this), color, style = Stroke(stroke)) }
+            val edge = 1.dp.toPx() + stroke / 2
+            if (size.minDimension > 2 * edge) inset(edge) { drawOutline(style.shape.createOutline(size, layoutDirection, this), color, style = Stroke(stroke)) }
         }
     }
 }

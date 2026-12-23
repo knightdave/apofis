@@ -1,6 +1,6 @@
 package pl.rycerz.apofis.chat
 
-import kotlinx.coroutines.CancellationException
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -8,53 +8,36 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import pl.rycerz.apofis.images.ImageLimits
+import pl.rycerz.apofis.run.AnswerResult
 import pl.rycerz.apofis.sync.SendTooLarge
 
 /**
- * What the composer of one chat shows. [draft] is the text field: user edits, a send taking it, a put back and a
- * command's clear change it.
- * While [sending], the field keeps the text being sent and takes no edits; it empties in the step that records the
- * text as stored.
- * [revision] changes with every change to [draft] that is not a user edit; an edit made on an older revision is
- * dropped. [unsent] is text a send could not store, shown apart until the user puts it back or discards it.
- * [images] are the draft's photos in pick order; [note] is the one note of this chat, the newest set.
- * [answer] is the answer to the clarify question displayed now: while it is set the field shows it and the draft's text
- * and photos wait, untouched, until the question settles. [closed]: the question whose answer was sent or expired; it
- * gets no new buffer while the live run still reports it (until another question, or none, is observed).
+ * What the composer of one chat shows. The field shows [answer] while a clarify question waits for one, else [draft]
+ * with [images], its photos in pick order. While [sending], what the field shows is being stored or posted and takes no
+ * edit. [unsent] is text a send could not store, or an answer whose question went, shown apart until the user puts it
+ * back or discards it. [note] is the newest note of this chat. [answered]: the question whose answer was taken or
+ * refused; it gets no new answer while the live run still reports it.
  */
 data class ComposerState(
     val draft: String = "",
+    val images: List<DraftImage> = emptyList(),
     val sending: Boolean = false,
     val unsent: UnsentText? = null,
-    val revision: Long = 0,
-    val images: List<DraftImage> = emptyList(),
     val note: ComposerNote? = null,
     val answer: Answer? = null,
-    val closed: Shown? = null,
+    val answered: Question? = null,
 )
 
-/**
- * The answer buffer of exactly one clarify request ([runId], [requestId], [generation]). [sending]: claimed and being
- * posted; it takes no edits and only its own settle ends it. [expired]: the question went while the buffer held text
- * that the unsent notice could not take; it stays in the field until the user empties it.
- */
-data class Answer(val runId: String, val requestId: String, val generation: Long, val text: String, val expired: Boolean = false, val sending: Boolean = false)
+/** A clarify question of a run, by its ids: a new execution generation is a different question. */
+data class Question(val runId: String, val requestId: String, val generation: Long)
 
-private fun Answer.owns(runId: String?, requestId: String?, generation: Long) =
-    this.runId == runId && this.requestId == requestId && this.generation == generation
-
-/** The clarify request a live run displays ([requestId] null: none). */
-data class Shown(val runId: String?, val requestId: String?, val generation: Long)
-
-/**
- * How an answer's claim ended: [EXPIRED] the question was gone or changed, [UNCLEAR] anything else. [STORED]: a /queue
- * or /steer typed in the field was stored; it did not answer the question, whose buffer is emptied and kept.
- */
-enum class AnswerSettle { SENT, EXPIRED, UNCLEAR, STORED }
+/** The answer typed to [question]. */
+data class Answer(val question: Question, val text: String)
 
 /** A draft photo: [digest] null while it is processing, then its file in the image store, or [failed]. */
 data class DraftImage(val id: Long, val digest: String?, val failed: Boolean = false) {
@@ -77,259 +60,142 @@ enum class NoteKind {
     FAST_OFF, TEMPORARY_NOT_DELETED,
 }
 
-private fun ComposerState.idle() = draft.isEmpty() && !sending && unsent == null && images.isEmpty() && note == null && answer == null && closed == null
-
 /** Given to a send's store: [stored] says the text is durably accepted, so the field may empty now. */
 fun interface Stored {
     fun stored()
 }
 
-/** A deleted chat whose send is still in flight: no edit applies to it. */
-private val GONE = ComposerState(revision = -1)
-
 /**
- * [rested]: the revision of an idle chat, kept so the empty field the UI drew stays valid. A chat in neither map gets
- * a fresh revision when it is first observed or changed, so no revision of an earlier life of its key applies again.
- * [gone]: deleted chats whose send is still in flight; each is forgotten when that send ends. [counter] issues
- * revisions and entry ids, only ever increasing. [generation] changes when everything is cleared: a send of an older
- * generation changes nothing when it ends.
- */
-private data class Book(
-    val entries: Map<String, ComposerState> = emptyMap(),
-    val rested: Map<String, Long> = emptyMap(),
-    val gone: Set<String> = emptySet(),
-    val counter: Long = 0,
-    val generation: Long = 0,
-) {
-    fun protectedKeys(): Set<String> = java.util.Collections.unmodifiableSet(if (gone.isEmpty()) entries.keys else entries.keys + gone)
-
-    fun of(sessionKey: String): ComposerState? = entries[sessionKey] ?: rested[sessionKey]?.let { ComposerState(revision = it) }
-}
-
-/**
- * The composer of every chat of the cached server, by session key: the draft, the send being stored and text that
- * could not be stored. One per app, like the cache: emptied only together with the cached tables ([clear]). Sends run
- * in [scope]. Only entries with something to show are kept, so an idle chat takes only its revision, and text is never
- * evicted. Not kept across process death.
+ * The composer of every chat of the cached server, by session key: the draft, the answer, the send being stored and text
+ * that could not be stored. One per app, like the cache: emptied only together with the cached tables ([clear]). Sends
+ * run in [scope]. Only chats that hold something are kept, and their text is never evicted. Not kept across process death.
  */
 class Composer(private val scope: CoroutineScope) {
-    private val book = MutableStateFlow(Book())
+    private val chats = MutableStateFlow(emptyMap<String, ComposerState>())
+    private val ids = AtomicLong() // of photos and unsent entries
+    private val job: Job get() = scope.coroutineContext.job
 
-    /** A chat without a record (new, removed, pruned or cleared) is given a fresh revision as soon as it is observed. */
-    fun state(sessionKey: String): Flow<ComposerState> = book.map { it.of(sessionKey) ?: current(sessionKey) }.distinctUntilChanged()
+    fun state(sessionKey: String): Flow<ComposerState> = chats.map { it[sessionKey] ?: ComposerState() }.distinctUntilChanged()
 
-    fun current(sessionKey: String): ComposerState {
-        book.update { b ->
-            if (b.of(sessionKey) != null || sessionKey in b.gone) b else b.copy(rested = b.rested + (sessionKey to b.counter + 1), counter = b.counter + 1)
-        }
-        return book.value.of(sessionKey) ?: GONE
-    }
+    fun current(sessionKey: String): ComposerState = chats.value[sessionKey] ?: ComposerState()
 
-    /** Keys this composer remembers, deleted chats with a send in flight included; for tests. */
-    internal val keys: Set<String> get() = book.value.let { it.entries.keys + it.gone }
+    /** Chats that hold something: New chat never reuses one, the drawer never leaves one out. */
+    val protectedKeys: Flow<Set<String>> = chats.map { it.keys }.distinctUntilChanged()
 
-    /**
-     * Chats whose composer holds something (an entry: a draft, also whitespace; a send; unsent text or photos; a photo in
-     * any state; a note; an answer, blank, sending or closed) or whose deleted send is still in flight. New chat
-     * never reuses one; the drawer never leaves one out. Derived from the one [book]; a rested revision alone is idle.
-     * Each value is a read-only wrapper: no consumer can remove a draft through it.
-     */
-    val protectedKeys: Flow<Set<String>> =
-        book.map { it.protectedKeys() }.distinctUntilChanged()
+    fun isProtected(sessionKey: String): Boolean = sessionKey in chats.value
 
-    /** [protectedKeys] for one chat, now, from the same [book]; writes nothing (no record, revision or entry is made). */
-    fun isProtected(sessionKey: String): Boolean = book.value.let { sessionKey in it.entries || sessionKey in it.gone }
-
-    /** The scope's job; for tests. */
-    internal val job: Job get() = scope.coroutineContext.job
-
-    /** A user edit on the field drawn from [basedOnRevision]; dropped when the draft was changed otherwise since. */
-    fun edit(sessionKey: String, text: String, basedOnRevision: Long) =
-        change(sessionKey) { s, _ -> if (s.revision == basedOnRevision && !s.sending) s.copy(draft = text) else s }
-
-    /**
-     * A user edit of the answer buffer of that request, drawn from [basedOnRevision]; dropped when the buffer is another
-     * request's, is being sent, or changed otherwise since. An expired buffer emptied this way goes, so the draft returns.
-     */
-    fun editAnswer(sessionKey: String, runId: String, requestId: String, generation: Long, text: String, basedOnRevision: Long) =
-        change(sessionKey) { s, tick ->
-            val a = s.answer
-            when {
-                s.revision != basedOnRevision || a == null || !a.owns(runId, requestId, generation) || a.sending -> s
-                a.expired && text.isEmpty() -> s.copy(answer = null, revision = tick)
-                else -> s.copy(answer = a.copy(text = text))
-            }
-        }
-
-    /**
-     * A command typed in the field ran: empties the line it ran from (the answer buffer when one is shown, else the
-     * draft) on a fresh revision, so a submit drawn from that line takes nothing afterwards. Only while the line still
-     * holds [text] at [revision] and is not being sent; anything else changes nothing. The note and photos stay. An
-     * expired answer emptied this way goes, as when the user empties it.
-     */
-    fun clearCommand(sessionKey: String, text: String, revision: Long) = book.update { b ->
-        val s = b.entries[sessionKey]
-        if (sessionKey in b.gone || s == null || s.revision != revision) return@update b
+    /** A user edit of the field, made on the text [was]: dropped when the field holds another text by now. */
+    fun edit(sessionKey: String, was: String, text: String) = change(sessionKey) { s ->
         val a = s.answer
         when {
-            a != null -> if (a.sending || a.text != text) b else b.with(sessionKey) { st, tick -> st.copy(answer = if (a.expired) null else a.copy(text = ""), revision = tick) }
-            s.sending || s.draft != text -> b
-            else -> b.with(sessionKey) { st, tick -> st.copy(draft = "", revision = tick) }
+            s.sending || was != (a?.text ?: s.draft) -> s
+            a != null -> s.copy(answer = a.copy(text = text))
+            else -> s.copy(draft = text)
         }
     }
 
-    /**
-     * Claims the answer buffer of exactly that request for one post: returns [choice] when given (the field is not
-     * changed), else the buffer's text when not blank; null, with nothing changed, when the buffer is another request's,
-     * is being sent or expired. Only [settleAnswer] ends the claim.
-     */
-    fun claimAnswer(sessionKey: String, runId: String, requestId: String, generation: Long, choice: String? = null): String? {
+    /** Claims the answer to [question] for one post: [choice], else the typed text; null when nothing is to be posted. */
+    fun claimAnswer(sessionKey: String, question: Question, choice: String? = null): String? {
         var text: String? = null
-        book.update { b ->
-            text = null
-            val a = b.entries[sessionKey]?.answer
-            if (sessionKey in b.gone || a == null || !a.owns(runId, requestId, generation) || a.sending || a.expired) return@update b
-            text = choice ?: a.text.takeIf { it.isNotBlank() } ?: return@update b
-            b.with(sessionKey) { s, tick -> s.copy(answer = a.copy(sending = true), revision = tick) }
+        change(sessionKey) { s ->
+            val a = s.answer
+            text = if (s.sending || a?.question != question) null else choice ?: a.text.takeIf { it.isNotBlank() }
+            if (text == null) s else s.copy(sending = true)
         }
         return text
     }
 
     /**
-     * Ends the claim of that request's buffer, once, and in the same step takes up the question [shown] reads as
-     * displayed now (null: not known, the connection is closed; then the settle alone applies). [AnswerSettle.SENT]
-     * clears the buffer and [AnswerSettle.EXPIRED] expires it, both closing that question; [AnswerSettle.UNCLEAR] makes
-     * it editable again; [AnswerSettle.STORED] empties and unlocks it. [note] is set with it. The ids are the token:
-     * anything else (no such buffer being sent, a removed or cleared chat) changes nothing.
+     * Ends that claim. A null [result] (unclear whether it arrived) leaves the text to be sent again. Otherwise the
+     * question gets no new answer, and a text that was not taken moves to the unsent text.
      */
-    fun settleAnswer(
-        sessionKey: String, runId: String, requestId: String, generation: Long, result: AnswerSettle,
-        shown: () -> Shown?, note: ComposerNote? = null,
-    ) = book.update { b ->
-        val a = b.entries[sessionKey]?.answer
-        if (sessionKey in b.gone || a == null || !a.owns(runId, requestId, generation) || !a.sending) return@update b
-        val now = shown()
-        b.with(sessionKey) { s, tick ->
-            val closed = Shown(runId, requestId, generation)
-            val settled = when (result) {
-                AnswerSettle.SENT -> s.copy(answer = null, closed = closed, revision = tick)
-                AnswerSettle.EXPIRED -> s.copy(answer = a.copy(sending = false), closed = closed).expire(tick)
-                AnswerSettle.UNCLEAR -> s.copy(answer = a.copy(sending = false), revision = tick)
-                AnswerSettle.STORED -> s.copy(answer = a.copy(text = "", sending = false), revision = tick)
-            }.let { if (note != null) it.copy(note = note) else it }
-            if (now == null) settled else settled.observed(now, tick)
+    fun settleAnswer(sessionKey: String, question: Question, result: AnswerResult?) = change(sessionKey) { s ->
+        if (!s.sending || s.answer?.question != question) return@change s
+        val open = s.copy(sending = false)
+        when (result) {
+            null -> open
+            AnswerResult.SENT -> open.copy(answer = null, answered = question)
+            AnswerResult.GONE, AnswerResult.CHANGED -> open.answerToUnsent().copy(answered = question)
         }
     }
 
     /**
-     * The clarify request displayed now in the chat's live run (null [requestId]: none), applied only while [live] (read
-     * inside the update, like [addImages]'s): an observation of a closed connection changes nothing. See [observed].
+     * The live run displays [question] now (null: none); nothing happens once [live] is false. An answer to another
+     * question moves to the unsent text and [question] gets an empty one. Nothing happens while the chat is sending
+     * either: the caller tells again when that ends.
      */
-    fun showQuestion(sessionKey: String, runId: String?, requestId: String?, generation: Long, live: () -> Boolean = { true }) = book.update { b ->
-        if (sessionKey in b.gone || !live()) return@update b
-        val s = b.of(sessionKey)
-        val next = (s ?: ComposerState(revision = b.counter + 1)).observed(Shown(runId, requestId, generation), b.counter + 1)
-        if (next == s || s == null && next.idle()) b else b.with(sessionKey) { _, _ -> next }
-    }
-
-    /**
-     * The question [shown] is displayed now. Another question, or none, forgets [ComposerState.closed]. A buffer being
-     * sent waits for its own settle; an expired one stays as it is. Any other buffer of another request is dropped when
-     * blank and expired otherwise; then, with no buffer left, the displayed request gets an empty one, unless it is the
-     * closed question.
-     */
-    private fun ComposerState.observed(shown: Shown, tick: Long): ComposerState {
-        var s = if (closed != null && closed != shown) copy(closed = null) else this
-        val a = s.answer
-        if (a != null) {
-            if (a.sending || a.expired || a.owns(shown.runId, shown.requestId, shown.generation)) return s
-            s = s.expire(tick)
-            if (s.answer != null) return s
-        }
-        val runId = shown.runId ?: return s
-        val requestId = shown.requestId ?: return s
-        if (s.closed == shown) return s
-        return s.copy(answer = Answer(runId, requestId, shown.generation, ""), revision = tick)
-    }
-
-    /**
-     * The answer buffer's question is gone: a blank buffer goes; text moves to an empty unsent notice, or stays in the
-     * field marked expired when the notice holds something. Never joined to the draft or to other unsent text.
-     */
-    private fun ComposerState.expire(tick: Long): ComposerState {
-        val a = answer ?: return this
-        return when {
-            a.text.isBlank() -> copy(answer = null, revision = tick)
-            unsent == null -> copy(answer = null, unsent = UnsentText(tick, a.text, ComposeError.ANSWER_EXPIRED), revision = tick)
-            else -> copy(answer = a.copy(expired = true), revision = tick)
+    fun showQuestion(sessionKey: String, question: Question?, live: () -> Boolean = { true }) = chats.update { all ->
+        if (!live()) return@update all // read inside the update: a clear that lands first makes it retry and see it
+        all.with(sessionKey) { s ->
+            if (s.sending || question != null && s.answer?.question == question) return@with s
+            val answered = s.answered?.takeIf { it == question }
+            s.answerToUnsent().copy(answer = question?.takeIf { it != answered }?.let { Answer(it, "") }, answered = answered)
         }
     }
 
-    /**
-     * Sends the draft and its ready images with [store] unless a send of this chat is in flight (then null): [store] gets
-     * the text and their digests (failed photos are left out). Nothing starts while a photo is processing, or when the
-     * text is blank and no photo is ready. The field keeps showing the text until it is stored: [store] calls
-     * [Stored.stored] once the text is durably accepted (or simply returns), and only then the field empties. [store]
-     * must throw only when nothing was stored: the text then leaves the field for [ComposerState.unsent], joined after any
-     * earlier unsent text with a blank line. Cancellation ([clear]) lets it go. [SendTooLarge] keeps the draft as it is
-     * and sets the note [NoteKind.IMAGES_TOO_LARGE]. The photos leave the draft with the text: into
-     * [ComposerState.unsent] with it when the store fails. Starting a send clears the note.
-     */
-    fun sendWithImages(sessionKey: String, store: suspend Stored.(String, List<String>) -> Unit): Job? =
-        start(sessionKey, { s -> s.images.none { it.processing } }, store)
+    private fun ComposerState.answerToUnsent(): ComposerState {
+        val text = answer?.text.orEmpty()
+        return copy(answer = null, unsent = if (text.isBlank()) unsent else joined(text, emptyList(), ComposeError.ANSWER_EXPIRED))
+    }
 
-    private fun start(sessionKey: String, allowed: (ComposerState) -> Boolean, store: suspend Stored.(String, List<String>) -> Unit): Job? {
-        var text: String? = null
-        var claimed: List<DraftImage> = emptyList() // every photo of the draft now, failed ones included: they leave with the send
-        var generation = 0L
-        book.update { b ->
-            generation = b.generation
-            text = null
-            if (sessionKey in b.gone) return@update b
-            b.with(sessionKey) { s, tick ->
-                claimed = s.images
-                // More photos than one message may carry (put back onto a draft): refused until some are removed.
-                if (!s.sending && allowed(s) && s.images.count { it.digest != null } > ImageLimits.MAX_IMAGES) {
-                    return@with s.copy(note = ComposerNote(NoteKind.IMAGES_LIMIT))
-                }
-                text = s.draft.takeIf { !s.sending && allowed(s) && (it.isNotBlank() || s.images.any { i -> i.digest != null }) }
-                if (text == null) s else s.copy(sending = true, revision = tick, note = null) // the field drawn before takes no edit
-            }
-        }
-        val claimedText = text ?: return null
-        val digests = claimed.mapNotNull { it.digest }
-        val ids = claimed.mapTo(HashSet()) { it.id }
-        var settled = false // guarded by the book's atomic updates below; set once
-        fun settle(failed: Boolean, tooLarge: Boolean = false) = book.update { b ->
+    /** A new unsent entry: the one there, then [text] after a blank line, and both entries' photos. */
+    private fun ComposerState.joined(text: String, images: List<String>, error: ComposeError) = UnsentText(
+        ids.incrementAndGet(), listOfNotNull(unsent?.text, text).filter { it.isNotBlank() }.joinToString("\n\n"), error,
+        unsent?.images.orEmpty() + images,
+    )
+
+    /**
+     * Stores what the field shows with [store], unless this chat is sending already: an answer's text (a /queue or /steer
+     * typed there), else the draft and its ready photos. Null when there is nothing to store or a photo is processing.
+     * What was sent leaves once [store] calls [Stored.stored], or returns. [store] must throw only when nothing was
+     * stored: an answer's text then stays, the draft and its photos move to [ComposerState.unsent]. [SendTooLarge] keeps
+     * the draft and sets [NoteKind.IMAGES_TOO_LARGE].
+     */
+    fun send(sessionKey: String, store: suspend Stored.(String, List<String>) -> Unit): Job? {
+        var taken: ComposerState? = null
+        change(sessionKey) { s ->
+            taken = null
+            val photos = if (s.answer == null) s.images else emptyList()
+            val ready = photos.count { it.digest != null }
             when {
-                settled -> b
-                b.generation != generation -> b // cleared meanwhile: nothing of it survives
-                sessionKey in b.gone -> b.copy(gone = b.gone - sessionKey) // deleted meanwhile: dropped
-                else -> b.with(sessionKey) { s, tick ->
-                    if (tooLarge) return@with s.copy(sending = false, revision = tick, note = ComposerNote(NoteKind.IMAGES_TOO_LARGE))
-                    val unsent = if (!failed) s.unsent else UnsentText(
-                        tick, listOfNotNull(s.unsent?.text, claimedText).filter { it.isNotBlank() }.joinToString("\n\n"),
-                        ComposeError.NOT_STORED, s.unsent?.images.orEmpty() + digests,
+                s.sending || photos.any { it.processing } -> s
+                // More photos than one message may carry (put back onto a draft): refused until some are removed.
+                ready > ImageLimits.MAX_IMAGES -> s.copy(note = ComposerNote(NoteKind.IMAGES_LIMIT))
+                (s.answer?.text ?: s.draft).isBlank() && ready == 0 -> s
+                else -> s.copy(sending = true, note = null).also { taken = s }
+            }
+        }
+        val sent = taken ?: return null
+        val answer = sent.answer
+        val text = answer?.text ?: sent.draft
+        val photos = if (answer == null) sent.images else emptyList() // failed ones included: they leave with the send
+        val digests = photos.mapNotNull { it.digest }
+        var open = true // the outcome applies once: a later send of this chat is not this one's to end
+        fun end(failure: Throwable?) {
+            change(sessionKey) { s ->
+                if (!open || !s.sending) return@change s // removed or cleared meanwhile: nothing comes back
+                val done = s.copy(sending = false)
+                when {
+                    failure is SendTooLarge -> done.copy(note = ComposerNote(NoteKind.IMAGES_TOO_LARGE))
+                    answer != null -> if (failure == null) done.copy(answer = answer.copy(text = "")) else done
+                    else -> done.copy(
+                        draft = "",
+                        images = s.images.filterNot { i -> photos.any { it.id == i.id } }, // photos added meanwhile stay
+                        unsent = if (failure == null) s.unsent else s.joined(text, digests, ComposeError.NOT_STORED),
                     )
-                    // Photos added while it was stored stay in the draft.
-                    s.copy(draft = "", sending = false, unsent = unsent, revision = tick, images = s.images.filterNot { it.id in ids })
                 }
             }
-        }.also { settled = true }
+            open = false
+        }
         return scope.launch {
-            var failed = false
-            var tooLarge = false
-            try {
-                Stored { settle(failed = false) }.store(claimedText, digests)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: SendTooLarge) {
-                tooLarge = true
-            } catch (_: Exception) {
-                failed = true
-            } finally {
-                settle(failed, tooLarge)
+            val failure = try {
+                Stored { end(null) }.store(text, digests)
+                null
+            } catch (e: Throwable) { // an OutOfMemoryError too must not leave the chat locked
+                e
             }
+            ensureActive() // cleared meanwhile: nothing of this send is touched
+            end(failure)
         }
     }
 
@@ -338,27 +204,26 @@ class Composer(private val scope: CoroutineScope) {
      * order. When some did not fit, the note [NoteKind.IMAGES_LIMIT] is set. Nothing is added once [live] is false.
      */
     fun addImages(sessionKey: String, count: Int, live: () -> Boolean = { true }): List<Long> {
-        var ids: List<Long> = emptyList()
-        book.update { b ->
-            ids = emptyList()
-            // [live] is read inside the update: a clear that lands first makes it retry and see the closed connection.
-            if (sessionKey in b.gone || count <= 0 || !live()) return@update b
-            val fits = (ImageLimits.MAX_IMAGES - (b.of(sessionKey)?.images?.size ?: 0)).coerceIn(0, count)
-            ids = List(fits) { b.counter + 1 + it }
-            b.copy(counter = b.counter + fits).with(sessionKey) { s, _ ->
-                s.copy(images = s.images + ids.map { DraftImage(it, null) }, note = if (fits < count) ComposerNote(NoteKind.IMAGES_LIMIT) else s.note)
+        var added: List<Long> = emptyList()
+        chats.update { all ->
+            added = emptyList()
+            if (count <= 0 || !live()) return@update all // read inside the update, as in [showQuestion]
+            all.with(sessionKey) { s ->
+                val fits = (ImageLimits.MAX_IMAGES - s.images.size).coerceIn(0, count)
+                added = List(fits) { ids.incrementAndGet() }
+                s.copy(images = s.images + added.map { DraftImage(it, null) }, note = if (fits < count) ComposerNote(NoteKind.IMAGES_LIMIT) else s.note)
             }
         }
-        return ids
+        return added
     }
 
     /**
      * Sets the processing photo [id], under whichever chat holds it: ready with [digest], or failed when null (with the
      * note [NoteKind.IMAGE_FAILED]). A photo no longer processing, removed or cleared is left alone.
      */
-    fun setImage(id: Long, digest: String?) = book.update { b ->
-        val key = b.entries.entries.firstOrNull { (_, s) -> s.images.any { it.id == id && it.processing } }?.key ?: return@update b
-        b.with(key) { s, _ ->
+    fun setImage(id: Long, digest: String?) = chats.update { all ->
+        val key = all.entries.firstOrNull { (_, s) -> s.images.any { it.id == id && it.processing } }?.key ?: return@update all
+        all.with(key) { s ->
             s.copy(
                 images = s.images.map { if (it.id == id) it.copy(digest = digest, failed = digest == null) else it },
                 note = if (digest == null) ComposerNote(NoteKind.IMAGE_FAILED) else s.note,
@@ -368,83 +233,62 @@ class Composer(private val scope: CoroutineScope) {
 
     /** Ignored while a send is in flight: its photos stay referenced until it is stored or fails, like the field. */
     fun removeImage(sessionKey: String, id: Long) =
-        change(sessionKey) { s, _ -> if (s.sending) s else s.copy(images = s.images.filterNot { it.id == id }) }
+        change(sessionKey) { s -> if (s.sending) s else s.copy(images = s.images.filterNot { it.id == id }) }
 
-    fun setNote(sessionKey: String, note: ComposerNote?) = change(sessionKey) { s, _ -> s.copy(note = note) }
+    fun setNote(sessionKey: String, note: ComposerNote?) = change(sessionKey) { it.copy(note = note) }
 
     /** Every digest the composer still needs: ready draft photos and unsent photos of every chat. */
-    fun referencedImages(): Set<String> = book.value.entries.values.flatMapTo(HashSet()) { s ->
+    fun referencedImages(): Set<String> = chats.value.values.flatMapTo(HashSet()) { s ->
         s.images.mapNotNull { it.digest } + s.unsent?.images.orEmpty()
     }
 
     /**
      * Puts the unsent text back: the unsent text, then a newline and the draft when neither is blank; its photos go
-     * before the draft's. Refused while the field shows an answer buffer, which hides the draft.
+     * before the draft's. Refused while the field shows an answer, which hides the draft.
      */
-    fun putBack(sessionKey: String) = book.update { b ->
-        val s = b.entries[sessionKey]
-        val unsent = s?.unsent?.takeIf { !s.sending && s.answer == null && sessionKey !in b.gone } ?: return@update b // the field holds a send in flight
-        val images = unsent.images.mapIndexed { i, d -> DraftImage(b.counter + 1 + i, d) }
-        b.copy(counter = b.counter + images.size).with(sessionKey) { _, tick ->
-            val draft = when {
-                unsent.text.isBlank() -> s.draft
-                s.draft.isBlank() -> unsent.text
-                else -> unsent.text + "\n" + s.draft
-            }
-            s.copy(draft = draft, unsent = null, revision = tick, images = images + s.images)
-        }
+    fun putBack(sessionKey: String) = change(sessionKey) { s ->
+        val unsent = s.unsent
+        if (unsent == null || s.sending || s.answer != null) return@change s
+        s.copy(
+            draft = listOf(unsent.text, s.draft).filter { it.isNotBlank() }.joinToString("\n"),
+            images = unsent.images.map { DraftImage(ids.incrementAndGet(), it) } + s.images,
+            unsent = null,
+        )
     }
 
-    /**
-     * Discards the unsent entry [id], the one the user agreed to discard; any other entry stays. An expired answer
-     * waiting in the field moves into the notice it frees.
-     */
-    fun discard(sessionKey: String, id: Long) = change(sessionKey) { s, tick ->
-        if (s.unsent?.id != id) s else s.copy(unsent = null).let { if (it.answer?.expired == true) it.expire(tick) else it }
-    }
+    /** Discards the unsent entry [id], the one the user agreed to discard; any other entry stays. */
+    fun discard(sessionKey: String, id: Long) = change(sessionKey) { s -> if (s.unsent?.id != id) s else s.copy(unsent = null) }
 
     /**
-     * Moves the composer of [from] to [to] (a chat made temporary or ordinary): draft, photos, note and unsent text, on a
-     * fresh revision, so an edit drawn before is dropped. False, with nothing changed, while a send of [from] is being
-     * stored or either key is a deleted chat with a send in flight.
+     * Moves the composer of [from] to [to], a new key (a chat made temporary or ordinary). False, with nothing changed,
+     * while [from] is sending.
      */
     fun move(from: String, to: String): Boolean {
         var moved = false
-        book.update { b ->
-            val entry = b.entries[from]
-            moved = from !in b.gone && to !in b.gone && entry?.sending != true
-            if (!moved) return@update b
-            val rest = b.copy(entries = b.entries - from, rested = b.rested - from - to)
-            if (entry == null) rest else rest.copy(entries = rest.entries + (to to entry.copy(revision = b.counter + 1)), counter = b.counter + 1)
+        chats.update { all ->
+            val s = all[from]
+            moved = s?.sending != true
+            if (!moved || s == null) all else all - from + (to to s)
         }
         return moved
     }
 
-    /** The chat was deleted with the user's confirmation: its entry goes, and a send failing later brings nothing back. */
-    fun remove(sessionKey: String) = book.update { b ->
-        val inFlight = b.entries[sessionKey]?.sending == true
-        b.copy(entries = b.entries - sessionKey, rested = b.rested - sessionKey, gone = if (inFlight) b.gone + sessionKey else b.gone)
-    }
+    /** The chat was deleted with the user's confirmation: what it holds goes, and a send ending later brings nothing back. */
+    fun remove(sessionKey: String) = chats.update { it - sessionKey }
 
     /** Waits for the sends in flight now. */
     internal suspend fun settle() = job.children.toList().joinAll()
 
-    /** The cached tables are being cleared: every entry goes and every send still in flight is cancelled. */
+    /** The cached tables are being cleared: everything goes and every send still in flight is cancelled. */
     internal fun clear() {
-        book.update { Book(counter = it.counter, generation = it.generation + 1) }
+        chats.value = emptyMap()
         job.children.forEach { it.cancel() }
     }
 
-    private fun change(sessionKey: String, f: (ComposerState, Long) -> ComposerState) = book.update { b ->
-        if (sessionKey in b.gone) b else b.with(sessionKey, f)
-    }
+    private fun change(sessionKey: String, f: (ComposerState) -> ComposerState) = chats.update { it.with(sessionKey, f) }
 
-    /** [f] gets the entry and a fresh number for a revision or id. */
-    private fun Book.with(sessionKey: String, f: (ComposerState, Long) -> ComposerState): Book {
-        val tick = counter + 1
-        val next = f(of(sessionKey) ?: ComposerState(revision = tick), tick) // no record: a revision no edit was based on
-        if (!next.idle()) return copy(entries = entries + (sessionKey to next), rested = rested - sessionKey, counter = tick)
-        // Idle: dropped, but on the revision it had, so an edit of the field drawn from it still applies.
-        return copy(entries = entries - sessionKey, rested = rested + (sessionKey to next.revision), counter = tick)
+    private fun Map<String, ComposerState>.with(sessionKey: String, f: (ComposerState) -> ComposerState): Map<String, ComposerState> {
+        val next = f(this[sessionKey] ?: ComposerState())
+        return if (next == ComposerState()) this - sessionKey else this + (sessionKey to next)
     }
 }

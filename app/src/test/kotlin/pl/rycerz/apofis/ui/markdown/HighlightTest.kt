@@ -5,7 +5,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import pl.rycerz.apofis.ui.PurpleSeed
-import pl.rycerz.apofis.ui.chat.parseBlocks
 import pl.rycerz.apofis.ui.theme.apofisColors
 import pl.rycerz.apofis.ui.theme.contrastRatio
 import pl.rycerz.apofis.ui.theme.deriveScheme
@@ -30,7 +29,7 @@ class HighlightTest {
             val base = seed?.let { if (dark) it.dark else it.light } ?: staticScheme(dark)
             val scheme = deriveScheme(base, dark, pageFor(base, dark, pure))
             val fill = apofisColors(scheme, dark).codeFill
-            val used = highlight(code, "kt", dark, fill, scheme.onSurface).spanStyles.map { it.item.color }.toSet()
+            val used = styled(tokens(code, Lang.KOTLIN)!!, syntaxColors(dark, fill, scheme.onSurface)).spanStyles.map { it.item.color }.toSet()
             assertEquals(4, used.size) // comment, keyword, string, number
             for (c in used) assertTrue("dark=$dark pure=$pure $c", contrastRatio(c, fill) >= 4.5)
         }
@@ -42,7 +41,7 @@ class HighlightTest {
             listOf(Lang.KOTLIN, Lang.SHELL, Lang.PYTHON, Lang.CPP, Lang.PYTHON, null, null),
             listOf("KT", "bash", "py", "c++", "python title=x.py", "brainfuck", "").map(::languageOf),
         )
-        fun label(info: String) = parseBlocks("```$info\ncode\n```\n").single().lang
+        fun label(info: String) = replyBlocks("```$info\ncode\n```\n").single().lang
         assertEquals("python", label("python title=x.py"))
         assertEquals("a".repeat(LANG_MAX), label("a".repeat(500_000)))
     }
@@ -54,6 +53,9 @@ class HighlightTest {
         assertEquals(listOf("'O\\'Brien'" to S, "echo" to K), marks("n=\$'O\\'Brien'; echo ok", Lang.SHELL))
         assertEquals(listOf("let" to K, "r\"C:\\\"" to S, "// c" to C), marks("let p = r\"C:\\\"; // c", Lang.RUST))
         assertEquals(listOf("if" to K, "return" to K, "true" to K), marks("if (/^https?:\\/\\//.test(url)) return true;", Lang.JAVASCRIPT))
+        assertEquals(listOf("var" to K, "r'C:\\'" to S, "// c" to C), marks("var p = r'C:\\'; // c", Lang.DART))
+        assertEquals(listOf("var" to K, "@\"C:\\\"" to S, "// c" to C), marks("var p = @\"C:\\\"; // c", Lang.CSHARP))
+        assertEquals(listOf("'\"'" to S, "// c" to C), marks("f::<'a>('\"'); // c", Lang.RUST))
         for (lang in Lang.entries) {
             val open = marks("x = \"open\nreturn 1", lang)
             assertTrue("$lang: an unclosed string ends at its line", ("1" to N) in open)

@@ -14,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
@@ -21,6 +22,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -51,6 +53,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import pl.rycerz.apofis.chat.DraftImage
+import pl.rycerz.apofis.chat.Question
 import pl.rycerz.apofis.api.PendingControl
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.ChatItem
@@ -107,7 +111,7 @@ class ChromeLayoutTest {
                 retried += idempotencyKey
             }
 
-            override fun onSendClick(): Boolean {
+            override fun onSendClick(steerRun: String?, asked: Question?): Boolean {
                 sendClicks++
                 return true
             }
@@ -134,7 +138,7 @@ class ChromeLayoutTest {
     }
 
     private fun chat(items: List<ChatItem>, status: StatusLine = StatusLine.IDLE, live: LiveReply? = null, title: String = "Largest files") =
-        ChatUiState("apofis-1", title, status, withLive(items, live) { FIXED_NOW }, if (live != null) ComposerMode.STOP else ComposerMode.SEND_DISABLED, "", "hermes.example", live)
+        ChatUiState("apofis-1", title, status, items, if (live != null) ComposerMode.STOP else ComposerMode.SEND_DISABLED, "", "hermes.example", live).withLive { FIXED_NOW }
 
     private fun withDraft(state: ChatUiState, lines: Int) = state.copy(composer = ComposerMode.SEND, draft = (1..lines).joinToString("\n") { "Draft line $it" })
 
@@ -253,25 +257,43 @@ class ChromeLayoutTest {
         assertTrue("$allow under the composer ${bottomAreaTop()}", allow.bottom <= bottomAreaTop())
     }
 
-    /** 360 dp landscape at font scale 2.0: with the keyboard the bar and the composer do not both fit, so the bar goes. */
+    /** 360 dp landscape at font scale 2.0: with the keyboard the window is low, so the bar goes. */
     @Test
     @Config(qualifiers = "w760dp-h360dp-land-xhdpi")
     fun landscapeWithTheKeyboardHidesTheBarAndKeepsTheComposer() {
         show(withDraft(chat(failed), 1), fontScale = 2f)
         insets(top = 48, ime = 480)
         assertFalse("Open chat list" in accessibilityTexts())
-        assertTrue(nodes(hasTestTag("chat.topbar")).none { it.layoutInfo.isPlaced })
+        assertTrue(nodes(hasTestTag("chat.topbar")).isEmpty())
         val send = bounds(hasTestTag("composer.send"))
         val keyboardTop = rule.onRoot().fetchSemanticsNode().size.height - 480
         assertTrue("a whole Send above the keyboard: $send", send.top >= 48f && send.height >= px(48) - 0.5f && send.bottom <= keyboardTop + 0.5f)
         tap(send)
         assertEquals(1, sendClicks)
+        val field = bounds(hasTestTag("composer.field"))
+        assertTrue("a line of text above the keyboard: $field", field.height >= px(48) - 0.5f && field.bottom <= keyboardTop + 0.5f)
+        shown = shown!!.copy(unsent = UnsentText(7, "Which of these can I safely delete?", ComposeError.NOT_STORED))
+        rule.waitForIdle()
+        rule.onNode(hasText("Put back") and hasClickAction()).performScrollTo().performClick() // the notes scroll to it
+        rule.waitForIdle()
+        assertEquals("Which of these can I safely delete?", shown!!.draft)
         insets(top = 48)
         tap(bounds(hasContentDescription("Open chat list")))
         assertEquals(1, drawerTaps)
     }
 
-    /** A 220 dp window after a failed send: the notice keeps its row and Put back returns the text. */
+    @Test
+    @Config(qualifiers = "w760dp-h360dp-land-xhdpi")
+    fun withoutABarNoTextRunsThroughTheStatusIcons() {
+        show(chat(listOf(AssistantReply("r1", emptyList(), "word ".repeat(600), FIXED_NOW)))) // lines without a gap
+        insets(top = 48, ime = 400)
+        val screen = rule.onRoot().captureToImage().toPixelMap()
+        val colours = { rows: IntRange -> (0 until screen.width).flatMap { x -> rows.map { y -> screen[x, y] } }.toSet().size }
+        assertTrue("text right below", colours(48..96) > 1)
+        assertEquals(1, colours(0..47))
+    }
+
+    /** A 220 dp window after a failed send: no title bar, and the notice keeps its row, whose Put back returns the text. */
     @Test
     @Config(qualifiers = "w360dp-h220dp-xhdpi")
     fun aShortWindowKeepsTheUnsentRow() {
@@ -279,12 +301,52 @@ class ChromeLayoutTest {
         show(chat(failed).copy(unsent = unsent))
         insets(top = 48)
         val putBack = rule.onNode(hasText("Put back") and hasClickAction()).fetchSemanticsNode().boundsInRoot
+        assertTrue(nodes(hasTestTag("chat.topbar")).isEmpty())
         assertTrue(
-            "$putBack between the bar and the field",
-            putBack.top >= barBottom() - 0.5f && putBack.height >= px(40) - 0.5f && putBack.bottom <= bounds(hasTestTag("composer.field")).top + 0.5f,
+            "$putBack between the status bar and the field",
+            putBack.top >= 48f - 0.5f && putBack.height >= px(40) - 0.5f && putBack.bottom <= bounds(hasTestTag("composer.field")).top + 0.5f,
         )
         tap(putBack)
         assertEquals(unsent.text, rule.onNode(hasTestTag("composer.field")).fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+    }
+
+    /** The first frame with the keyboard can draw before anything is recomposed: the composer keeps its room in it too. */
+    @Test
+    fun theKeyboardArrivingOverATallNoticeLeavesTheComposer() {
+        show(chat(failed).copy(unsent = UnsentText(7, "Which of these can I safely delete?", ComposeError.NOT_STORED)), fontScale = 2f)
+        insets(top = 48)
+        insets(top = 48, ime = 1280) // a 96 dp band, less than the notice alone is tall
+        val send = bounds(hasTestTag("composer.send"))
+        val keyboardTop = rule.onRoot().fetchSemanticsNode().size.height - 1280
+        assertTrue("a whole Send above the keyboard: $send", send.height >= px(48) - 0.5f && send.bottom <= keyboardTop + 0.5f)
+    }
+
+    /** On its side the keyboard can take the whole window: with no room at all nothing may fail, and everything is back after. */
+    @Test
+    @Config(qualifiers = "w760dp-h360dp-land-xhdpi")
+    fun aKeyboardOverTheWholeWindowIsSurvived() {
+        show(withDraft(chat(failed), 1))
+        insets(ime = 720)
+        insets()
+        assertTrue(bounds(hasTestTag("composer.send")).height >= px(48) - 0.5f)
+    }
+
+    /** As the keyboard takes the window: a photo is there whole (its Remove has 48 dp) or not at all, and Expand never lies over Send. */
+    @Test
+    fun aPhotoIsWholeOrAbsentAndExpandNeverCoversSend() {
+        show(withDraft(chat(failed), 3).copy(images = listOf(DraftImage(1, null, failed = true))))
+        val seen = HashSet<Boolean>()
+        for (ime in 0..1360 step 40) {
+            insets(ime = ime)
+            fun placed(m: SemanticsMatcher) = nodes(m).filter { it.layoutInfo.isPlaced }.map { it.unclipped() }
+            val field = placed(hasTestTag("composer.field")).single()
+            val photo = placed(hasContentDescription("Remove image"))
+            seen += photo.isNotEmpty()
+            assertTrue("$ime photo $photo field $field", photo.all { it.height >= px(48) - 0.5f && it.top >= -0.5f && it.bottom <= field.top + 0.5f })
+            val send = placed(hasTestTag("composer.send")).single()
+            assertTrue("$ime expand", placed(hasContentDescription("Expand the editor")).all { it.bottom <= send.top + 0.5f })
+        }
+        assertEquals("both seen", setOf(true, false), seen)
     }
 
     @Test

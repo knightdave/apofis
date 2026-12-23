@@ -283,11 +283,16 @@ class AppDriver {
     /** The node itself or its nearest clickable ancestor (Compose may keep an icon's label on the icon). */
     fun clickableOf(n: AccessibilityNodeInfo): AccessibilityNodeInfo? = if (n.isClickable) n else n.parent?.let(::clickableOf)
 
+    /** The node [find] returns within 10 s: that same node, never a second look at a screen that may just be changing. */
+    private fun awaitNode(what: String, find: () -> AccessibilityNodeInfo?): AccessibilityNodeInfo {
+        var node: AccessibilityNodeInfo? = null
+        waitFor(what, 10_000) { find().also { node = it } != null }
+        return node!!
+    }
+
     /** Taps the first enabled element showing [label] as its text or content description (or a child's), within 10 s. */
     fun click(label: String) {
-        fun find() = nodes { it.label() == label }.firstNotNullOfOrNull { n -> clickableOf(n)?.takeIf { it.isEnabled } }
-        waitFor("an enabled button \"$label\"", 10_000) { find() != null }
-        val target = find() ?: fail("No enabled button \"$label\". Screen: ${screen()}")
+        val target = awaitNode("an enabled button \"$label\"") { nodes { it.label() == label }.firstNotNullOfOrNull { n -> clickableOf(n)?.takeIf { it.isEnabled } } }
         val bounds = Rect().also(target::getBoundsInScreen)
         log("click \"$label\": ${target.className} $bounds")
         // A real tap at the element's centre (UI Automator injects it); the element was found by its label above.
@@ -301,10 +306,10 @@ class AppDriver {
      */
     fun paletteRow(word: String) {
         val row = Regex("/?${Regex.escape(word)}(\\P{L}.*)?", RegexOption.DOT_MATCHES_ALL)
-        fun find() = appRoots().flatMap { r -> nodesIn(r) { n -> n.label()?.let(row::matches) == true } }
-            .firstNotNullOfOrNull { n -> clickableOf(n)?.takeIf { it.isEnabled } }
-        waitFor("the palette row \"/$word\"", 10_000) { find() != null }
-        clickNode("the palette row \"/$word\"", find() ?: fail("No palette row \"/$word\""))
+        val target = awaitNode("the palette row \"/$word\"") {
+            appRoots().flatMap { r -> nodesIn(r) { n -> n.label()?.let(row::matches) == true } }.firstNotNullOfOrNull { n -> clickableOf(n)?.takeIf { it.isEnabled } }
+        }
+        clickNode("the palette row \"/$word\"", target)
     }
 
     /** Activates [node]'s own click action: it goes to that node, wherever a list has moved it meanwhile. */
@@ -318,9 +323,10 @@ class AppDriver {
      * accessibility action, so the click goes to that element and not to whatever is at its position.
      */
     fun clickTag(tag: String, desc: String) {
-        fun find() = nodes { n -> n.viewIdResourceName == tag && n.isEnabled && nodesIn(n) { it.contentDescription?.toString() == desc }.isNotEmpty() }.singleOrNull()
-        waitFor("an enabled \"$desc\" ($tag)", 10_000) { find() != null }
-        clickNode("\"$desc\" ($tag)", find() ?: fail("No enabled \"$desc\" ($tag). Screen: ${screen()}"))
+        val target = awaitNode("an enabled \"$desc\" ($tag)") {
+            nodes { n -> n.viewIdResourceName == tag && n.isEnabled && nodesIn(n) { it.contentDescription?.toString() == desc }.isNotEmpty() }.singleOrNull()
+        }
+        clickNode("\"$desc\" ($tag)", target)
     }
 
     /**

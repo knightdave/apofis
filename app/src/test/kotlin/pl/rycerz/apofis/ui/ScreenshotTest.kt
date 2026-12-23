@@ -26,7 +26,7 @@ import pl.rycerz.apofis.ui.drawer.groupSessions
 import androidx.compose.runtime.Composable
 import kotlinx.coroutines.test.runTest
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -63,6 +63,7 @@ import pl.rycerz.apofis.ui.theme.SeedSchemes
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import pl.rycerz.apofis.chat.Answer
+import pl.rycerz.apofis.chat.Question
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 
@@ -127,7 +128,7 @@ class ScreenshotTest {
         draft: String = "",
         live: LiveReply? = null,
         title: String = "Largest files",
-    ) = ChatUiState("apofis-1", title, status, withLive(items, live) { now }, composer, draft, "hermes.example", live)
+    ) = ChatUiState("apofis-1", title, status, items, composer, draft, "hermes.example", live).withLive { now }
 
     private fun live(text: String = "", steps: List<ToolStep> = emptyList(), status: String = "running", pending: PendingControl? = null) =
         LiveReply("run_1", status, text, steps, pending, Connection.LIVE)
@@ -206,7 +207,7 @@ class ScreenshotTest {
     private fun clarifyState(choices: List<String>) = chat(
         listOf(question), StatusLine.WORKING, ComposerMode.ANSWER,
         live = live(pending = PendingControl("clarify", "q_a", 3, null, "Which folder should I clean up first?", choices)),
-    ).copy(answer = Answer("run_1", "q_a", 3, ""))
+    ).copy(answer = Answer(Question("run_1", "q_a", 3), ""))
 
     // Three lines fit; the second label is cut at three lines with an ellipsis.
     private val THREE_LINES = "Move the old phone backups from the Downloads folder into the archive on the external drive, then"

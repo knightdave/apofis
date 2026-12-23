@@ -304,13 +304,11 @@ class AppContainer(
         }
     }
 
-    private val chatRequest = MutableStateFlow<Pair<Long, String>?>(null)
-
     /** A tapped chat as (epoch, key); the chat route of the connection with that epoch selects it, then [chatOpened]. */
-    val chatToOpen: StateFlow<Pair<Long, String>?> = chatRequest.asStateFlow()
+    internal val chatToOpen = MutableStateFlow<Pair<Long, String>?>(null)
 
     fun chatOpened(request: Pair<Long, String>) {
-        chatRequest.compareAndSet(request, null)
+        chatToOpen.compareAndSet(request, null)
     }
 
     /**
@@ -318,7 +316,7 @@ class AppContainer(
      * in the same step), and only then acknowledged, in one step; [opened] runs when a selection happened.
      */
     suspend fun consumeTaps(conn: Connected, select: suspend (key: String, current: () -> Boolean) -> Boolean, opened: () -> Unit) {
-        chatRequest.filterNotNull().collect { request ->
+        chatToOpen.filterNotNull().collect { request ->
             if (request.first != conn.generation) {
                 // Another connection's tap: left for that connection's drawer, unless this is the current connection,
                 // which proves it stale (an older epoch) and drops it.
@@ -342,7 +340,7 @@ class AppContainer(
         if (db.sessionDao().get(key)?.hidden != false) return false
         notifier.cancel(key, epoch)
         if (epoch() != epoch) return false // switched during the lookup; the route compares the epoch again anyway
-        chatRequest.value = epoch to key
+        chatToOpen.value = epoch to key
         return true
     }
 
@@ -409,7 +407,7 @@ class AppContainer(
             }
         }
         return open(token.selectedKey, { claimShare(token) }) { k ->
-            composer.edit(k, share.text, composer.current(k).revision)
+            composer.edit(k, composer.current(k).draft, share.text) // blank, but for a key pressed this moment
             composer.addImages(k, digests.size).zip(digests).forEach { (id, digest) -> composer.setImage(id, digest) }
             SHARE_NOTE_ORDER.firstOrNull { it in notes }?.let { composer.setNote(k, ComposerNote(it)) }
         } != null
@@ -533,7 +531,7 @@ class AppContainer(
                 notifier.switchEpoch {
                     commitOrThrow(cachePrefs.edit().putBoolean(SWITCH_MARKER, true).putLong(CONNECTION_EPOCH, epoch() + 1))
                 }
-                chatRequest.value = null
+                chatToOpen.value = null
                 afterSwitchMarker()
                 val fresh = cachePrefs.getString(CACHE_URL, null) != c.baseUrl
                 if (fresh) {

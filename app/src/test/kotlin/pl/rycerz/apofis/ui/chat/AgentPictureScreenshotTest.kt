@@ -1,8 +1,5 @@
 package pl.rycerz.apofis.ui.chat
 
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Paint
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
@@ -10,7 +7,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.dp
 import java.time.ZoneOffset
 import kotlinx.coroutines.flow.Flow
@@ -29,6 +26,7 @@ import pl.rycerz.apofis.ui.FIXED_NOW
 import pl.rycerz.apofis.ui.FIXED_TODAY
 import pl.rycerz.apofis.ui.image.LocalThumbCache
 import pl.rycerz.apofis.ui.image.ThumbCache
+import pl.rycerz.apofis.ui.picture
 import pl.rycerz.apofis.ui.shot
 
 /**
@@ -43,19 +41,6 @@ class AgentPictureScreenshotTest {
     val rule = createComposeRule()
 
     private val digest = "a".repeat(64)
-
-    /** Four colored quarters and a white diagonal, as the image goldens draw them. */
-    private fun picture(w: Int, h: Int): Bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { b ->
-        val canvas = Canvas(b)
-        val paint = Paint()
-        listOf(0xFF1E88E5, 0xFFE53935, 0xFF43A047, 0xFFFDD835).forEachIndexed { i, color ->
-            paint.color = color.toInt()
-            canvas.drawRect((i % 2) * w / 2f, (i / 2) * h / 2f, (i % 2 + 1) * w / 2f, (i / 2 + 1) * h / 2f, paint)
-        }
-        paint.color = android.graphics.Color.WHITE
-        paint.strokeWidth = h / 20f
-        canvas.drawLine(0f, 0f, w.toFloat(), h.toFloat(), paint)
-    }
 
     /** The chart is bound; the photo cannot be fetched (a status line and two buttons). */
     private val attachments = object : Attachments {

@@ -19,7 +19,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -66,7 +66,7 @@ class ControlBlockTest {
             CompositionLocalProvider(LocalAnswerClock provides { rule.mainClock.currentTime }, content = content)
         }
 
-    /** Past the answer guard: the request on screen has been seen. */
+    /** Past the double-tap interval: the request on screen has been seen. */
     private fun seen() = rule.mainClock.advanceTimeBy(400)
 
     @Test
@@ -152,6 +152,20 @@ class ControlBlockTest {
         rule.onNodeWithText("Allow once").performClick()
         advance(16)
         assertEquals(listOf(Triple("ctl_a", 1L, ApprovalChoice.ONCE), Triple("ctl_b", 1L, ApprovalChoice.ONCE)), choices)
+    }
+
+    @Test
+    fun aPressBegunTooEarlyAnswersNothingHoweverLateItIsLifted() {
+        rule.mainClock.autoAdvance = false
+        guarded({ PendingControl("approval", "ctl_a", 1, "rm a", null) })
+        advance(200)
+        rule.onNodeWithText("Allow once").performTouchInput { down(center) }
+        advance(300)
+        rule.onNodeWithText("Allow once").performTouchInput { up() }
+        advance(16)
+        assertTrue("$choices", choices.isEmpty())
+        rule.onNodeWithText("Allow once").performClick() // a fresh press
+        assertEquals(1, choices.size)
     }
 
     @Test

@@ -8,7 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -59,7 +59,7 @@ class AttachmentRowsTest {
         val text = "Here it is.\nMEDIA:$chart\nMEDIA:$pdf"
         val r = reply("r1", text, steps = listOf(step))
         val got = local(listOf(r))
-        val expected = listOf(StepsRow(r)) + replyRows("r1", text, closeFences = true) +
+        val expected = listOf(StepsRow(r)) + replyRows("r1", text, done = true, links = true) +
             listOf(AttachmentRow(r, 0, Attachment(chart, PICTURE)), AttachmentRow(r, 1, Attachment(pdf, FILE)), FooterRow(r))
         assertEquals(expected, got)
         assertEquals("duplicate keys crash the list", got.size, got.map { it.key }.toSet().size)
@@ -67,7 +67,7 @@ class AttachmentRowsTest {
 
     @Test
     fun liveItemGetsNoAttachmentRows() {
-        val live = local(listOf(reply("r5", "MEDIA:$chart", live = true)))
+        val live = ChatRows(ZoneId.of("UTC")).liveRows(reply("r5", "MEDIA:$chart", live = true), "MEDIA:$chart")
         assertTrue(live.none { it is AttachmentRow })
     }
 

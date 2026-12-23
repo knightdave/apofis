@@ -2,11 +2,9 @@ package pl.rycerz.apofis.ui.chat
 
 import android.graphics.Bitmap
 import androidx.annotation.StringRes
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -20,25 +18,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -47,10 +37,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pl.rycerz.apofis.R
@@ -69,11 +57,9 @@ import pl.rycerz.apofis.ui.image.LocalImageOpen
 import pl.rycerz.apofis.ui.image.LocalImageStore
 import pl.rycerz.apofis.ui.image.LocalThumbCache
 import pl.rycerz.apofis.ui.image.ViewerImage
-import pl.rycerz.apofis.ui.image.fitSize
 import pl.rycerz.apofis.ui.image.rememberDecoded
-import pl.rycerz.apofis.ui.markdown.COPY_NOTE_MS
-import pl.rycerz.apofis.ui.markdown.CopyResult
-import pl.rycerz.apofis.ui.markdown.copyText
+import pl.rycerz.apofis.ui.markdown.FittedPicture
+import pl.rycerz.apofis.ui.markdown.rememberCopier
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 
 /** The row's pixel cap: an ordinary chart or photo draws inline; a larger picture is the Large tile. */
@@ -165,8 +151,9 @@ private fun BoundTile(attachments: Attachments, replyKey: String, path: String, 
  */
 @Composable
 private fun PictureTile(bitmap: Bitmap, path: String, onOpen: (() -> Unit)?) {
-    val label = stringResource(R.string.attachment_image, path.substringAfterLast('/'))
-    BoxWithConstraints(
+    FittedPicture(
+        bitmap,
+        stringResource(R.string.attachment_image, path.substringAfterLast('/')),
         Modifier
             .padding(horizontal = 20.dp, vertical = 4.dp) // the reply prose inset, as the file tile
             .fillMaxWidth()
@@ -174,37 +161,19 @@ private fun PictureTile(bitmap: Bitmap, path: String, onOpen: (() -> Unit)?) {
             .clip(MaterialTheme.shapes.medium)
             .background(ApofisTheme.colors.thumbPlaceholder)
             .then(if (onOpen == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onOpen)),
-        contentAlignment = Alignment.Center,
-    ) {
-        val fitted = fitSize(bitmap.width, bitmap.height, Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat()))
-        Image(
-            remember(bitmap) { bitmap.asImageBitmap() },
-            label,
-            Modifier.size(with(LocalDensity.current) { DpSize(fitted.width.toDp(), fitted.height.toDp()) }),
-            contentScale = ContentScale.FillBounds,
-        )
-    }
+    )
 }
 
 private const val ROW_SIDE = 1024
 
 /**
  * A file tile at the text width: kind icon, the name (labelled `File: <name>`), a [status] line when given, Copy file
- * path, and Retry when [onRetry] is given. Both buttons pass the chat's gate at tap time, so a covered chat drops them.
- * Open picture, when [onOpen] is given, calls the viewer opener, which the chat screen gates itself.
+ * path, and Retry when [onRetry] is given; Open picture when [onOpen] is given.
  */
 @Composable
 private fun FileTile(path: String, @StringRes status: Int?, onOpen: (() -> Unit)? = null, onRetry: (() -> Unit)? = null) {
     val colors = ApofisTheme.colors
-    val gate = LocalChatGate.current
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-    var note by remember { mutableStateOf<CopyResult?>(null) }
-    var taps by remember { mutableIntStateOf(0) }
-    LaunchedEffect(taps) {
-        delay(COPY_NOTE_MS)
-        note = null
-    }
+    val copier = rememberCopier()
     val name = path.substringAfterLast('/')
     val label = stringResource(R.string.attachment_file, name)
     Row(
@@ -229,11 +198,11 @@ private fun FileTile(path: String, @StringRes status: Int?, onOpen: (() -> Unit)
             )
             if (status != null) Text(stringResource(status), style = MaterialTheme.typography.bodySmall, color = colors.muted)
             FlowRow { // wraps, so a narrow or large-text tile keeps every button reachable
-                SmallTextButton(R.string.attachment_copy_path, { gate { scope.launch { note = copyText(clipboard, path); taps++ } } })
-                if (onRetry != null) SmallTextButton(R.string.chat_retry, { gate(onRetry) })
+                SmallTextButton(R.string.attachment_copy_path, { copier.copy(path) })
+                if (onRetry != null) SmallTextButton(R.string.chat_retry, onRetry)
                 if (onOpen != null) SmallTextButton(R.string.attachment_open, onOpen)
             }
-            note?.let {
+            copier.note?.let {
                 Text(
                     stringResource(it.note),
                     Modifier.padding(start = 12.dp, end = 8.dp, bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },

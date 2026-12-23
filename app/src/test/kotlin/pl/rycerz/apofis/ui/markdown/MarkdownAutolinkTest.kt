@@ -2,8 +2,13 @@ package pl.rycerz.apofis.ui.markdown
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /** Bare addresses inside parsed Markdown: what becomes a link, and what never does. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [37])
 class MarkdownAutolinkTest {
     private val a = "https://a.example"
 
@@ -31,15 +36,12 @@ class MarkdownAutolinkTest {
     }
 
     @Test
-    fun noLinkInCodeHtmlPicturesOrTextThatWouldOpenSomethingElse() {
+    fun noLinkInCodeOrHtmlBlocksOrAcrossAStyle() {
         for (source in listOf(
             "`$a`",
             "<div>\n$a\n</div>",
-            "<b>see $a</b>",
-            "![see $a](x.png) now",
-            "[$a](javascript:alert(1))",
-            "[$a](relative)",
-            // markup splits the address: what is shown is not what would open
+            "[text](javascript:x)",
+            // markup splits the address: what is shown is not what was written
             "**$a**/path",
             "$a/_x_",
         )) {
@@ -47,6 +49,9 @@ class MarkdownAutolinkTest {
         }
         // a markup link keeps its own target, without a second link over it
         assertEquals(listOf(a to "https://c.d"), links("[$a](https://c.d)"))
+        // a refused link or picture shows its text, and an address there opens what it shows
+        assertEquals(listOf(a to a), links("[$a](javascript:x)"))
+        assertEquals(listOf(a to a), links("![see $a](x.png) now"))
     }
 
     @Test

@@ -63,26 +63,6 @@ internal const val USER_COLLAPSED_LINES = 9
 internal const val COLLAPSED_MAX_CHARS = 4000
 
 /**
- * What a collapsed bubble lays out: the first piece of at most [COLLAPSED_MAX_CHARS] ([graphemeCut] up), ended
- * before its tenth line break (one line more than shown, so the layout sees the overflow). CR, LF and CRLF are one
- * break each, and a cut before a break is a grapheme boundary.
- */
-internal fun collapsedPrefix(text: String): String {
-    val end = graphemeCut(text, 0, COLLAPSED_MAX_CHARS, up = true)
-    var lines = 0
-    var i = 0
-    while (i < end) {
-        val c = text[i]
-        if (c == '\n' || c == '\r') {
-            if (++lines == USER_COLLAPSED_LINES + 1) return text.substring(0, i)
-            if (c == '\r' && i + 1 < end && text[i + 1] == '\n') i++
-        }
-        i++
-    }
-    return text.substring(0, end)
-}
-
-/**
  * Right aligned, at most 75 % wide, tinted with primary, collapsed to [USER_COLLAPSED_LINES] lines with Show more.
  * Expanded, the existing in-row pager shows one bounded part at a time, with Previous part and Next part controls.
  * Show less returns to the collapsed excerpt. The full text is reachable without leaving this conversation row. A sent
@@ -97,14 +77,12 @@ internal fun UserBubble(
     message: UserMessage,
     onRetry: (String) -> Unit,
     onCancel: (UserMessage) -> Unit,
-    actions: RowActions,
-    initiallyExpanded: Boolean = false,
 ) {
     val scheme = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalAlignment = Alignment.End) {
-        var expanded by rememberSaveable(message.key) { mutableStateOf(initiallyExpanded) }
+        var expanded by rememberSaveable(message.key) { mutableStateOf(false) }
         val text = message.text
-        val prefix = remember(text) { collapsedPrefix(text) }
+        val prefix = remember(text) { text.substring(0, graphemeCut(text, 0, COLLAPSED_MAX_CHARS, up = true)) }
         // Decided by the latest layout, both ways (a wider window can make a long message fit).
         var long by remember(text) { mutableStateOf(prefix.length < text.length) }
         val queued = if (message.state == SendState.QUEUED) 0.7f else 1f // 0.7: the contrast floor
@@ -112,7 +90,7 @@ internal fun UserBubble(
             val open = LocalImageOpen.current
             val n = message.images.size
             FlowRow(
-                Modifier.fillMaxWidth().padding(bottom = if (hasText(text)) 8.dp else 0.dp).alpha(queued),
+                Modifier.fillMaxWidth().padding(bottom = if (text.isNotBlank()) 8.dp else 0.dp).alpha(queued),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -121,7 +99,7 @@ internal fun UserBubble(
                 }
             }
         }
-        if (hasText(text)) Box(Modifier.fillMaxWidth(0.75f), contentAlignment = Alignment.CenterEnd) {
+        if (text.isNotBlank()) Box(Modifier.fillMaxWidth(0.75f), contentAlignment = Alignment.CenterEnd) {
             if (expanded) {
                 PagedText(text, "user:${message.key}/text", scheme.onSurfaceVariant, charLimit = PAGE_CHARS, lineLimit = null) { part, partModifier ->
                     ConversationSelection {
@@ -156,7 +134,7 @@ internal fun UserBubble(
                 }
             }
         }
-        if (long && hasText(text)) { // a blank caption has no text box, so nothing to expand
+        if (long && text.isNotBlank()) { // a blank caption has no text box, so nothing to expand
             Row {
                 if (expanded) SmallTextButton(R.string.chat_show_less, { expanded = false })
                 if (!expanded) SmallTextButton(R.string.chat_show_more, { expanded = true })
@@ -165,7 +143,7 @@ internal fun UserBubble(
         if (message.shortened) Caption(R.string.chat_reply_shortened)
         if (message.steered && message.state == SendState.SENT) Caption(R.string.chat_steered) // delivered
         // Before the early return: ordinary stored bubbles have no idempotency key. Offset so the icons end at the bubble's edge.
-        if (message.state == SendState.SENT && hasText(text)) MessageActionRow(message, actions, Modifier.offset(x = 16.dp), alignEnd = true)
+        if (message.state == SendState.SENT && text.isNotBlank()) MessageActionRow(text, Modifier.offset(x = 16.dp), alignEnd = true)
         val key = message.idempotencyKey ?: return@Column
         when (message.state) {
             SendState.QUEUED -> Row(verticalAlignment = Alignment.CenterVertically) {

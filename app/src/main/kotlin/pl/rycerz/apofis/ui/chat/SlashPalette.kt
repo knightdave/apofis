@@ -25,7 +25,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import pl.rycerz.apofis.BuildConfig
 import pl.rycerz.apofis.R
 import pl.rycerz.apofis.chat.Command
 import pl.rycerz.apofis.chat.paletteMatches
@@ -37,16 +36,12 @@ internal const val PALETTE_TAG = "chat.palette"
 internal val PALETTE_DRAFT_MAX = 1 + Command.entries.maxOf { it.word.length }
 
 /** [paletteMatches], without matching a draft longer than [PALETTE_DRAFT_MAX] at all. */
-internal fun scanPalette(draft: String): List<Command> {
-    if (draft.length > PALETTE_DRAFT_MAX) return emptyList()
-    if (BuildConfig.DEBUG) ChromeProbe.paletteScans++
-    return paletteMatches(draft)
-}
+internal fun scanPalette(draft: String): List<Command> = if (draft.length > PALETTE_DRAFT_MAX) emptyList() else paletteMatches(draft)
 
 /**
  * The slash palette: one row per command in [matches], its word and its description ([modelLabel] on the /model row). A
- * tap runs a command without text ([onRun]) or fills one that takes text ([onFill]), with one selection feedback. The
- * palette fills the height it is given and scrolls inside it; the chat's bottom area decides that height. Each row is
+ * tap runs a command without text ([onRun]) or fills one that takes text ([onFill]), with one selection feedback. It
+ * scrolls inside the height it is given; the chat's bottom area limits that height. Each row is
  * keyed by its command, so a press begun on one row ends with that row when the matches change. [stopRun] is the run a
  * Stop row stops: that row is keyed by it, so a press begun for one run ends with that row when another is drawn.
  */

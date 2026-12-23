@@ -13,6 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import javax.crypto.KeyGenerator
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
@@ -165,9 +166,9 @@ class ImageGcTest {
     @Test
     fun gcKeepsUnsentImages() {
         val d = file(1)
-        c.composer.edit("apofis-s", "cap", c.composer.current("apofis-s").revision)
+        c.composer.edit("apofis-s", "", "cap")
         readyDraft("apofis-s", d)
-        wait { c.composer.sendWithImages("apofis-s") { _, _ -> throw IllegalStateException("not stored") }!!.join() }
+        wait { c.composer.send("apofis-s") { _, _ -> throw IllegalStateException("not stored") }!!.join() }
         wait { c.collectImages() }
         assertTrue(exists(d))
         c.composer.discard("apofis-s", c.composer.current("apofis-s").unsent!!.id)
@@ -179,12 +180,12 @@ class ImageGcTest {
     fun gcDuringSendStoreKeepsImage() {
         session("apofis-s")
         val d = file(1) // an eleven minute old draft photo
-        c.composer.edit("apofis-s", "look", c.composer.current("apofis-s").revision)
+        c.composer.edit("apofis-s", "", "look")
         readyDraft("apofis-s", d)
         val repo = c.connected()!!.repo
         c.beforeImageRows = {
             c.beforeImageRows = {}
-            c.composer.sendWithImages("apofis-s") { t, i -> repo.send("apofis-s", t, i, onStored = { stored() }) }!!.join()
+            c.composer.send("apofis-s") { t, i -> repo.send("apofis-s", t, i, onStored = { stored() }) }!!.join()
             assertEquals(emptyList<Any>(), c.composer.current("apofis-s").images) // the draft emptied after the row was stored
         }
         wait { c.collectImages() }
@@ -228,7 +229,7 @@ class ImageGcTest {
         readyDraft("apofis-s", drafted)
         wait { c.connect(Credentials("https://b.example/", "key-b")) }
         assertFalse(exists(drafted)) // a URL switch purges even what a ready draft references
-        assertEquals(emptySet<String>(), c.composer.keys)
+        assertEquals(emptySet<String>(), runBlocking { c.composer.protectedKeys.first() })
         assertFalse(exists(young))
         assertFalse(exists(future))
         assertEquals(emptyList<String>(), dir.list().orEmpty().toList())
@@ -243,8 +244,8 @@ class ImageGcTest {
         c.convertImage = { Encoded.Ok(if (it.lastPathSegment == "1") first else second) }
         val conn = c.connected()!!
         wait { conn.attachImages("apofis-s", listOf(Uri.parse("content://picker/1"), Uri.parse("content://picker/2")))!!.join() }
-        c.composer.edit("apofis-s", "two", c.composer.current("apofis-s").revision)
-        wait { c.composer.sendWithImages("apofis-s") { t, i -> conn.repo.send("apofis-s", t, i, onStored = { stored() }) }!!.join() }
+        c.composer.edit("apofis-s", c.composer.current("apofis-s").draft, "two")
+        wait { c.composer.send("apofis-s") { t, i -> conn.repo.send("apofis-s", t, i, onStored = { stored() }) }!!.join() }
         val runs = requests.filter { it.first == "POST /v1/runs" }
         assertEquals(1, runs.size)
         val body = runs.single().second

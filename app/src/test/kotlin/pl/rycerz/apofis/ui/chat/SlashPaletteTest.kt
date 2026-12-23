@@ -15,7 +15,7 @@ import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -38,6 +38,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import pl.rycerz.apofis.chat.Question
 import pl.rycerz.apofis.api.ChatModel
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.ChatItem
@@ -55,7 +56,7 @@ private val history: List<ChatItem> = (1..20).flatMap {
     listOf(UserMessage("u$it", "Question $it", steered = false, timestamp = FIXED_NOW), AssistantReply("a$it", emptyList(), "Answer $it", FIXED_NOW))
 }
 
-private fun state(draft: String) = ChatUiState("k", "Chat", StatusLine.IDLE, history, ComposerMode.SEND, draft, "hermes.example", draftRevision = 3)
+private fun state(draft: String) = ChatUiState("k", "Chat", StatusLine.IDLE, history, ComposerMode.SEND, draft, "hermes.example")
 
 /** A palette row by its visible word (a slash and the command word), merged into its clickable row. */
 private fun row(word: String) = hasText("/$word")
@@ -76,17 +77,17 @@ class SlashPaletteTest {
 
     /** The screen's actions over the real draft holder; [ui] follows it, as the view model's state does. */
     private val actions = object : ChatActions {
-        override fun onDraftChange(text: String, basedOnRevision: Long) {
-            holder.edit("k", text, basedOnRevision)
+        override fun onDraftChange(was: String, text: String) {
+            holder.edit("k", was, text)
             sync()
         }
 
-        override fun onCommand(command: Command, drawnRevision: Long, drawnRun: String?): Boolean {
+        override fun onCommand(command: Command, drawnRun: String?): Boolean {
             commands += command
             return true
         }
 
-        override fun onSendClick(): Boolean {
+        override fun onSendClick(steerRun: String?, asked: Question?): Boolean {
             sends++
             return true
         }
@@ -95,7 +96,9 @@ class SlashPaletteTest {
     @After
     fun stop() = scope.cancel()
 
-    private fun sync() = holder.current("k").let { ui = ui.copy(draft = it.draft, draftRevision = it.revision) }
+    private fun sync() {
+        ui = ui.copy(draft = holder.current("k").draft)
+    }
 
     private fun frames(n: Int = 5) = repeat(n) {
         Snapshot.sendApplyNotifications()
@@ -103,7 +106,7 @@ class SlashPaletteTest {
     }
 
     private fun host(draft: String) {
-        holder.edit("k", draft, holder.current("k").revision)
+        holder.edit("k", "", draft)
         sync()
         rule.mainClock.autoAdvance = false
         rule.setContent {
@@ -195,26 +198,41 @@ class SlashPaletteTest {
         assertEquals("axyb", holder.current("k").draft)
     }
 
+    /** The keyboard [px] high, in a window drawn edge to edge. */
+    private fun keyboard(px: Int) {
+        rule.runOnUiThread {
+            WindowCompat.setDecorFitsSystemWindows(rule.activity.window, false)
+            val i = WindowInsetsCompat.Builder().setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, px)).setVisible(WindowInsetsCompat.Type.ime(), px > 0).build()
+            ViewCompat.dispatchApplyWindowInsets(rule.activity.window.decorView, i)
+        }
+        frames()
+    }
+
     /** A short window with a keyboard: the palette gives way, the field and Send stay above the keyboard. */
     @Test
     @Config(qualifiers = "w360dp-h480dp-xhdpi")
     fun paletteFitsShortWindowWithIme() {
-        rule.runOnUiThread { WindowCompat.setDecorFitsSystemWindows(rule.activity.window, false) }
         host("/")
-        fun keyboard(px: Int) {
-            rule.runOnUiThread {
-                val i = WindowInsetsCompat.Builder()
-                    .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, px)).setVisible(WindowInsetsCompat.Type.ime(), px > 0)
-                    .build()
-                ViewCompat.dispatchApplyWindowInsets(rule.activity.window.decorView, i)
-            }
-            frames()
-        }
+        keyboard(0)
         val natural = bounds(palette).height
         keyboard(400)
         assertTrue("the palette shrank", bounds(palette).height < natural)
         assertTrue("above the field", bounds(palette).bottom <= bounds(hasTestTag(FIELD_TAG)).top)
         assertTrue("above the keyboard", bounds(hasTestTag(SEND_TAG)).let { it.bottom <= 960f - 400f + 0.5f && it.height >= 96f - 0.5f })
+    }
+
+    /** On its side with the keyboard there is little room: the list has a whole row at least, or it is not there. */
+    @Test
+    @Config(qualifiers = "w760dp-h360dp-land-xhdpi")
+    fun inALowWindowThePaletteIsUsableOrAbsent() {
+        host("/")
+        keyboard(420) // 150 dp are left
+        assertTrue("${bounds(palette)}", bounds(palette).height >= 96f - 0.5f)
+        tap(row("new"))
+        assertEquals(listOf(Command.NEW), commands)
+        keyboard(520) // 100 dp
+        assertTrue("no strip of a list", rule.onAllNodes(palette).fetchSemanticsNodes().none { it.layoutInfo.isPlaced })
+        assertTrue(bounds(hasTestTag(SEND_TAG)).height >= 96f - 0.5f)
     }
 }
 

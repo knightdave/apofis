@@ -8,7 +8,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -52,7 +52,7 @@ class PendingRevealTest {
 
     private fun state(pending: PendingControl?): ChatUiState {
         val live = LiveReply("run_1", "running", "", steps, pending, Connection.LIVE)
-        return ChatUiState("apofis-1", "Images", StatusLine.WORKING, withLive(history, live) { FIXED_NOW }, ComposerMode.STOP, "", "hermes.example", live)
+        return ChatUiState("apofis-1", "Images", StatusLine.WORKING, history, ComposerMode.STOP, "", "hermes.example", live).withLive { FIXED_NOW }
     }
 
     private fun approval(generation: Long) = PendingControl("approval", "ctl_1", generation, "rm -rf ~/old", null)
@@ -102,7 +102,7 @@ class PendingRevealTest {
         ui = state(approval(2)) // same request id, new generation: a new request
         frames()
         rule.onNodeWithText("Hermes wants to run a command").assertIsDisplayed()
-        frames(30) // past the answer guard
+        frames(30) // past the double-tap interval
         rule.onNodeWithText("Deny").performClick()
         frames(2)
         assertEquals(listOf(Triple("ctl_1", 2L, ApprovalChoice.DENY)), choices)

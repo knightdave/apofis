@@ -1,6 +1,5 @@
 package pl.rycerz.apofis.ui.chat
 
-import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -16,47 +15,32 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import androidx.room.Room
-import androidx.test.core.app.ApplicationProvider
 import java.time.ZoneOffset
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
-import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
-import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -70,24 +54,19 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import pl.rycerz.apofis.Connected
-import pl.rycerz.apofis.api.HermesApi
+import pl.rycerz.apofis.LocalChat
+import pl.rycerz.apofis.plansChat
+import pl.rycerz.apofis.send
 import pl.rycerz.apofis.api.PendingControl
 import org.json.JSONObject
 import pl.rycerz.apofis.chat.Answer
 import pl.rycerz.apofis.chat.ComposeError
-import pl.rycerz.apofis.chat.Composer
+import pl.rycerz.apofis.chat.Question
 import pl.rycerz.apofis.chat.UserMessage
 import pl.rycerz.apofis.db.ActiveRunEntity
-import pl.rycerz.apofis.db.AppDatabase
-import pl.rycerz.apofis.db.SessionEntity
 import pl.rycerz.apofis.run.Connection
 import pl.rycerz.apofis.run.LiveReply
-import pl.rycerz.apofis.run.RunFollower
-import pl.rycerz.apofis.settings.Credentials
 import pl.rycerz.apofis.settings.ThemeMode
-import pl.rycerz.apofis.sync.ChatRepository
-import pl.rycerz.apofis.sync.SendQueue
 import pl.rycerz.apofis.ui.FIXED_NOW
 import pl.rycerz.apofis.ui.FIXED_TODAY
 import pl.rycerz.apofis.ui.shot
@@ -110,15 +89,13 @@ class ClarifyComposerTest {
     @get:Rule
     val rule = createComposeRule()
 
-    private lateinit var server: MockWebServer
-    private lateinit var db: AppDatabase
-    private lateinit var connected: Connected
-    private lateinit var follower: RunFollower
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val routes = ConcurrentHashMap<String, (RecordedRequest) -> MockResponse>()
-    private val requests = CopyOnWriteArrayList<RecordedRequest>()
-    private val stores = CopyOnWriteArrayList<ViewModelStore>()
-    private val chats = CopyOnWriteArrayList<ChatViewModel>()
+    @get:Rule(order = 0)
+    val chat = LocalChat()
+    private val routes = chat.routes
+    private val requests = chat.requests
+    private val db get() = chat.db
+    private val connected get() = chat.connected
+    private val follower get() = chat.follower
     private val holds = CopyOnWriteArrayList<CompletableFuture<() -> MockResponse>>()
     private val frames = LinkedBlockingQueue<Pair<String, String?>>() // an event's body and the pending_controls from it on
     private val seq = AtomicLong(0)
@@ -130,40 +107,15 @@ class ClarifyComposerTest {
     @Before
     fun setUp() {
         rule.mainClock.autoAdvance = false
-        Dispatchers.setMain(UnconfinedTestDispatcher())
-        server = MockWebServer()
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                requests += request
-                return routes["${request.method} ${request.target.substringBefore('?')}"]?.invoke(request) ?: MockResponse.Builder().code(500).build()
-            }
-        }
-        server.start()
-        db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).allowMainThreadQueries().build()
-        val api = HermesApi(server.url("/").toString(), "secret-key")
-        lateinit var f: RunFollower
-        val queue = SendQueue(api, db, { s, r -> f.onRunStarted(s, r) }, System::currentTimeMillis, readImage = { ByteArray(10) }, imageSize = { 10L })
-        val repo = ChatRepository(api, db, System::currentTimeMillis, queue)
-        f = RunFollower(api, db, repo, scope, delayMs = { delay(minOf(it, 20L)) })
-        follower = f
-        val composer = Composer(CoroutineScope(SupervisorJob(scope.coroutineContext.job) + Dispatchers.IO))
-        connected = Connected(Credentials(server.url("/").toString(), "secret-key"), api, db, repo, queue, f, AtomicBoolean(true), scope, composer)
         routes["POST /v1/runs/$RUN/clarify"] = { onClarify(it) }
         routes["POST /v1/runs/$RUN/stop"] = json(200, """{"run_id":"$RUN","status":"stopping"}""")
     }
 
+    /** Before the rule ends the world: every held answer goes, and every open event stream ends its run. */
     @After
-    fun tearDown() {
+    fun release() {
         holds.forEach { it.complete { MockResponse.Builder().code(500).build() } }
         repeat(4) { frames.put("id: 999\ndata: {\"event\":\"run.completed\",\"seq\":999}\n\n" to null) }
-        val jobs = chats.map { it.viewModelScope.coroutineContext.job }
-        stores.forEach { it.clear() }
-        runBlocking { withTimeout(60_000) { jobs.joinAll() } }
-        follower.pauseAll()
-        runBlocking { withTimeout(60_000) { scope.coroutineContext.job.cancelAndJoin() } }
-        db.close()
-        server.close()
-        Dispatchers.resetMain()
     }
 
     // ---- the stand-in server ----
@@ -213,18 +165,15 @@ class ClarifyComposerTest {
 
     // ---- the chat ----
 
-    private fun vm(): ChatViewModel {
-        val store = ViewModelStore().also { stores += it }
-        return ViewModelProvider.create(store, viewModelFactory { initializer { ChatViewModel(KEY, connected) } })[ChatViewModel::class].also { chats += it }
-    }
+    private fun vm(): ChatViewModel = chat.model(ChatViewModel::class) { ChatViewModel(KEY, connected) }
 
     private fun composer() = connected.composer.current(KEY)
     private suspend fun rows() = db.pendingSendDao().rows(KEY)
 
-    /** A user edit drawn from the state now, as the screen makes it. */
-    private fun ChatViewModel.type(text: String) = onDraftChange(text, composer().revision)
+    /** A user edit of the field as it is now, as the screen makes it. */
+    private fun ChatViewModel.type(text: String) = onDraftChange(composer().let { it.answer?.text ?: it.draft }, text)
 
-    private fun draft(text: String) = connected.composer.edit(KEY, text, composer().revision)
+    private fun draft(text: String) = connected.composer.edit(KEY, composer().draft, text)
     private fun photo() = connected.composer.addImages(KEY, 1).single().also { connected.composer.setImage(it, digest(1)) }
 
     private suspend fun ChatViewModel.await(condition: (ChatUiState) -> Boolean): ChatUiState =
@@ -248,16 +197,14 @@ class ClarifyComposerTest {
     }
 
     /** A chat on this phone whose live run displays [pending], its view model showing the answer buffer. */
-    private suspend fun answering(pending: String = clarify(), before: () -> Unit = {}): ChatViewModel {
-        db.sessionDao().upsert(
-            SessionEntity(
-                key = KEY, currentId = KEY, lineageIds = "", title = "Plans", pinned = false, archived = false, startedAt = 1.0,
-                lastActiveAt = null, messageCount = 0, preview = null, stale = false, existsOnServer = false,
-            ),
-        )
+    private suspend fun answering(pending: String = clarify(), before: () -> Unit = {}): ChatViewModel =
+        chat(pending, before).also { it.await { s -> s.composer == ComposerMode.ANSWER } }
+
+    private suspend fun chat(pending: String, before: () -> Unit): ChatViewModel {
+        db.sessionDao().upsert(plansChat(KEY))
         before()
         run(pending)
-        return vm().also { it.await { s -> s.composer == ComposerMode.ANSWER } }
+        return vm()
     }
 
     // ---- the answer and its outcome ----
@@ -266,7 +213,7 @@ class ClarifyComposerTest {
     fun sendAnswersClarify() = runBlocking<Unit> {
         val vm = answering()
         vm.type("Downloads")
-        assertTrue(vm.onSendClick())
+        assertTrue(vm.send())
         vm.await { it.answer == null && it.live?.pending == null }
         val body = answers().single()
         assertTrue(body, body.contains("\"request_id\":\"q_a\"") && body.contains("\"execution_generation\":3") && body.contains("\"answer\":\"Downloads\""))
@@ -280,7 +227,7 @@ class ClarifyComposerTest {
         assertEquals("", vm.state.value.draft)
         assertTrue(vm.state.value.images.isEmpty())
         vm.type("Downloads")
-        assertTrue(vm.onSendClick())
+        assertTrue(vm.send())
         val back = vm.await { it.answer == null && it.live?.pending == null }
         assertEquals("my draft", back.draft)
         assertEquals(listOf(digest(1)), back.images.map { it.digest })
@@ -300,10 +247,10 @@ class ClarifyComposerTest {
         val vm = answering()
         vm.type("Downloads")
         val post = holdClarify()
-        assertTrue(vm.onSendClick())
-        assertFalse(vm.onSendClick())
+        assertTrue(vm.send())
+        assertFalse(vm.send())
         until { posts("/clarify").size == 1 }
-        assertFalse(vm.onSendClick())
+        assertFalse(vm.send())
         post.complete { pendingJson = ""; resolved() }
         vm.await { it.answer == null && it.live?.pending == null }
         assertEquals(1, posts("/clarify").size)
@@ -319,7 +266,7 @@ class ClarifyComposerTest {
         val vm = answering(before = { draft("my draft") })
         vm.type("Downloads")
         onClarify = { pendingJson = ""; response(code, """{"error":{"code":"$error"}}""") }
-        assertTrue(vm.onSendClick())
+        assertTrue(vm.send())
         val s = vm.await { it.answer == null && it.unsent != null }
         assertEquals("Downloads", s.unsent!!.text)
         assertEquals(ComposeError.ANSWER_EXPIRED, s.unsent!!.error)
@@ -327,35 +274,35 @@ class ClarifyComposerTest {
     }
 
     @Test
-    fun typedAnswerKeptWhenQuestionSettles() = runBlocking<Unit> {
-        val vm = answering(before = { draft("my draft") })
-        vm.type("Downloads")
-        show("")
-        val s = vm.await { it.answer == null && it.live?.pending == null }
-        assertEquals(ComposeError.ANSWER_EXPIRED, s.unsent?.error)
-        assertEquals("Downloads", s.unsent?.text)
-        assertEquals("my draft", s.draft)
-        assertTrue(posts("/clarify").isEmpty())
-    }
-
-    /** The notice already holds a failed send: the expired answer waits in the field, and emptying it brings the draft back. */
-    @Test
-    fun expiredAnswerDoesNotOverwriteUnsentText() = runBlocking<Unit> {
+    fun typedAnswerJoinsTheUnsentTextAlreadyThere() = runBlocking<Unit> {
         val vm = answering(before = {
             draft("lost words")
-            connected.composer.sendWithImages(KEY) { _, _ -> error("not stored") }
+            connected.composer.send(KEY) { _, _ -> error("not stored") }
             runBlocking { settled() }
             draft("later draft")
         })
-        val notice = composer().unsent!!
         vm.type("Desktop")
+        val drawn = vm.state.value.answer!!.question
         show("")
-        val s = vm.await { it.live?.pending == null && it.answer?.expired == true }
-        assertEquals(notice, s.unsent)
-        assertEquals("Desktop", s.draft)
-        assertFalse(vm.onSendClick())
-        vm.type("")
-        assertEquals("later draft", vm.await { it.answer == null }.draft)
+        val s = vm.await { it.live?.pending == null && it.answer == null }
+        assertFalse("Answer tapped on the field not yet redrawn", vm.onSendClick(RUN, drawn))
+        assertEquals("lost words\n\nDesktop", s.unsent?.text)
+        assertEquals("later draft", s.draft)
+        assertTrue(posts("/clarify").isEmpty())
+    }
+
+    @Test
+    fun aQuestionThatComesWhileADraftIsStoredGetsItsFieldAfterwards() = runBlocking<Unit> {
+        val stored = CompletableDeferred<Unit>()
+        val vm = chat(clarify()) {
+            draft("on its way")
+            connected.composer.send(KEY) { _, _ -> stored.await() }
+        }
+        val waiting = vm.await { it.live?.pending != null }
+        assertNull(waiting.answer)
+        assertEquals("on its way", waiting.draft)
+        stored.complete(Unit)
+        assertEquals("", vm.await { it.composer == ComposerMode.ANSWER }.draft)
     }
 
     @Test
@@ -363,13 +310,13 @@ class ClarifyComposerTest {
         val vm = answering()
         vm.type("Downloads")
         onClarify = json(500, """{"error":{"code":"internal"}}""")
-        assertTrue(vm.ended { vm.onSendClick() })
-        val s = vm.await { it.answer?.sending == false && it.status == StatusLine.SERVER_ERROR }
+        assertTrue(vm.ended { vm.send() })
+        val s = vm.await { !it.sending && it.status == StatusLine.SERVER_ERROR }
         assertEquals("Downloads", s.draft)
         assertEquals(ComposerMode.ANSWER, s.composer)
         onClarify = { pendingJson = ""; resolved() }
         vm.type("Downloads, please")
-        assertTrue(vm.onSendClick())
+        assertTrue(vm.send())
         vm.await { it.answer == null && it.live?.pending == null }
         assertTrue(answers().last().contains("\"answer\":\"Downloads, please\""))
     }
@@ -379,14 +326,14 @@ class ClarifyComposerTest {
         val vm = answering()
         vm.type("Downloads")
         val a = holdClarify()
-        assertTrue(vm.onSendClick())
+        assertTrue(vm.send())
         until { posts("/clarify").size == 1 }
         show(clarify("q_b"))
         vm.await { it.live?.pending?.requestId == "q_b" }
         a.complete { resolved() }
-        val b = vm.await { it.answer?.requestId == "q_b" }
+        val b = vm.await { it.answer?.question?.requestId == "q_b" }
         assertEquals("", b.answer?.text)
-        assertFalse(b.answer!!.sending)
+        assertFalse(b.sending)
         assertNull(b.unsent)
     }
 
@@ -396,7 +343,7 @@ class ClarifyComposerTest {
         val vm = answering(clarify(choices = twoChoices))
         vm.type("Downloads")
         onClarify = { resolved(posted(it)) }
-        assertTrue(vm.ended { vm.onSendClick() })
+        assertTrue(vm.ended { vm.send() })
         assertEquals("q_a", vm.await { it.answer == null }.live?.pending?.requestId)
         assertFalse(vm.ended { vm.onClarify(RUN, "q_a", 3, "Desktop"); false })
         assertEquals(1, posts("/clarify").size)
@@ -406,12 +353,12 @@ class ClarifyComposerTest {
     fun queueInAnswerModeSendsNoImages() = runBlocking<Unit> {
         val vm = answering(before = { draft("with photo"); photo() })
         vm.type("/queue later")
-        assertTrue(vm.ended { vm.onSendClick() })
+        assertTrue(vm.ended { vm.send() })
         val row = rows().single()
         assertEquals("later", row.text)
         assertEquals("", row.images)
         assertEquals("with photo", composer().draft)
-        assertEquals("q_a", composer().answer?.requestId) // the question still waits
+        assertEquals("q_a", composer().answer?.question?.requestId) // the question still waits
         assertTrue(posts("/clarify").isEmpty())
     }
 
@@ -432,11 +379,9 @@ class ClarifyComposerTest {
 
     // ---- the hosted screen ----
 
-    private val overlays = Overlays()
-
     @Composable
     private fun Screen(actions: ChatActions, state: ChatUiState) = ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
-        CompositionLocalProvider(LocalAnswerClock provides { rule.mainClock.currentTime }, LocalOverlays provides overlays) {
+        CompositionLocalProvider(LocalAnswerClock provides { rule.mainClock.currentTime }) {
             ChatScreen(state, actions, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY)
         }
     }
@@ -510,6 +455,19 @@ class ClarifyComposerTest {
         sentOnce("Desktop", "q_a")
     }
 
+    /** The question came while somebody was typing: Enter right after it is not meant for it either. */
+    @Test
+    fun aTypedAnswerIsNotSentAtOnce() {
+        val vm = hosted()
+        field().performTextInput("half a sen")
+        draw { fieldText() == "half a sen" }
+        vm.after { primary().performClick() }
+        assertTrue(posts("/clarify").isEmpty())
+        tick(400)
+        vm.after { primary().performClick() }
+        sentOnce("half a sen", "q_a")
+    }
+
     /** A press on A's choice released while B (same labels) is displayed: B never gets it. */
     @Test
     fun choiceForChangedRequestSendsNothing() {
@@ -517,7 +475,7 @@ class ClarifyComposerTest {
         tick(400)
         choice("Desktop").performTouchInput { down(center) }
         show(clarify("q_b", choices = twoChoices))
-        runBlocking { vm.await { it.answer?.requestId == "q_b" } }
+        runBlocking { vm.await { it.answer?.question?.requestId == "q_b" } }
         repeat(3) { tick() }
         tick(400)
         vm.after { choice("Desktop").performTouchInput { up() } }
@@ -532,7 +490,7 @@ class ClarifyComposerTest {
         val vm = hosted(clarify(choices = five))
         assertTrue(five.none { exists(hasText(it)) }) // more than four: the field answers
         show(clarify("q_b", choices = twoChoices, multi = true))
-        runBlocking { vm.await { it.answer?.requestId == "q_b" && it.live?.pending?.requestId == "q_b" } }
+        runBlocking { vm.await { it.answer?.question?.requestId == "q_b" && it.live?.pending?.requestId == "q_b" } }
         draw { exists(hasText("Desktop")) }
         assertFalse(exists(hasText("Desktop") and hasClickAction()))
     }
@@ -546,9 +504,9 @@ class ClarifyComposerTest {
         val items = listOf(UserMessage("u1", "Clean up my files, please.", false, FIXED_NOW))
         val text = "Downloads, then Desktop"
         val state = ChatUiState(
-            KEY, "Files", StatusLine.WORKING, withLive(items, live) { FIXED_NOW }, ComposerMode.ANSWER, text, "hermes.example", live,
-            answer = Answer(RUN, "q_a", 3, text),
-        )
+            KEY, "Files", StatusLine.WORKING, items, ComposerMode.ANSWER, text, "hermes.example", live,
+            answer = Answer(Question(RUN, "q_a", 3), text),
+        ).withLive { FIXED_NOW }
         rule.shot("chat_clarify_answer") { ChatScreen(state, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY) }
     }
 }

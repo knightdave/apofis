@@ -13,7 +13,7 @@ import androidx.compose.ui.unit.dp
 import java.time.ZoneOffset
 import org.junit.Rule
 import org.junit.Test
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config

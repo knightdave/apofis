@@ -20,11 +20,6 @@ import pl.rycerz.apofis.ui.drawer.DrawerViewModel
 import pl.rycerz.apofis.ui.drawer.NewChatState
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 import pl.rycerz.apofis.ui.drawer.PromptHost
-import pl.rycerz.apofis.ui.drawer.Prompt
-import pl.rycerz.apofis.ui.drawer.PromptActions
-import pl.rycerz.apofis.ui.chat.LocalOverlays
-import pl.rycerz.apofis.ui.chat.OverChat
-import pl.rycerz.apofis.ui.chat.Overlays
 import pl.rycerz.apofis.ui.drawer.PushDrawer
 import pl.rycerz.apofis.ui.drawer.PushDrawerState
 import kotlinx.coroutines.CoroutineScope
@@ -33,7 +28,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -57,7 +51,6 @@ import pl.rycerz.apofis.R
 import pl.rycerz.apofis.ShareToken
 import pl.rycerz.apofis.share.ShareSheet
 import pl.rycerz.apofis.ui.chat.ChatScreen
-import pl.rycerz.apofis.ui.chat.LocalChatGate
 import pl.rycerz.apofis.ui.chat.ChatViewModel
 import pl.rycerz.apofis.ui.chat.ChatActions
 import pl.rycerz.apofis.ui.chat.ChatUiState
@@ -214,126 +207,108 @@ internal fun ChatRoute(container: AppContainer, conn: Connected, owner: ViewMode
         // A new node when what it shows changes: a press that began on the old one ends without a click.
         key(shown) { NewChatButton(shown) { drawer.newChat(shown, haptics::selection) } }
     }
-    // One mark for every window over the chat and its drawer (the answer guard, see [Overlays]).
-    val overlays = remember { Overlays() }
-    CompositionLocalProvider(LocalOverlays provides overlays) {
-        if (showArchived) {
-            BackHandler { showArchived = false }
-            ArchivedScreen(archived, open, onBack = { showArchived = false })
-        } else {
-            PushDrawer(
-                drawerState,
-                drawerContent = {
-                    DrawerContent(
-                        rows,
-                        query,
-                        refreshFailed,
-                        hasArchived = archived.isNotEmpty(),
-                        actions = open,
-                        onQuery = drawer::onQuery,
-                        onNewChat = {
-                            drawer.newChat()
-                            scope.launch { drawerState.close() }
-                        },
-                        onArchived = { showArchived = true },
-                        onSettings = onSettings,
-                        list = drawerList,
-                    )
-                },
-                onOpening = drawer::onOpen,
-                restoreFocus = drawerButtonFocus,
-            ) { dragArea ->
-                val sessionKey = selected
-                if (sessionKey == null) {
-                    ChatScreen(
-                        ChatUiState("", "", if (loadFailed) StatusLine.LOAD_FAILED else StatusLine.IDLE, emptyList(), ComposerMode.SEND_DISABLED, ""),
-                        object : ChatActions {},
-                        onOpenConnection = onConnection,
-                        onRetryLoad = drawer::retryLoad,
-                        navigationIcon = drawerButton,
-                        appBarActions = newChatButton,
-                        dragArea = dragArea,
-                        covered = drawerState.covered,
-                        coveredNow = { drawerState.covered },
-                    )
-                } else {
-                    key(sessionKey) {
-                        // Scoped to this chat being on screen: leaving clears the view model, its collectors and its
-                        // connectivity subscription. Its draft lives in the connection's holder, not here.
-                        val chatOwner = rememberViewModelStoreOwner()
-                        val vm = viewModel(viewModelStoreOwner = chatOwner) { ChatViewModel(sessionKey, conn, container.online, onNew = { drawer.newChat() }, readOnly = drawer.readOnly(sessionKey)) }
-                        // The first send the composer accepts asks for the notification permission, once ever, through the
-                        // launcher of the composition that is collecting (the view model holds none).
-                        LaunchedEffect(vm, askNotifications) { vm.sendAccepted.collect { askNotifications() } }
-                        LaunchedEffect(vm) { drawer.reopened.drop(1).filterNotNull().filter { it.key == sessionKey }.collect { vm.onOpened() } }
-                        val state by vm.state.collectAsState()
-                        // Its notification is never posted while it is on screen in a started activity.
-                        LifecycleStartEffect(conn, sessionKey) {
-                            container.chatShown(conn.generation, sessionKey, true, lifecycle)
-                            onStopOrDispose { container.chatShown(conn.generation, sessionKey, false, lifecycle) }
-                        }
-                        ChatScreen(state, vm, onOpenConnection = onConnection, navigationIcon = drawerButton, appBarActions = newChatButton, currentState = { vm.state.value }, enterToSend = prefs.enterToSend.collectAsState().value, chatFontScale = prefs.chatFontScale.collectAsState().value, dragArea = dragArea, covered = drawerState.covered, coveredNow = { drawerState.covered })
+    if (showArchived) {
+        BackHandler { showArchived = false }
+        ArchivedScreen(archived, open, onBack = { showArchived = false })
+    } else {
+        PushDrawer(
+            drawerState,
+            drawerContent = {
+                DrawerContent(
+                    rows,
+                    query,
+                    refreshFailed,
+                    hasArchived = archived.isNotEmpty(),
+                    actions = open,
+                    onQuery = drawer::onQuery,
+                    onNewChat = {
+                        drawer.newChat()
+                        scope.launch { drawerState.close() }
+                    },
+                    onArchived = { showArchived = true },
+                    onSettings = onSettings,
+                    list = drawerList,
+                )
+            },
+            onOpening = drawer::onOpen,
+            restoreFocus = drawerButtonFocus,
+        ) { dragArea ->
+            val sessionKey = selected
+            if (sessionKey == null) {
+                ChatScreen(
+                    ChatUiState("", "", if (loadFailed) StatusLine.LOAD_FAILED else StatusLine.IDLE, emptyList(), ComposerMode.SEND_DISABLED, ""),
+                    object : ChatActions {},
+                    onOpenConnection = onConnection,
+                    onRetryLoad = drawer::retryLoad,
+                    navigationIcon = drawerButton,
+                    appBarActions = newChatButton,
+                    dragArea = dragArea,
+                    covered = drawerState.covered,
+                )
+            } else {
+                key(sessionKey) {
+                    // Scoped to this chat being on screen: leaving clears the view model, its collectors and its
+                    // connectivity subscription. Its draft lives in the connection's holder, not here.
+                    val chatOwner = rememberViewModelStoreOwner()
+                    val vm = viewModel(viewModelStoreOwner = chatOwner) { ChatViewModel(sessionKey, conn, container.online, onNew = { drawer.newChat() }, readOnly = drawer.readOnly(sessionKey)) }
+                    // The first send the composer accepts asks for the notification permission, once ever, through the
+                    // launcher of the composition that is collecting (the view model holds none).
+                    LaunchedEffect(vm, askNotifications) { vm.sendAccepted.collect { askNotifications() } }
+                    LaunchedEffect(vm) { drawer.reopened.drop(1).filterNotNull().filter { it.key == sessionKey }.collect { vm.onOpened() } }
+                    val state by vm.state.collectAsState()
+                    // Its notification is never posted while it is on screen in a started activity.
+                    LifecycleStartEffect(conn, sessionKey) {
+                        container.chatShown(conn.generation, sessionKey, true, lifecycle)
+                        onStopOrDispose { container.chatShown(conn.generation, sessionKey, false, lifecycle) }
                     }
+                    ChatScreen(state, vm, onOpenConnection = onConnection, navigationIcon = drawerButton, appBarActions = newChatButton, enterToSend = prefs.enterToSend.collectAsState().value, chatFontScale = prefs.chatFontScale.collectAsState().value, dragArea = dragArea, covered = drawerState.covered)
                 }
             }
         }
-        val p = prompt
-        val shared = share
-        val sel = selected
-        if (p != null) {
-            PromptOverChat(p, drawer) // the share waits until the prompt closes
-        } else if (shared != null && sel != null) {
-            val token = ShareToken(shared, conn.generation, sel)
-            // A new window for every share, connection and open chat: a press held in an old one accepts nothing.
-            key(token) {
-                OverChat(LocalOverlays.current, token)
-                ShareSheet(
-                    shared,
-                    temporary = drawer.leaveDeletes.collectAsState().value,
-                    onAccept = {
-                        scope.launch {
-                            if (container.acceptShare(token, drawer::openFreshChatIf)) {
-                                showArchived = false
-                                drawerState.close()
-                            }
+    }
+    val p = prompt
+    val shared = share
+    val sel = selected
+    if (p != null) {
+        PromptHost(p, drawer) // the share waits until the prompt closes
+    } else if (shared != null && sel != null) {
+        val token = ShareToken(shared, conn.generation, sel)
+        // A new window for every share, connection and open chat: a press held in an old one accepts nothing.
+        key(token) {
+            ShareSheet(
+                shared,
+                temporary = drawer.leaveDeletes.collectAsState().value,
+                onAccept = {
+                    scope.launch {
+                        if (container.acceptShare(token, drawer::openFreshChatIf)) {
+                            showArchived = false
+                            drawerState.close()
                         }
-                    },
-                    onCancel = { container.cancelShare(shared) },
-                )
-            }
+                    }
+                },
+                onCancel = { container.cancelShare(shared) },
+            )
         }
     }
-}
-
-/**
- * A drawer prompt, a window over the chat: each showing marks the answer guard ([OverChat]), and so does a change of
- * kind (a new window).
- */
-@Composable
-internal fun PromptOverChat(prompt: Prompt, actions: PromptActions) {
-    OverChat(LocalOverlays.current, prompt.kind)
-    PromptHost(prompt, actions)
 }
 
 /** The chat bar's drawer button: a 20 dp glyph in a 40 dp box, 48 dp target. */
 @Composable
 internal fun DrawerButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val gate = LocalChatGate.current // a press held while the drawer came out does nothing
-    ApofisIconButton({ gate(onClick) }, contentDescription = stringResource(R.string.drawer_open), modifier, visualSize = 40.dp) {
+    ApofisIconButton(onClick, contentDescription = stringResource(R.string.drawer_open), modifier, visualSize = 40.dp) {
         Icon(painterResource(R.drawable.lucide_menu), contentDescription = null, Modifier.size(20.dp))
     }
 }
 
-/** The chat bar's New chat button, through the chat's action gate; on a never-created empty chat, the temporary toggle. */
+/** The chat bar's New chat button; on a never-created empty chat, the temporary toggle. */
 @Composable
 internal fun NewChatButton(state: NewChatState = NewChatState.NEW, onNewChat: () -> Unit) {
-    val gate = LocalChatGate.current
     val label = when (state) {
         NewChatState.NEW -> R.string.drawer_new_chat
         NewChatState.TEMPORARY_OFF -> R.string.chat_temporary_on
         NewChatState.TEMPORARY_ON -> R.string.chat_temporary_off
     }
-    ApofisIconButton(onClick = { gate(onNewChat) }, contentDescription = stringResource(label)) {
+    ApofisIconButton(onClick = onNewChat, contentDescription = stringResource(label)) {
         Icon(
             painterResource(if (state == NewChatState.NEW) R.drawable.lucide_square_pen else R.drawable.lucide_message_square_dashed),
             contentDescription = null,

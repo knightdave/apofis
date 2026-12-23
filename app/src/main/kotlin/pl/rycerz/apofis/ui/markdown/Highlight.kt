@@ -1,10 +1,8 @@
 package pl.rycerz.apofis.ui.markdown
 
-import pl.rycerz.apofis.BuildConfig
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
-import pl.rycerz.apofis.ui.chat.Work
 import pl.rycerz.apofis.ui.theme.readableOn
 
 enum class Lang { KOTLIN, JAVA, SHELL, PYTHON, JAVASCRIPT, TYPESCRIPT, C, CPP, CSHARP, GO, RUST, RUBY, PHP, SWIFT, DART, PERL, COFFEESCRIPT }
@@ -39,12 +37,12 @@ internal fun infoWord(text: CharSequence, from: Int, end: Int): String {
     return text.substring(a, b)
 }
 
-/** The theme's syntax roles; the scanner produces [KEYWORD], [STRING], [LITERAL] (numbers) and [COMMENT]. */
-internal enum class Tone { CODE, KEYWORD, STRING, LITERAL, COMMENT, METADATA, PUNCTUATION, MARK }
+/** The theme's syntax roles: the plain colour and those the scanner marks ([LITERAL] is numbers). */
+internal enum class Tone { CODE, KEYWORD, STRING, LITERAL, COMMENT }
 
 // In Tone order: GitHub (light) and Atom One Dark (dark).
-private val LIGHT = longArrayOf(0xFF24292E, 0xFFD73A49, 0xFF032F62, 0xFF005CC5, 0xFF6A737D, 0xFF6F42C1, 0xFF24292E, 0xFFE36209)
-private val DARK = longArrayOf(0xFFABB2BF, 0xFFC678DD, 0xFF98C379, 0xFFD19A66, 0xFF5C6370, 0xFF61AEEF, 0xFFABB2BF, 0xFFE06C75)
+private val LIGHT = longArrayOf(0xFF24292E, 0xFFD73A49, 0xFF032F62, 0xFF005CC5, 0xFF6A737D)
+private val DARK = longArrayOf(0xFFABB2BF, 0xFFC678DD, 0xFF98C379, 0xFFD19A66, 0xFF5C6370)
 
 /** The syntax colors of a theme, in [Tone] order, each shifted toward [onSurface] until it reads 4.5:1 on [codeFill]. */
 internal fun syntaxColors(dark: Boolean, codeFill: Color, onSurface: Color): List<Color> =
@@ -59,26 +57,16 @@ internal fun styled(tokens: AnnotatedString, colors: List<Color>): AnnotatedStri
     toAnnotatedString()
 }
 
-/** [code] highlighted for the fence language [lang] in one theme; plain when the language is unknown or the code too long. */
-internal fun highlight(code: String, lang: String, dark: Boolean, codeFill: Color, onSurface: Color): AnnotatedString =
-    styled(languageOf(lang)?.let { tokens(code, it) } ?: AnnotatedString(code), syntaxColors(dark, codeFill, onSurface))
-
 /**
  * [code] with its tokens marked by theme-free [Tone] annotations (rows outlive a theme change, so colors are applied
  * when drawn, by [styled]), or null when [code] is over [HIGHLIGHT_MAX_CHARS]. One forward pass: every character is
- * looked at a bounded number of times. Total: anything unexpected falls back to plain text (null) and is counted.
+ * looked at a bounded number of times. Total: anything unexpected falls back to plain text (null).
  */
 internal fun tokens(code: CharSequence, lang: Lang): AnnotatedString? {
     if (code.length > HIGHLIGHT_MAX_CHARS) return null
-    if (BuildConfig.DEBUG) Work.highlights++
-    if (BuildConfig.DEBUG) Work.largestHighlight = maxOf(Work.largestHighlight, code.length)
     return try {
-        scan(code.toString(), SYNTAX.getValue(lang), lang).takeIf { it.text.length == code.length } ?: run {
-            if (BuildConfig.DEBUG) Work.highlightFailures++
-            null
-        }
+        scan(code.toString(), SYNTAX.getValue(lang), lang).takeIf { it.text.length == code.length }
     } catch (_: RuntimeException) {
-        if (BuildConfig.DEBUG) Work.highlightFailures++
         null
     }
 }
@@ -191,9 +179,6 @@ private val SYNTAX: Map<Lang, Syntax> = run {
     )
 }
 
-/** Keywords of [lang]; for tests. */
-internal fun keywords(lang: Lang): Set<String> = SYNTAX.getValue(lang).keywords
-
 private fun Char.isAsciiWord() = this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9' || this == '_'
 
 /**
@@ -206,7 +191,6 @@ private fun scan(code: String, syn: Syntax, lang: Lang): AnnotatedString {
     val out = AnnotatedString.Builder(code.length)
     out.append(code)
     val n = code.length
-    var steps = 0L
     fun mark(tone: Tone, start: Int, end: Int) = out.addStringAnnotation(TAG, tone.name, start, end)
     fun lineEnd(from: Int) = code.indexOf('\n', from).let { if (it < 0) n else it }
     fun closer(delimiter: String, from: Int) = code.indexOf(delimiter, from).let { if (it < 0) n else it + delimiter.length }
@@ -227,7 +211,6 @@ private fun scan(code: String, syn: Syntax, lang: Lang): AnnotatedString {
         var k = i + (if (code[i] == 'b') 2 else 1)
         val hashes = k
         while (k < n && code[k] == '#') k++
-        steps += k - i
         if (k >= n || code[k] != '"') return -1
         return closer("\"" + "#".repeat(k - hashes), k + 1)
     }
@@ -248,7 +231,6 @@ private fun scan(code: String, syn: Syntax, lang: Lang): AnnotatedString {
             }
             k++
         }
-        steps += k - i + i - p
         return -1
     }
     var i = 0
@@ -304,7 +286,6 @@ private fun scan(code: String, syn: Syntax, lang: Lang): AnnotatedString {
                     i = e
                     mark(Tone.STRING, start, i)
                 } else {
-                    steps += minOf(12, n - i) // the look ahead, read again from i + 1
                     i++
                 }
             }
@@ -326,8 +307,6 @@ private fun scan(code: String, syn: Syntax, lang: Lang): AnnotatedString {
             }
             else -> i++
         }
-        steps += i - start
     }
-    if (BuildConfig.DEBUG) Work.highlightSteps += steps
     return out.toAnnotatedString()
 }

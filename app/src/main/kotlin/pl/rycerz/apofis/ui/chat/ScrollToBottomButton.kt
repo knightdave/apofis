@@ -6,7 +6,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -29,10 +28,6 @@ import pl.rycerz.apofis.ui.theme.EaseOutCubic
 import pl.rycerz.apofis.ui.theme.Motion
 import pl.rycerz.apofis.ui.theme.frostedGlass
 
-/** The button shows while the list is away from the bottom and scrolling, and for [Motion.SCROLL_BUTTON_HIDE] ms after. */
-internal fun scrollButtonVisible(away: Boolean, scrolling: Boolean, idleMs: Long): Boolean =
-    away && (scrolling || idleMs < Motion.SCROLL_BUTTON_HIDE)
-
 /** A 28 dp glass circle with a 16 dp arrow in a 48 dp target; slides in from the end and fades. */
 @Composable
 internal fun ScrollToBottomButton(visible: Boolean, backdrop: BackdropState?, onClick: () -> Unit, modifier: Modifier = Modifier) {
@@ -47,11 +42,7 @@ internal fun ScrollToBottomButton(visible: Boolean, backdrop: BackdropState?, on
     ) {
         val colors = ApofisTheme.colors
         ApofisIconButton(onClick, stringResource(R.string.chat_scroll_to_bottom), visualSize = 28.dp) {
-            // Without blur the glass shows the content under it, which can be as light as the arrow (dark theme over a light
-            // patch): a page backplate keeps the arrow at its contrast against the fill whatever lies under the button.
-            val fillOnly = backdrop?.layer == null || !ApofisTheme.blur
-            val backplate = if (fillOnly) Modifier.background(MaterialTheme.colorScheme.surface, CircleShape) else Modifier
-            Box(Modifier.fillMaxSize().then(backplate).frostedGlass(backdrop, CircleShape, colors.glassButtonFill, colors.glassButtonBorder), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().frostedGlass(backdrop, CircleShape, colors.glassButtonFill, colors.glassButtonBorder), contentAlignment = Alignment.Center) {
                 Icon(painterResource(R.drawable.lucide_arrow_down), null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurface)
             }
         }

@@ -66,6 +66,7 @@ import pl.rycerz.apofis.api.ApprovalChoice
 import pl.rycerz.apofis.api.PendingControl
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.ChatItem
+import pl.rycerz.apofis.chat.Question
 import pl.rycerz.apofis.chat.UserMessage
 import pl.rycerz.apofis.run.Connection
 import pl.rycerz.apofis.run.LiveReply
@@ -78,6 +79,7 @@ import pl.rycerz.apofis.ui.chat.ChatActions
 import pl.rycerz.apofis.ui.chat.ChatScreen
 import pl.rycerz.apofis.ui.chat.ChatUiState
 import pl.rycerz.apofis.ui.chat.ComposerMode
+import pl.rycerz.apofis.ui.chat.SEND_TAG
 import pl.rycerz.apofis.ui.chat.LocalAnswerClock
 import pl.rycerz.apofis.ui.chat.StatusLine
 import pl.rycerz.apofis.ui.chat.withLive
@@ -122,13 +124,19 @@ class DrawerUiTest {
 
     private fun withPending(pending: PendingControl): ChatUiState {
         val live = LiveReply("run_1", "running", "Checking.", emptyList(), pending, Connection.LIVE)
-        return chat.copy(items = withLive(items.take(4), live) { FIXED_NOW }, live = live)
+        return chat.copy(items = items.take(4), live = live).withLive { FIXED_NOW }
     }
 
     private val approval = PendingControl("approval", "ctl_1", 1, "rm -rf ~/old", null)
 
     private val approvals = ArrayList<ApprovalChoice>()
+    private var sends = 0
     private val recording = object : ChatActions {
+        override fun onSendClick(steerRun: String?, asked: Question?): Boolean {
+            sends++
+            return false
+        }
+
         override fun onApproval(runId: String, requestId: String, executionGeneration: Long, choice: ApprovalChoice) {
             approvals += choice
         }
@@ -150,7 +158,6 @@ class DrawerUiTest {
         ChatScreen(
             shownChat, recording, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY, listState = list, dragArea = drag,
             covered = state.covered,
-            coveredNow = { state.covered },
             navigationIcon = { DrawerButton { scope.launch { state.open() } } },
         )
     }
@@ -353,30 +360,21 @@ class DrawerUiTest {
         assertClosed()
     }
 
-    /** One finger holds a real answer control, a second drags the drawer out on the top bar, the first lifts: no answer. */
+    /** Open, the drawer's scrim takes the chat's touches: a tap where Send was closes the drawer and sends nothing. */
     @Test
-    fun aHeldAnswerDoesNotFireUnderTheDrawer() {
-        shownChat = withPending(approval)
+    fun aTapWhereSendWasSendsNothingUnderTheDrawer() {
         show()
-        frames(40) // the request is mature for the answer guard
-        val allow = rule.onNodeWithText("Allow once")
-        allow.performTouchInput { down(0, center) }
-        rule.onNodeWithTag("chat.topbar").performTouchInput {
-            down(1, center)
-            repeat(8) { moveBy(1, Offset(6f, 0f)) } // past slop, a few dp out
-        }
-        frames()
-        assertTrue(state.fraction > 0f)
-        rule.onRoot().performTouchInput { up(0) } // the covered button is out of the tree; the pointer is not
-        frames()
-        assertEquals("an answer fired while covered", emptyList<ApprovalChoice>(), approvals)
-        rule.onRoot().performTouchInput { up(1) }
+        val send = rule.onNodeWithTag(SEND_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.center
+        runCode { state.open() }
         settled()
+        rule.onRoot().performTouchInput { click(Offset(width - 40f, send.y)) } // Send is pushed off this edge
+        settled()
+        assertEquals(0, sends)
         assertClosed()
         frames(40)
-        rule.onNodeWithText("Allow once").performClick()
+        rule.onNodeWithTag(SEND_TAG, useUnmergedTree = true).performClick()
         frames()
-        assertEquals(listOf(ApprovalChoice.ONCE), approvals)
+        assertEquals(1, sends)
     }
 
     /** A one-finger drag that starts on a button moves the drawer and presses nothing. */

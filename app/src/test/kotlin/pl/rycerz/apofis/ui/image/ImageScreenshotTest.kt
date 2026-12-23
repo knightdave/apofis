@@ -1,8 +1,6 @@
 package pl.rycerz.apofis.ui.image
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Paint
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,7 +11,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import java.time.ZoneOffset
@@ -34,6 +32,7 @@ import pl.rycerz.apofis.ui.chat.ChatRows
 import pl.rycerz.apofis.ui.chat.TextBlock
 import pl.rycerz.apofis.ui.chat.TextRow
 import pl.rycerz.apofis.ui.markdown.dataUrl
+import pl.rycerz.apofis.ui.picture
 import pl.rycerz.apofis.ui.shot
 import pl.rycerz.apofis.ui.windowShot
 
@@ -47,19 +46,6 @@ import pl.rycerz.apofis.ui.windowShot
 class ImageScreenshotTest {
     @get:Rule
     val rule = createComposeRule()
-
-    /** Four colored quarters and a white diagonal, so crop, fit and orientation show. */
-    private fun picture(w: Int, h: Int): Bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { b ->
-        val canvas = Canvas(b)
-        val paint = Paint()
-        listOf(0xFF1E88E5, 0xFFE53935, 0xFF43A047, 0xFFFDD835).forEachIndexed { i, color ->
-            paint.color = color.toInt()
-            canvas.drawRect((i % 2) * w / 2f, (i / 2) * h / 2f, (i % 2 + 1) * w / 2f, (i / 2 + 1) * h / 2f, paint)
-        }
-        paint.color = android.graphics.Color.WHITE
-        paint.strokeWidth = h / 20f
-        canvas.drawLine(0f, 0f, w.toFloat(), h.toFloat(), paint)
-    }
 
     private fun png(bitmap: Bitmap) = java.io.ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
 

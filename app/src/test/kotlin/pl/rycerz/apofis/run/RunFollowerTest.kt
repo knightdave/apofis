@@ -1046,13 +1046,15 @@ class RunFollowerTest {
     fun approvalRespondedClearsOnlyWhenStatusAgrees() = runFollowerTest {
         val f = follower()
         messages()
-        on(STATUS, status("waiting_for_approval", pendingControl), status("waiting_for_approval", pendingControl), status("running"))
+        val third = gate()
+        val none = status("running")
+        on(STATUS, status("waiting_for_approval", pendingControl), status("waiting_for_approval", pendingControl), { third.pass(); none() })
         val responded = """{"event":"approval.responded","choice":"once","resolved":true,"seq":%d}"""
         on(
             EVENTS,
             heldStream(
                 frame(1, approvalEvent),
-                frame(2, responded.format(2)), // the status still lists the request: it stays
+                frame(2, responded.format(2)), // the status still lists the request
                 delta(3, "x"),
                 frame(4, responded.format(4)), // now the status shows none
                 delta(5, "y"),
@@ -1060,6 +1062,9 @@ class RunFollowerTest {
         )
         started(f)
 
+        awaitUntil { requestsTo(STATUS).size == 3 }
+        assertEquals("ctl_prompt", f.live(KEY).value!!.pending!!.requestId) // it stays until a status shows none
+        third.countDown()
         f.live(KEY).first { it?.text == "xy" }
         assertNull(f.live(KEY).value!!.pending)
         assertEquals("running", f.live(KEY).value!!.status)

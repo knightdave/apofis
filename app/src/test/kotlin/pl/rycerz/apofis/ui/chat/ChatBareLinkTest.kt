@@ -16,7 +16,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
@@ -67,8 +67,7 @@ class ChatBareLinkTest {
     /** A run that is streaming [text] over the send that started it. */
     private fun streaming(text: String): ChatUiState {
         val run = LiveReply("run", "running", text, emptyList(), null, Connection.LIVE)
-        val items = withLive(listOf(sent.copy(runId = "run")), run) { FIXED_NOW }
-        return ChatUiState("k", "Chat", StatusLine.WORKING, items, ComposerMode.STOP, "", live = run)
+        return ChatUiState("k", "Chat", StatusLine.WORKING, listOf(sent.copy(runId = "run")), ComposerMode.STOP, "", live = run).withLive { FIXED_NOW }
     }
 
     private fun show(first: ChatUiState) {

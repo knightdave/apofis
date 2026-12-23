@@ -1,7 +1,9 @@
 package pl.rycerz.apofis.ui.text
 
 import android.icu.text.BreakIterator
-import pl.rycerz.apofis.ui.chat.GRAPHEME_SLACK
+
+/** How far past the cap an upward cut may run to finish the grapheme that straddles it. */
+private const val GRAPHEME_SLACK = 1024
 
 /**
  * The one paging cut: a grapheme boundary of [text] near the absolute [limit], segmented by ICU over a window that

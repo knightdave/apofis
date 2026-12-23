@@ -1,37 +1,15 @@
 package pl.rycerz.apofis.ui.drawer
 
-import android.content.Context
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import androidx.room.Room
-import androidx.test.core.app.ApplicationProvider
 import java.time.ZoneOffset
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.job
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
-import mockwebserver3.MockWebServer
-import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -44,20 +22,14 @@ import org.robolectric.annotation.GraphicsMode
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import pl.rycerz.apofis.settings.ThemeMode
 import pl.rycerz.apofis.ui.theme.ApofisTheme
-import pl.rycerz.apofis.Connected
-import pl.rycerz.apofis.api.HermesApi
-import pl.rycerz.apofis.db.AppDatabase
-import pl.rycerz.apofis.db.SessionEntity
-import pl.rycerz.apofis.run.RunFollower
-import pl.rycerz.apofis.settings.Credentials
-import pl.rycerz.apofis.sync.ChatRepository
-import pl.rycerz.apofis.sync.SendQueue
+import pl.rycerz.apofis.LocalChat
+import pl.rycerz.apofis.plansChat
 import pl.rycerz.apofis.sync.TITLE_MAX
 
 private const val KEY = "apofis-a"
@@ -72,63 +44,25 @@ class RenameTest {
     @get:Rule
     val rule = createComposeRule()
 
-    private lateinit var server: MockWebServer
-    private lateinit var db: AppDatabase
-    private lateinit var connected: Connected
-    private lateinit var follower: RunFollower
-    private lateinit var queue: SendQueue
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val routes = ConcurrentHashMap<String, (RecordedRequest) -> MockResponse>()
-    private val requests = CopyOnWriteArrayList<RecordedRequest>()
-    private val store = ViewModelStore()
+    @get:Rule(order = 0)
+    val chat = LocalChat()
+    private val routes = chat.routes
+    private val requests = chat.requests
+    private val db get() = chat.db
+    private val connected get() = chat.connected
     private val created = CopyOnWriteArrayList<DrawerViewModel>()
 
     @Before
-    fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
-        server = MockWebServer()
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                requests += request
-                return routes["${request.method} ${request.target.substringBefore('?')}"]?.invoke(request) ?: MockResponse.Builder().code(500).build()
-            }
-        }
-        server.start()
-        db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).allowMainThreadQueries().build()
-        val api = HermesApi(server.url("/").toString(), "secret-key")
-        lateinit var f: RunFollower
-        queue = SendQueue(api, db, { s, r -> f.onRunStarted(s, r) }, System::currentTimeMillis)
-        val repo = ChatRepository(api, db, System::currentTimeMillis, queue)
-        f = RunFollower(api, db, repo, scope, delayMs = { delay(minOf(it, 20L)) })
-        follower = f
-        connected = Connected(Credentials(server.url("/").toString(), "secret-key"), api, db, repo, queue, f, AtomicBoolean(true), scope)
-        runBlocking {
-            db.sessionDao().upsert(
-                SessionEntity(
-                    key = KEY, currentId = KEY, lineageIds = "", title = null, pinned = true, archived = false, startedAt = 1.0, // pinned, so listed
-                    lastActiveAt = null, messageCount = 0, preview = null, stale = false, existsOnServer = false,
-                ),
-            )
-        }
+    fun storeTheChat() = runBlocking<Unit> {
+        db.sessionDao().upsert(plansChat(KEY).copy(title = null, pinned = true)) // pinned, so listed
     }
 
+    /** Before the rule ends the world: a list refresh in flight ends first. */
     @After
-    fun tearDown() {
-        val scopes = created.map { it.viewModelScope.coroutineContext.job }
-        runBlocking { withTimeout(60_000) { created.forEach { it.refreshJob?.join() } } }
-        store.clear()
-        runBlocking { withTimeout(60_000) { scopes.joinAll() } }
-        follower.pauseAll()
-        runBlocking { withTimeout(60_000) { scope.coroutineContext.job.cancelAndJoin() } }
-        db.close()
-        server.close()
-        Dispatchers.resetMain()
-    }
+    fun refreshed() = runBlocking<Unit> { withTimeout(60_000) { created.forEach { it.refreshJob?.join() } } }
 
-    private fun vm(): DrawerViewModel = ViewModelProvider.create(
-        store,
-        viewModelFactory { initializer { DrawerViewModel(connected, lastChat = KEY, zone = { ZoneOffset.UTC }) } },
-    ).get(DrawerViewModel::class).also { created += it }
+    private fun vm(): DrawerViewModel = chat.model(DrawerViewModel::class) { DrawerViewModel(connected, lastChat = KEY, zone = { ZoneOffset.UTC }) }
+        .also { created += it }
 
     private suspend fun <T> StateFlow<T>.await(condition: (T) -> Boolean): T =
         withContext(Dispatchers.Default) { withTimeout(60_000) { first(condition) } }

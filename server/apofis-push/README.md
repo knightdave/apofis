@@ -81,7 +81,8 @@ python3 -I ~/.hermes/agent-hooks/apofis_push.py check --allow-origin https://ntf
 ```
 
 prints one line per phone, such as `apofis-push-0f8fad5b...-1 valid https://ntfy.sh`, and `regs=1`. It
-makes no network request. After a reply finishes:
+makes no network request. For another profile, put `HERMES_HOME=/path/to/hermes-home` in front. After a
+reply finishes:
 
 ```sh
 tail -n 5 ~/.hermes/agent-hooks/apofis-push.log
