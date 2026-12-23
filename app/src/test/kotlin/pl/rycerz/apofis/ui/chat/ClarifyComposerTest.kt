@@ -432,11 +432,9 @@ class ClarifyComposerTest {
 
     // ---- the hosted screen ----
 
-    private val overlays = Overlays()
-
     @Composable
     private fun Screen(actions: ChatActions, state: ChatUiState) = ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
-        CompositionLocalProvider(LocalAnswerClock provides { rule.mainClock.currentTime }, LocalOverlays provides overlays) {
+        CompositionLocalProvider(LocalAnswerClock provides { rule.mainClock.currentTime }) {
             ChatScreen(state, actions, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY)
         }
     }

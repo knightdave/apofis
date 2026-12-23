@@ -18,12 +18,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -170,13 +168,11 @@ private const val ROW_SIDE = 1024
 
 /**
  * A file tile at the text width: kind icon, the name (labelled `File: <name>`), a [status] line when given, Copy file
- * path, and Retry when [onRetry] is given. Both buttons pass the chat's gate at tap time, so a covered chat drops them.
- * Open picture, when [onOpen] is given, calls the viewer opener, which the chat screen gates itself.
+ * path, and Retry when [onRetry] is given; Open picture when [onOpen] is given.
  */
 @Composable
 private fun FileTile(path: String, @StringRes status: Int?, onOpen: (() -> Unit)? = null, onRetry: (() -> Unit)? = null) {
     val colors = ApofisTheme.colors
-    val gate = LocalChatGate.current
     val copier = rememberCopier()
     val name = path.substringAfterLast('/')
     val label = stringResource(R.string.attachment_file, name)
@@ -202,8 +198,8 @@ private fun FileTile(path: String, @StringRes status: Int?, onOpen: (() -> Unit)
             )
             if (status != null) Text(stringResource(status), style = MaterialTheme.typography.bodySmall, color = colors.muted)
             FlowRow { // wraps, so a narrow or large-text tile keeps every button reachable
-                SmallTextButton(R.string.attachment_copy_path, { gate { copier.copy(path) } })
-                if (onRetry != null) SmallTextButton(R.string.chat_retry, { gate(onRetry) })
+                SmallTextButton(R.string.attachment_copy_path, { copier.copy(path) })
+                if (onRetry != null) SmallTextButton(R.string.chat_retry, onRetry)
                 if (onOpen != null) SmallTextButton(R.string.attachment_open, onOpen)
             }
             copier.note?.let {

@@ -88,8 +88,6 @@ data class ChatUiState(
     // for the repository's lock included (another request may hold it meanwhile).
     val firstLoad: Boolean = false,
     val images: List<DraftImage> = emptyList(), // the draft's photos, in pick order
-    val storedSends: Long = 0, // sends of this view model whose row was stored: the screen pins the list on each
-    val storedKey: String? = null, // the idempotency key of the latest of them: the pin waits until the transcript shows it
     val answer: Answer? = null, // the clarify answer the field shows instead of the draft (see [ComposerMode.ANSWER])
     val readOnly: Boolean = false, // the server takes no message here: there is no message field
 )
@@ -213,8 +211,6 @@ private data class Local(
     val confirmDiscard: Long? = null,
     val sheet: ChoiceSheet? = null,
     val firstLoad: Boolean = false,
-    val storedSends: Long = 0,
-    val storedKey: String? = null,
 )
 
 private data class Env(val title: String, val online: Boolean, val rejected: Boolean, val choice: ChatModel, val models: ModelOptions?, val readOnly: Boolean)
@@ -298,8 +294,6 @@ class ChatViewModel(
             sheet = l.sheet,
             firstLoad = l.firstLoad,
             images = if (a != null) emptyList() else c.images,
-            storedSends = l.storedSends,
-            storedKey = l.storedKey,
             answer = a,
             readOnly = e.readOnly,
         )
@@ -513,12 +507,6 @@ class ChatViewModel(
     private fun clearIfClaimed(claim: ComposerState) = composer.clearCommand(sessionKey, claim.answer?.text ?: claim.draft, claim.revision)
 
     /**
-     * A row of this view model's send, plain or by command, was stored with [key]: the screen pins the list once the
-     * transcript shows it. Harmless once this view model was cleared.
-     */
-    private fun published(key: String) = local.update { it.copy(storedSends = it.storedSends + 1, storedKey = key) }
-
-    /**
      * A message, or with [command] a /queue (always queued) or /steer (only the drawn run [runId], never a run send),
      * claimed and stored by the draft holder: the field, the photos and a second send wait for the store, and a store
      * that fails leaves the text in the unsent notice. A command stores only its argument, parsed again from the claimed
@@ -527,13 +515,10 @@ class ChatViewModel(
     private fun send(runId: String?, command: Command? = null): Boolean {
         // Runs in the composer's scope: leaving the chat right after the tap must not cancel storing the message.
         val started = composer.sendWithImages(sessionKey) { draft, images ->
-            // The field empties only once the text is stored; delivery problems after that show on the bubble. Published
-            // before stored() releases the claim: the next send of this chat cannot be claimed, so cannot publish its
-            // key, before this one has.
+            // The field empties only once the text is stored; delivery problems after that show on the bubble.
             var storedKey: String? = null
             val onStored = { key: String ->
                 storedKey = key
-                published(key)
                 stored()
             }
             val text = if (command == null) draft else (parseCommand(draft) as? Parsed.Run)?.takeIf { it.command == command }?.text ?: error("not $command")
@@ -592,7 +577,6 @@ class ChatViewModel(
                     // Not settled here: a settle now would let a fresh buffer of the same ids be claimed before this job ends.
                     val onStored = { key: String ->
                         storedKey = key
-                        published(key)
                         result = AnswerSettle.STORED
                     }
                     val returned = try {

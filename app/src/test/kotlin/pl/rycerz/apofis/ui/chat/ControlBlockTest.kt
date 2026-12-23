@@ -66,7 +66,7 @@ class ControlBlockTest {
             CompositionLocalProvider(LocalAnswerClock provides { rule.mainClock.currentTime }, content = content)
         }
 
-    /** Past the answer guard: the request on screen has been seen. */
+    /** Past the double-tap interval: the request on screen has been seen. */
     private fun seen() = rule.mainClock.advanceTimeBy(400)
 
     @Test

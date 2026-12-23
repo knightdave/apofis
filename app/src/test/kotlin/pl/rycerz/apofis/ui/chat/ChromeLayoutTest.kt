@@ -253,25 +253,32 @@ class ChromeLayoutTest {
         assertTrue("$allow under the composer ${bottomAreaTop()}", allow.bottom <= bottomAreaTop())
     }
 
-    /** 360 dp landscape at font scale 2.0: with the keyboard the bar and the composer do not both fit, so the bar goes. */
+    /** 360 dp landscape at font scale 2.0: with the keyboard the window is low, so the bar goes. */
     @Test
     @Config(qualifiers = "w760dp-h360dp-land-xhdpi")
     fun landscapeWithTheKeyboardHidesTheBarAndKeepsTheComposer() {
         show(withDraft(chat(failed), 1), fontScale = 2f)
         insets(top = 48, ime = 480)
         assertFalse("Open chat list" in accessibilityTexts())
-        assertTrue(nodes(hasTestTag("chat.topbar")).none { it.layoutInfo.isPlaced })
+        assertTrue(nodes(hasTestTag("chat.topbar")).isEmpty())
         val send = bounds(hasTestTag("composer.send"))
         val keyboardTop = rule.onRoot().fetchSemanticsNode().size.height - 480
         assertTrue("a whole Send above the keyboard: $send", send.top >= 48f && send.height >= px(48) - 0.5f && send.bottom <= keyboardTop + 0.5f)
         tap(send)
         assertEquals(1, sendClicks)
+        val field = bounds(hasTestTag("composer.field"))
+        assertTrue("a line of text above the keyboard: $field", field.height >= px(48) - 0.5f && field.bottom <= keyboardTop + 0.5f)
+        shown = shown!!.copy(unsent = UnsentText(7, "Which of these can I safely delete?", ComposeError.NOT_STORED))
+        rule.waitForIdle()
+        rule.onNode(hasText("Put back") and hasClickAction()).performScrollTo().performClick() // the notes scroll to it
+        rule.waitForIdle()
+        assertEquals("Which of these can I safely delete?", shown!!.draft)
         insets(top = 48)
         tap(bounds(hasContentDescription("Open chat list")))
         assertEquals(1, drawerTaps)
     }
 
-    /** A 220 dp window after a failed send: the notice keeps its row and Put back returns the text. */
+    /** A 220 dp window after a failed send: no title bar, and the notice keeps its row, whose Put back returns the text. */
     @Test
     @Config(qualifiers = "w360dp-h220dp-xhdpi")
     fun aShortWindowKeepsTheUnsentRow() {
@@ -279,12 +286,24 @@ class ChromeLayoutTest {
         show(chat(failed).copy(unsent = unsent))
         insets(top = 48)
         val putBack = rule.onNode(hasText("Put back") and hasClickAction()).fetchSemanticsNode().boundsInRoot
+        assertTrue(nodes(hasTestTag("chat.topbar")).isEmpty())
         assertTrue(
-            "$putBack between the bar and the field",
-            putBack.top >= barBottom() - 0.5f && putBack.height >= px(40) - 0.5f && putBack.bottom <= bounds(hasTestTag("composer.field")).top + 0.5f,
+            "$putBack between the status bar and the field",
+            putBack.top >= 48f - 0.5f && putBack.height >= px(40) - 0.5f && putBack.bottom <= bounds(hasTestTag("composer.field")).top + 0.5f,
         )
         tap(putBack)
         assertEquals(unsent.text, rule.onNode(hasTestTag("composer.field")).fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+    }
+
+    /** The first frame with the keyboard can draw before anything is recomposed: the composer keeps its room in it too. */
+    @Test
+    fun theKeyboardArrivingOverATallNoticeLeavesTheComposer() {
+        show(chat(failed).copy(unsent = UnsentText(7, "Which of these can I safely delete?", ComposeError.NOT_STORED)), fontScale = 2f)
+        insets(top = 48)
+        insets(top = 48, ime = 1280) // a 96 dp band, less than the notice alone is tall
+        val send = bounds(hasTestTag("composer.send"))
+        val keyboardTop = rule.onRoot().fetchSemanticsNode().size.height - 1280
+        assertTrue("a whole Send above the keyboard: $send", send.height >= px(48) - 0.5f && send.bottom <= keyboardTop + 0.5f)
     }
 
     @Test

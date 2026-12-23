@@ -431,7 +431,7 @@ class CommandDispatchTest {
         assertTrue(lines().none { it.endsWith("/steer") })
     }
 
-    /** The screen's Steer passes the run it was drawn for, through the gate. */
+    /** The screen's Steer passes the run it was drawn for. */
     @Test
     fun steerButtonPassesItsDrawnRun() {
         val passed = CopyOnWriteArrayList<String?>()

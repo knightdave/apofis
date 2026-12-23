@@ -6,9 +6,6 @@ import androidx.activity.ComponentActivity
 import android.view.View
 import android.view.inputmethod.InputConnection
 import androidx.compose.foundation.layout.height
-import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.click
-import androidx.compose.ui.test.performTouchInput
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
@@ -27,6 +24,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -59,6 +57,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import pl.rycerz.apofis.run.Connection
+import pl.rycerz.apofis.run.LiveReply
 import pl.rycerz.apofis.settings.ThemeMode
 import pl.rycerz.apofis.ui.FIXED_TODAY
 import pl.rycerz.apofis.ui.theme.ApofisTheme
@@ -78,11 +78,9 @@ class ComposerViewTest {
     private var busy by mutableStateOf(false)
     private var enter by mutableStateOf(false)
     private var expanded by mutableStateOf(false)
-    private var subject by mutableStateOf<Any?>("run-A") // what the primary acts on: the run, or the chat for Send
     private var accept = true // what the test's holder answers
     private var sends = 0 // send attempts
     private var stops = 0
-    private var now = 0L
     private val edits = ArrayList<String>()
     private var onSendHook: () -> Boolean = {
         sends++
@@ -102,8 +100,7 @@ class ComposerViewTest {
                             },
                             onSend = { onSendHook() },
                             onStop = { stops++ },
-                            busy = busy, enterToSend = enter, expanded = expanded, onExpandedChange = { expanded = it }, subject = subject,
-                            clock = { ++now }, // a manual clock: every reading is one tick later
+                            busy = busy, enterToSend = enter, expanded = expanded, onExpandedChange = { expanded = it },
                         )
                     }
                 }
@@ -157,35 +154,6 @@ class ComposerViewTest {
         mode = ComposerMode.STOP; check(null, sendEnabled = false, stop = true)
         busy = true // Stop stays available while a send is stored
         mode = ComposerMode.STEER; check("Send to the running reply", sendEnabled = false, stop = true)
-    }
-
-    /** The filled button at the end: the primary control, whatever its action. */
-    private fun primaryNode() = rule.onAllNodes(hasTestTag(SEND_TAG) or hasTestTag(STOP_TAG), useUnmergedTree = true).fetchSemanticsNodes().maxBy { it.boundsInRoot.right }
-
-    @Test
-    fun aPressHeldAcrossAChangeFiresNothing() {
-        mode = ComposerMode.STOP
-        show()
-        val at = primaryNode().boundsInRoot.center
-        rule.onRoot().performTouchInput { down(at) }
-        mode = ComposerMode.STEER // dictation put text in while the finger is down
-        draft = "dictated"
-        rule.waitForIdle()
-        rule.onRoot().performTouchInput { up() }
-        rule.waitForIdle()
-        assertEquals(0 to 0, sends to stops)
-        rule.onRoot().performTouchInput { click(primaryNode().boundsInRoot.center) }
-        rule.waitForIdle()
-        assertEquals(1, sends)
-        mode = ComposerMode.STOP // the same button, but another run started under the finger
-        draft = ""
-        rule.waitForIdle()
-        rule.onRoot().performTouchInput { down(at) }
-        subject = "run-B"
-        rule.waitForIdle()
-        rule.onRoot().performTouchInput { up() }
-        rule.waitForIdle()
-        assertEquals(0, stops)
     }
 
     /** Two presses in one frame, before the composer redraws: the holder takes the draft once. */
@@ -337,6 +305,19 @@ class ComposerViewTest {
         rule.waitForIdle()
         assertEquals("put back", shownText())
         assertEquals("a state change is never written back as an edit", 1, recorded.size)
+    }
+
+    @Test
+    fun aStreamedTokenLeavesTheFieldItsFocusAndCursor() {
+        fun streaming(text: String) = ui.copy(composer = ComposerMode.STEER, draft = "hello", live = LiveReply("run_1", "running", text, emptyList(), null, Connection.LIVE)).withLive { 0.0 }
+        ui = streaming("One")
+        showChat()
+        field().performClick()
+        field().performTextInputSelection(TextRange(2))
+        ui = streaming("One two")
+        rule.waitForIdle()
+        field().assertIsFocused()
+        assertEquals(TextRange(2), field().fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
     }
 
     @Test

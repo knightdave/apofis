@@ -208,8 +208,6 @@ class ImageSendTest {
     private var ui by mutableStateOf(state())
     private var actions by mutableStateOf<ChatActions>(Recorder())
     private val recorder get() = actions as Recorder
-    private val overlays = Overlays()
-    private var answerClock = 1_000L
     private var store: ImageStore? = null
     private var cache: ThumbCache? = null
     private lateinit var list: LazyListState
@@ -227,8 +225,6 @@ class ImageSendTest {
             ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
                 CompositionLocalProvider(
                     LocalActivityResultRegistryOwner provides registryOwner,
-                    LocalOverlays provides overlays,
-                    LocalAnswerClock provides { answerClock },
                     LocalImageStore provides store,
                     LocalThumbCache provides cache,
                 ) {
@@ -305,15 +301,6 @@ class ImageSendTest {
         assertEquals(listOf(uris), restored.picked)
     }
 
-    /** As an in-app window over the chat: a tap right after the picker closes must not answer an approval. */
-    @Test
-    fun pickerLaunchMarksApprovalGuard() {
-        host(state())
-        answerClock = 5_000L
-        tap(plus)
-        assertEquals(5_000L, overlays.openedAt)
-    }
-
     @Test
     fun chosenPhotosShowTheirStateAndCanBeRemoved() {
         cache = thumbs(1)
@@ -358,18 +345,6 @@ class ImageSendTest {
         assertEquals(0, recorder.sends)
         tap(hasTestTag(SEND_TAG))
         assertEquals(1, recorder.sends)
-    }
-
-    @Test
-    fun ownSendBringsAReaderToTheNewMessage() {
-        host(state(), index = 10)
-        val sent = UserMessage("new", "And these photos", steered = false, timestamp = FIXED_NOW, state = SendState.QUEUED, idempotencyKey = "q1", images = listOf(digest(1)))
-        ui = ui.copy(storedSends = 1, storedKey = "q1") // the count may reach the screen a frame before the row
-        frames(1)
-        ui = ui.copy(items = history + sent)
-        frames(10)
-        assertEquals("new", list.layoutInfo.visibleItemsInfo.first().key)
-        assertEquals(0, list.firstVisibleItemScrollOffset)
     }
 }
 
