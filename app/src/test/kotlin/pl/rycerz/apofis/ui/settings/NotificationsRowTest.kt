@@ -7,16 +7,13 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.work.testing.WorkManagerTestInitHelper
-import java.util.concurrent.Executor
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withTimeout
 import pl.rycerz.apofis.push.UnifiedPushPort
 import androidx.activity.ComponentActivity
@@ -35,6 +32,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -69,12 +69,10 @@ import pl.rycerz.apofis.push.NTFY_ORIGIN
 import pl.rycerz.apofis.push.NTFY_PACKAGE
 import pl.rycerz.apofis.push.PushRegistrar
 import pl.rycerz.apofis.push.PushState
-import pl.rycerz.apofis.push.PushUi
 import pl.rycerz.apofis.push.TEST_WINDOW_MS
 import pl.rycerz.apofis.push.TestPolicy
 import pl.rycerz.apofis.push.TestPush
 import pl.rycerz.apofis.push.VALID
-import pl.rycerz.apofis.push.registrationOf
 import pl.rycerz.apofis.push.validateEndpoint
 import pl.rycerz.apofis.settings.ThemeMode
 import pl.rycerz.apofis.ui.theme.ApofisTheme
@@ -113,43 +111,29 @@ class NotificationsRowTest {
     private var apiGate: Gate? = null
     private var registerGate: Gate? = null
     private val gatedPort = object : UnifiedPushPort by port {
-        override fun register(c: Context, instance: String, journal: (String, String) -> Unit) {
+        override fun register(c: Context, distributor: String, instance: String) {
             registerGate?.let { registerGate = null; it.pass() }
-            port.register(c, instance, journal)
+            port.register(c, distributor, instance)
         }
     }
     private val prefs = FakePrefs(mutableMapOf(Keys.INSTALL_ID to "0b0e9c1e-2f4a-4c55-9d1e-7a3b5c6d7e8f"))
-    private var connection = 0L
-    private var epoch = 0L
-    private val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val registrar by lazy {
-        PushRegistrar(app, prefs, { apiGate?.let { apiGate = null; it.pass() }; current }, { connection }, { 1_000_000_000L }, background, TestPolicy(), gatedPort, { epoch })
+    private val registrar: PushRegistrar by lazy {
+        PushRegistrar(app, prefs, { apiGate?.let { apiGate = null; it.pass() }; current }, { 1_000_000_000L }, TestPolicy(), gatedPort, cleared = { testPush.clear() })
     }
 
-    // The commands the UI starts: Unconfined, so a command is admitted inside the tap; joined through [commands].
+    // The commands the UI starts: Unconfined, so a command starts inside the tap; joined through [commands].
     private val commands = SupervisorJob()
-    private val uiCommands by lazy { PushCommands(CoroutineScope(commands + Dispatchers.Unconfined)) }
+    private val uiScope = CoroutineScope(commands + Dispatchers.Unconfined)
 
-    // A held dispatcher, as Dispatchers.Default can be: nothing of a command runs until the test runs its dispatches.
-    private val held = LinkedBlockingQueue<Runnable>()
-    private val heldCommands by lazy { PushCommands(CoroutineScope(commands + Executor { held.put(it) }.asCoroutineDispatcher())) }
-
-    /** Runs the held dispatches on this (the main) thread until [done]; fails instead of hanging when none comes. */
-    private fun runHeld(done: () -> Boolean) {
-        while (!done()) (held.poll(WATCHDOG_MS, TimeUnit.MILLISECONDS) ?: throw AssertionError("no dispatch came")).run()
-    }
-
-    private fun commandsDone() = commands.children.none { it.isActive }
-
-    // The test push, with an injected clock and a transport that never leaves the process.
-    private var elapsed = 5_000_000L
+    // The test push, with its own clock for the window and a transport that never leaves the process.
+    private val clock = TestCoroutineScheduler()
     private var answer = 200
     private val sent = mutableListOf<String>()
     private val client = OkHttpClient.Builder().addInterceptor { chain ->
         sent += chain.request().url.toString()
         Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(answer).message("x").body("".toResponseBody()).build()
     }.build()
-    private val testPush = TestPush({ elapsed }, client) { validateEndpoint(it, setOf(NTFY_ORIGIN), null) }
+    private val testPush = TestPush(client, CoroutineScope(StandardTestDispatcher(clock))) { validateEndpoint(it, setOf(NTFY_ORIGIN), null) }
 
     @Before
     fun setUp() {
@@ -163,16 +147,17 @@ class NotificationsRowTest {
 
     @After
     fun tearDown() {
-        background.cancel()
         commands.cancel()
         assertTrue("never a notification", shadowOf(nm).allNotifications.isEmpty())
         assertTrue("nothing about the endpoint is logged", ShadowLog.getLogs().none { "upAbC123xyz" in it.msg || "tok-" in it.msg })
     }
 
-    private fun setting(commands: PushCommands = uiCommands) {
+    private var onScreen by mutableStateOf(true)
+
+    private fun setting() {
         rule.setContent {
             ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
-                NotificationsSetting({ registrar }, { testPush }, notifyPrefs, commands)
+                if (onScreen) NotificationsSetting({ registrar }, { testPush }, notifyPrefs, uiScope)
             }
         }
         rule.waitUntil(WATCHDOG_MS) { rule.onAllNodes(hasText(text(R.string.settings_notifications)) and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
@@ -189,11 +174,9 @@ class NotificationsRowTest {
     /** To the record API B on a new connection, in AppContainer.connect's order. */
     private fun switchToB() = runBlocking {
         withTimeout(WATCHDOG_MS) {
-            registrar.prepareSwitch() // returns before anything else moves
-            connection++ // the generation fence
-            epoch++ // with the switch marker
+            registrar.prepareSwitch()
             current = apiB
-            registrar.reconcileLocal() // local recovery: the old registration unregistered, a new one registered
+            registrar.sync()
         }
     }
 
@@ -206,14 +189,14 @@ class NotificationsRowTest {
     private fun joinCommands() = runBlocking { commands.children.forEach { it.join() } }
 
     private fun endpointArrives(url: String = VALID) {
-        assertTrue(prefs.edit().putString(Keys.ENDPOINT_NEW, url).putString(Keys.ENDPOINT_NEW_TOKEN, registrationOf(prefs)?.token).commit())
+        assertTrue(prefs.edit().putString(Keys.ENDPOINT_NEW, url).commit())
     }
 
     private fun turnedOn() = runBlocking {
         registrar.enableNow()
         endpointArrives()
-        registrar.publishPending()
-        assertEquals(PushState.On(NTFY_PACKAGE), registrar.ui.value.state)
+        registrar.sync()
+        assertEquals(PushState.On(NTFY_PACKAGE), registrar.ui.value)
     }
 
     /** The user has seen the system dialog once and declined it. */
@@ -245,7 +228,7 @@ class NotificationsRowTest {
     @Test
     fun eachConditionSaysWhatIsWrongAndOffersItsFix() {
         fun ui(push: PushState, runtime: Runtime = Runtime.GRANTED, app: Boolean = true, answers: Boolean = true) =
-            NotificationsUi(NotificationAccess(runtime, app, true, answers), PushUi(push), null)
+            NotificationsUi(NotificationAccess(runtime, app, true, answers), push, null)
         val on = PushState.On(NTFY_PACKAGE)
         val settings = SheetAction.SYSTEM_SETTINGS
         val off = SheetAction.TURN_OFF
@@ -331,7 +314,7 @@ class NotificationsRowTest {
         turnOffViaDialog()
         joinCommands()
         waitFor(text(R.string.settings_notif_fallback))
-        assertEquals(PushState.Off, registrar.ui.value.state)
+        assertEquals(PushState.Off, registrar.ui.value)
         assertTrue("applied: no failure line", inSheet(text(R.string.settings_notif_turn_off_failed)).isEmpty())
         assertTrue(port.calls.any { it.startsWith("unregister g1") })
     }
@@ -340,7 +323,7 @@ class NotificationsRowTest {
     fun retryAfterAServerErrorAsksTheServerAgain() {
         turnedOn()
         api.failWith = ApiError.Http(500, null)
-        runBlocking { registrar.verify(force = true) }
+        runBlocking { registrar.sync(force = true) }
         api.failWith = null
         setting()
         row().performClick()
@@ -360,18 +343,18 @@ class NotificationsRowTest {
         joinCommands()
         waitFor(text(R.string.settings_notif_test_sent))
         assertEquals(listOf(VALID), sent)
-        testPush.onWake(registrar.ui.value.testOwner!!) // what the receiver does for a delivered message of this registration
+        clock.runCurrent()
+        testPush.onWake() // what the receiver does for a delivered message of this registration
+        clock.runCurrent()
         waitFor(text(R.string.settings_notif_test_received))
 
-        elapsed += 10_000
         send.performClick()
         joinCommands()
         waitFor(text(R.string.settings_notif_test_sent))
-        elapsed += TEST_WINDOW_MS // the window ends; the open sheet closes it on its next tick
-        rule.mainClock.advanceTimeBy(1_100)
+        clock.advanceTimeBy(TEST_WINDOW_MS + 1) // the window ends
+        clock.runCurrent()
         waitFor(text(R.string.settings_notif_test_none))
 
-        elapsed += 10_000
         answer = 500
         send.performClick()
         joinCommands()
@@ -388,7 +371,7 @@ class NotificationsRowTest {
         joinCommands()
         waitFor(text(R.string.settings_notif_test_sent))
         val shown = allText()
-        val secrets = listOf(VALID, "upAbC123xyz_-9", "ntfy.sh", registrationOf(prefs)!!.token!!, prefs.getString(Keys.RECORD, null)!!)
+        val secrets = listOf(VALID, "upAbC123xyz_-9", "ntfy.sh", "tok-g1", prefs.getString(Keys.RECORD, null)!!)
         for (secret in secrets) assertTrue("$secret is never shown", shown.none { secret in it })
     }
 
@@ -405,30 +388,23 @@ class NotificationsRowTest {
         assertEquals(1, port.calls.count { it.startsWith("register") })
     }
 
-    /** Off confirmed after the server switch's preparation and admitted before its fence, run after it: dropped. */
     @Test
-    fun aTurnOffDroppedByAServerSwitchIsSaidAndCanBeRetried() {
+    fun leavingSettingsDoesNotStopATurnOff() {
         turnedOn()
-        setting(heldCommands)
+        setting()
         row().performClick()
-        runBlocking { withTimeout(WATCHDOG_MS) { registrar.prepareSwitch() } } // the switch starts first
-        turnOffViaDialog()
+        // A job holds the registrar, so the Off waits behind it while the screen goes.
         val inside = Gate().also { apiGate = it }
-        (held.poll(WATCHDOG_MS, TimeUnit.MILLISECONDS) ?: throw AssertionError("no dispatch came")).run() // admitted here
-        await(inside.entered) // inside the Off, before it commits
-        connection++
-        epoch++
-        inside.open.complete(Unit)
-        runHeld(::commandsDone)
-        current = apiB
-        runBlocking { withTimeout(WATCHDOG_MS) { registrar.reconcileLocal() } }
-
-        waitInSheet(text(R.string.settings_notif_turn_off_failed))
-        assertTrue("push stays on for the new connection", subscribed("g2") && !subscribed("g1"))
+        val job = CoroutineScope(Dispatchers.Default).async { registrar.sync() }
+        await(inside.entered)
         turnOffViaDialog()
-        runHeld(::commandsDone)
-        waitInSheet(text(R.string.settings_notif_off))
-        assertFalse(subscribed("g2") || prefs.getBoolean(Keys.ENABLED, false))
+        onScreen = false
+        rule.waitForIdle()
+        inside.open.complete(Unit)
+        runBlocking { withTimeout(WATCHDOG_MS) { job.await() } }
+        joinCommands()
+        assertEquals(PushState.Off, registrar.ui.value)
+        assertFalse(subscribed("g1") || prefs.getBoolean(Keys.ENABLED, false))
     }
 
     @Test
@@ -438,12 +414,14 @@ class NotificationsRowTest {
         row().performClick()
         rule.onNodeWithText(text(R.string.settings_notif_test)).performClick()
         joinCommands()
-        testPush.onWake(registrar.ui.value.testOwner!!)
+        clock.runCurrent()
+        testPush.onWake()
+        clock.runCurrent()
         waitInSheet(text(R.string.settings_notif_test_received))
 
         switchToB()
         endpointArrives()
-        runBlocking { withTimeout(WATCHDOG_MS) { registrar.publishPending() } }
+        runBlocking { withTimeout(WATCHDOG_MS) { registrar.sync() } }
         rule.waitUntil(WATCHDOG_MS) { inSheet(text(R.string.settings_notif_test)).isNotEmpty() && inSheet(text(R.string.settings_notif_test_received)).isEmpty() }
     }
 }

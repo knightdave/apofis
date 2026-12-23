@@ -28,7 +28,6 @@ import pl.rycerz.apofis.api.fixture
 import pl.rycerz.apofis.db.ActiveRunEntity
 import pl.rycerz.apofis.db.AppDatabase
 import pl.rycerz.apofis.db.SessionEntity
-import pl.rycerz.apofis.notify.NoticeNotDelivered
 
 /** The worker's application context: hands out the queue under test. */
 private class QueueCtx(base: Context, private val queue: () -> SendQueue?) : ContextWrapper(base), SendQueueProvider {
@@ -147,25 +146,6 @@ class SendWorkerTest {
         assertEquals("steering", row.state)
         assertEquals("run_1", row.runId)
         assertFalse(row.attempted)
-    }
-
-    // A settled run whose notice was not posted is retried, even with nothing left queued.
-    @Test
-    fun undeliveredNoticeRetriesWithEmptyQueue() = runTest {
-        addSession("apofis-a")
-        running("apofis-a")
-        queue = SendQueue(api, db, { _, _ -> }, { clock }, settle = {
-            db.activeRunDao().delete(it)
-            queue.drain()
-            throw NoticeNotDelivered()
-        })
-        queue.enqueue("apofis-a", "next turn")
-        respond("""{"run_id":"run_2","status":"started","replayed":false}""", 202)
-
-        assertEquals(ListenableWorker.Result.retry(), worker().doWork())
-
-        assertEquals(1, server.requestCount)
-        assertEquals("sending", rows("apofis-a").single().state)
     }
 
     // A refused key met while a background settle drains stops the worker's own drain too.

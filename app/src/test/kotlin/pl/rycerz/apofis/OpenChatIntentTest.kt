@@ -31,6 +31,7 @@ import pl.rycerz.apofis.db.NoticeOutboxEntity
 import pl.rycerz.apofis.db.SessionEntity
 import pl.rycerz.apofis.notify.Notice
 import pl.rycerz.apofis.notify.chatUri
+import pl.rycerz.apofis.notify.ensureChannels
 import pl.rycerz.apofis.settings.CredentialStore
 import pl.rycerz.apofis.settings.Credentials
 
@@ -50,7 +51,7 @@ class OpenChatIntentTest {
         WorkManagerTestInitHelper.initializeTestWorkManager(app)
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         container = AppContainer(app, CredentialStore(app) { key }) { db }
-        container.notifier.ensureChannels()
+        ensureChannels(app)
         session("apofis-a")
         session("apofis-hidden", hidden = true)
     }
@@ -140,7 +141,7 @@ class OpenChatIntentTest {
         db.noticeOutboxDao().upsert(NoticeOutboxEntity("run:r", "apofis-a", "r", 1, "FINISHED", container.epoch(), 0))
 
         val next = AppContainer(app, CredentialStore(app) { key }) { db } // no usable credentials
-        next.notifier // its lane and observers run for the container's life: not the start's work
+        next.notifier // its observer runs for the container's life: not the start's work
         val before = next.scope.coroutineContext.job.children.toSet()
         assertNull(next.load())
         (next.scope.coroutineContext.job.children.toSet() - before).forEach { it.join() } // the start's cleanup

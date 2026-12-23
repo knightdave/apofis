@@ -7,8 +7,6 @@ import androidx.test.core.app.ApplicationProvider
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
@@ -17,7 +15,6 @@ import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -31,11 +28,8 @@ import pl.rycerz.apofis.db.AppDatabase
 import pl.rycerz.apofis.db.NoticeOutboxEntity
 import pl.rycerz.apofis.db.SessionEntity
 import pl.rycerz.apofis.notify.Notice
-import pl.rycerz.apofis.notify.NoticeNotDelivered
-import pl.rycerz.apofis.notify.NoticeReceipts
 import pl.rycerz.apofis.notify.NoticeSink
 import pl.rycerz.apofis.sync.ChatRepository
-import pl.rycerz.apofis.sync.SendQueue
 
 private const val KEY = "apofis-a"
 private const val RUN = "run_1"
@@ -170,27 +164,6 @@ class FollowerNoticeTest {
         assertEquals(listOf("req:$RUN:p1:$GEN", "req:$RUN:p2:$GEN"), sent.map { it.eventId })
         assertEquals(listOf(listOf(KEY, RUN, false)), cleared)
         assertTrue(outbox().isEmpty()) // never stored: the next status read derives it again
-    }
-
-    @Test
-    fun undeliveredNoticeMakesTheWorkerRetry() = runTest {
-        val f = RunFollower(
-            api, db, repo, backgroundScope, delayMs = {},
-            onNotice = { _, _, _, _, _, _, _ ->
-                currentCoroutineContext()[NoticeReceipts]!!.add(CompletableDeferred<Unit>().apply { completeExceptionally(NoticeNotDelivered()) })
-            },
-        )
-        messages()
-        on(STATUS, status("completed"))
-        on("/v1/runs", json("""{"run_id":"run_2","status":"started","replayed":false}""", 202))
-        stored()
-        val queue = SendQueue(api, db, f, System::currentTimeMillis, settle = { f.settle(it) })
-        queue.enqueue(KEY, "second")
-
-        assertFalse(queue.drainSettlingRuns()) // the run settled and the next message went out, yet a notice did not
-
-        assertNull(db.activeRunDao().get(RUN))
-        assertEquals("run_2", db.activeRunDao().forSession(KEY)!!.runId)
     }
 
     @Test

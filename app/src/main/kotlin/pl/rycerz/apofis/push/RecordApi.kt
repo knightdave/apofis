@@ -2,35 +2,25 @@ package pl.rycerz.apofis.push
 
 import pl.rycerz.apofis.api.ApiError
 import pl.rycerz.apofis.api.HermesApi
-
-/** What the app needs to know about a record before it adopts or hides it. */
-data class RecordRow(
-    val title: String?,
-    val source: String,
-    val hidden: Boolean,
-    val pinned: Boolean,
-    val messageCount: Int,
-    val parent: String?,
-    val endReason: String?,
-)
+import pl.rycerz.apofis.api.SessionDto
 
 /** The push registration records of one server, through one connection's client. */
 interface RecordApi {
-    val server: String
-
-    /** False: `session_exists`. A retired id throws [ApiError.Conflict] `session_deleted`. */
-    suspend fun create(id: String, title: String, prompt: String): Boolean
+    /** Also returns when the record exists already: the id holds this install's random id. A retired id throws [ApiError.Conflict] `session_deleted`. */
+    suspend fun create(id: String, title: String, prompt: String)
 
     /** Null when the record does not exist. */
-    suspend fun read(id: String): RecordRow?
+    suspend fun read(id: String): SessionDto?
     suspend fun hide(id: String)
 }
 
-class HermesRecordApi(override val server: String, private val api: HermesApi) : RecordApi {
-    override suspend fun create(id: String, title: String, prompt: String) = api.createSession(id, title, prompt) != null
+class HermesRecordApi(private val api: HermesApi) : RecordApi {
+    override suspend fun create(id: String, title: String, prompt: String) {
+        api.createSession(id, title, prompt)
+    }
 
     override suspend fun read(id: String) = try {
-        api.getSession(id).let { RecordRow(it.title, it.source, it.hidden, it.pinned, it.messageCount, it.parentSessionId, it.endReason) }
+        api.getSession(id)
     } catch (_: ApiError.NotFound) {
         null
     }

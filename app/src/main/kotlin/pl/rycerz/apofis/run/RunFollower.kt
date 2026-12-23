@@ -38,7 +38,6 @@ import pl.rycerz.apofis.db.AppDatabase
 import pl.rycerz.apofis.db.NoticeOutboxEntity
 import pl.rycerz.apofis.db.ReplyOutcomeEntity
 import pl.rycerz.apofis.notify.Notice
-import pl.rycerz.apofis.notify.NoticeReceipts
 import pl.rycerz.apofis.notify.NoticeSink
 import pl.rycerz.apofis.sync.ChatRepository
 import pl.rycerz.apofis.sync.PendingState
@@ -170,19 +169,12 @@ class RunFollower(
     suspend fun settle(runId: String): String? {
         if (foreground) return null // a follower owns it
         val run = db.activeRunDao().get(runId) ?: return null
-        val receipts = NoticeReceipts()
-        val status = withContext(receipts) {
-            val status = try {
-                refresher(run).read().status
-            } catch (_: ApiError.NotFound) {
-                null
-            }
-            if (status == null || status in TERMINAL) Follow(run, Next.Finish(status)).finish(status)
-            status
+        val status = try {
+            refresher(run).read().status
+        } catch (_: ApiError.NotFound) {
+            null
         }
-        // Outside every lock: done only once this check's own approvals and clears are posted or decided (its finish
-        // is durable in the outbox already); NoticeNotDelivered otherwise, so its caller retries with backoff.
-        receipts.await()
+        if (status == null || status in TERMINAL) Follow(run, Next.Finish(status)).finish(status)
         return status
     }
 
@@ -338,7 +330,7 @@ class RunFollower(
         /**
          * Under [applying], for an accepted non-terminal status: a pending approval or clarify request becomes a
          * NEEDS_ANSWER notice (not stored: the next accepted read derives it again, the notifier drops a repeat); no
-         * pending control clears the run's request notification. Both only hand over; nothing here waits for the OS.
+         * pending control clears the run's request notification.
          */
         private suspend fun handOverControls(pending: PendingControl?, retiring: String?) {
             val request = pending?.takeIf { it.kind == "approval" || it.kind == "clarify" }?.requestId
