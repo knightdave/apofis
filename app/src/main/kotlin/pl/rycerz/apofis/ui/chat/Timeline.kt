@@ -238,8 +238,8 @@ private fun ToolRow(step: ToolStep, rail: Rail, modifier: Modifier, live: Boolea
             }
         },
         trailing = {
-            if (duration != null) Text(duration, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall, color = colors.timelineMuted)
-            Icon(painterResource(R.drawable.lucide_chevron_right), null, Modifier.padding(start = 4.dp).size(16.dp), tint = colors.timelineMuted)
+            if (duration != null) Text(duration, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelSmall, color = colors.timelineBody)
+            Icon(painterResource(R.drawable.lucide_chevron_right), null, Modifier.padding(start = 4.dp).size(16.dp), tint = colors.timelineBody)
         },
     ) {
         Text(
@@ -272,11 +272,11 @@ private fun ReasoningRow(step: ReasoningStep, rail: Rail, index: Int, open: Bool
         modifier.clickable(role = Role.Button, onClick = onToggle).semantics(mergeDescendants = true) { stateDescription = state },
         icon = { Icon(painterResource(R.drawable.lucide_lightbulb), null, Modifier.size(18.dp), tint = colors.timelineStrong) },
         trailing = {
-            Icon(painterResource(R.drawable.lucide_chevron_right), null, Modifier.padding(start = 4.dp).size(16.dp).rotate(turn), tint = colors.timelineMuted)
+            Icon(painterResource(R.drawable.lucide_chevron_right), null, Modifier.padding(start = 4.dp).size(16.dp).rotate(turn), tint = colors.timelineBody)
         },
         body = if (open && step.text.isNotEmpty()) {
             {
-                PagedText(step.text, "reasoning:$index", colors.timelineMuted) { part, m ->
+                PagedText(step.text, "reasoning:$index", colors.timelineBody) { part, m ->
                     Text(part, m, style = MaterialTheme.typography.bodySmall, color = colors.timelineBody)
                 }
             }

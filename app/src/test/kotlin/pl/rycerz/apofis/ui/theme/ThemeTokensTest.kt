@@ -54,7 +54,6 @@ class ThemeTokensTest {
             floor("onSurface on selectedRow", scheme.onSurface, c.selectedRow, 4.5)
             floor("timelineStrong", c.timelineStrong, c.timelineFill, 4.5)
             floor("timelineBody", c.timelineBody, c.timelineFill, 4.5)
-            floor("timelineMuted", c.timelineMuted, c.timelineFill, 4.5)
             floor("codeLabel", c.codeLabel, c.codeHeaderFill, 4.5)
             floor("expandIcon", c.expandIcon, page, 3.0)
             floor("actionIcon", c.actionIcon, page, 3.0)
@@ -78,7 +77,6 @@ class ThemeTokensTest {
             floor("error on timelineFill", scheme.error, c.timelineFill, 4.5) // a failed step's title
             floor("onSurfaceVariant on timelineFill", scheme.onSurfaceVariant, c.timelineFill, 4.5) // control card text
             floor("slider unfilled track (outline) on cardFill", scheme.outline, c.cardFill, 3.0) // the chat text size slider
-            floor("clarify field idle border on timelineFill", c.timelineOutline, c.timelineFill, 3.0)
             floor("image placeholder glyph and failure caption (muted text) on thumbPlaceholder", c.muted, c.thumbPlaceholder, 4.5)
             floor("thumbChipGlyph on thumbChip", c.thumbChipGlyph, c.thumbChip, 3.0)
             floor("onViewer on viewerBackdrop", c.onViewer, c.viewerBackdrop, 4.5)

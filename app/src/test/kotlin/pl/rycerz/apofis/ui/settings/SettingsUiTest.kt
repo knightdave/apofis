@@ -1,5 +1,6 @@
 package pl.rycerz.apofis.ui.settings
 
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -32,6 +33,14 @@ import pl.rycerz.apofis.settings.ThemeMode
 import pl.rycerz.apofis.ui.clippedTexts
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 
+/** The screen over stored preferences (all at their defaults unless a test wrote one). */
+@Composable
+internal fun StoredSettings(notifications: @Composable () -> Unit = {}, onConnection: () -> Unit = {}, onLicenses: () -> Unit = {}) =
+    SettingsScreen(
+        remember { Preferences(ApplicationProvider.getApplicationContext()) }, "https://hermes.example:8642/", "0.1.0",
+        notifications, onConnection = onConnection, onLicenses = onLicenses, onBack = {},
+    )
+
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [37], qualifiers = "w360dp-h760dp-xhdpi")
@@ -45,10 +54,7 @@ class SettingsUiTest {
     /** The screen bound to stored preferences, as the app shows it. */
     private fun show() = rule.setContent {
         ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
-            SettingsScreen(
-                remember { stored() }, "https://hermes.example:8642/", "0.1.0", notifications = {},
-                onConnection = { events += "connection" }, onLicenses = { events += "licenses" }, onBack = {},
-            )
+            StoredSettings(onConnection = { events += "connection" }, onLicenses = { events += "licenses" })
         }
     }
 

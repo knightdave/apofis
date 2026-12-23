@@ -1,5 +1,6 @@
 package pl.rycerz.apofis.ui
 
+import pl.rycerz.apofis.ui.settings.StoredSettings
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import android.os.Looper
 import org.junit.Assert.assertEquals
@@ -53,7 +54,6 @@ import pl.rycerz.apofis.ui.chat.withLive
 import pl.rycerz.apofis.ui.connect.ConnectScreen
 import pl.rycerz.apofis.ui.connect.ConnectState
 import pl.rycerz.apofis.ui.connect.ConnectViewModel
-import pl.rycerz.apofis.ui.settings.SettingsScreen
 import pl.rycerz.apofis.notify.NotificationAccess
 import pl.rycerz.apofis.notify.Runtime
 import pl.rycerz.apofis.push.PushState
@@ -101,32 +101,10 @@ class ScreenshotTest {
         rule.windowShot("connect_server_change", hasText("Switch server?")) { ConnectScreen(vm, onBack = null) }
     }
 
-    @Composable
-    private fun Settings() = SettingsScreen(
-        serverUrl = "https://hermes.example:8642/",
-        themeMode = ThemeMode.SYSTEM,
-        dynamicColor = true,
-        pureBlack = false,
-        blur = false,
-        chatFontScale = 1f,
-        enterToSend = false,
-        haptics = true,
-        versionName = "0.1.0",
-        notifications = { NotificationsRow(NotificationsUi(NotificationAccess(Runtime.GRANTED, true, true, true), PushState.NoDistributor, null)) {} },
-        onConnection = {},
-        onThemeMode = {},
-        onDynamicColor = {},
-        onPureBlack = {},
-        onBlur = {},
-        onChatFontScale = {},
-        onEnterToSend = {},
-        onHaptics = {},
-        onLicenses = {},
-        onBack = {},
-    )
-
     @Test
-    fun settings_light() = rule.shot("settings_light", ThemeMode.LIGHT) { Settings() }
+    fun settings_light() = rule.shot("settings_light", ThemeMode.LIGHT) {
+        StoredSettings({ NotificationsRow(NotificationsUi(NotificationAccess(Runtime.GRANTED, true, true, true), PushState.NoDistributor, null)) {} })
+    }
 
     // ---- chat ----
 

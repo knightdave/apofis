@@ -3,13 +3,10 @@ package pl.rycerz.apofis.ui.settings
 import android.content.Intent
 import android.content.SharedPreferences
 import android.provider.Settings
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,14 +18,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.heading
@@ -49,7 +43,6 @@ import pl.rycerz.apofis.push.TestPush
 import pl.rycerz.apofis.push.TestPushResult
 import pl.rycerz.apofis.ui.theme.ApofisDialog
 import pl.rycerz.apofis.ui.theme.ApofisSheet
-import pl.rycerz.apofis.ui.theme.ApofisTheme
 import pl.rycerz.apofis.ui.theme.SheetRow
 
 /** What Settings shows about notifications: system access, the push state as the registrar reports it, the last test. */
@@ -104,22 +97,13 @@ internal fun iconOf(ui: NotificationsUi): Int = if (ui.push is PushState.On && u
 /** The Settings row: the state, and under it the fallback line while push is off; one selection feedback per tap. */
 @Composable
 fun NotificationsRow(ui: NotificationsUi, enabled: Boolean = true, onClick: () -> Unit) {
-    val haptics = ApofisTheme.haptics
     val value = lines(stringResource(valueOf(ui)), summaryOf(ui)?.let { stringResource(it) })
-    // Unavailable: faded as a disabled sheet row is (0.38), its value and fallback line still there to read.
-    RowLayout(
-        Modifier.clickable(enabled = enabled, role = Role.Button) { haptics.selection(); onClick() }.alpha(if (enabled) 1f else 0.38f),
-        iconOf(ui),
-        stringResource(R.string.settings_notifications),
-        value,
-    ) {
-        Icon(painterResource(R.drawable.lucide_chevron_right), null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
+    InfoRow(iconOf(ui), stringResource(R.string.settings_notifications), value, enabled, onClick)
 }
 
 /** Before the registrar and the access have been read off the main thread: the title only, no state and no action. */
 @Composable
-private fun PendingRow() = RowLayout(Modifier, R.drawable.lucide_bell, stringResource(R.string.settings_notifications)) {}
+private fun PendingRow() = InfoRow(R.drawable.lucide_bell, stringResource(R.string.settings_notifications))
 
 @Composable
 private fun ErrorLine(message: Int, modifier: Modifier) = Text(
