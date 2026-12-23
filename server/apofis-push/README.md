@@ -28,7 +28,7 @@ it check the replies it started and look at the newest chats of the server.
   The origin allowlist still stops a record from sending anywhere but `https://ntfy.sh`.
 - **Never blocks Hermes.** The hook returns at once and does no work on the database. It hands the
   work to at most two background children per Hermes home and drops the wake when both are busy (the
-  app's 15 minute check covers it). A child starts no new request after 20 s and is ended by the
+  app's own check, every 15 minutes at best, covers it). A child starts no new request after 20 s and is ended by the
   kernel at 25 s whatever it is doing (except I/O the kernel itself cannot interrupt). Each request gets 5 s. Errors are swallowed and the hook prints nothing.
 - **Read-only.** The child opens `state.db` with a read-only SQLite connection, reads the phone
   registrations (hidden `apofis-push-*` sessions), closes it before any network, and never writes or

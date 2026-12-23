@@ -411,7 +411,7 @@ class HarnessSelfTest {
 
     @Test
     fun settingsRowValueIsAWholeSegment() {
-        val off = segments(listOf("Notifications, Off\nWithout push, the app checks about every 15 minutes"))
+        val off = segments(listOf("Notifications, Off\nWithout push, notifications can come up to an hour late"))
         assertEquals(listOf("Notifications", "Off"), off.take(2))
         val missing = segments(listOf("Notifications", "ntfy is not installed"))
         assertFalse("ntfy" in missing.drop(1))
