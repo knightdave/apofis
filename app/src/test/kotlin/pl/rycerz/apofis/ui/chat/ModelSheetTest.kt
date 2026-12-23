@@ -593,7 +593,8 @@ class ModelSheetTest {
         val vm = vm()
         host(vm)
         vm.openModelSheet()
-        rule.waitUntil(10_000) { vm.state.value.models != null }
+        waitFor(hasText("Other"))
+        assertEquals(listOf("Other, Server default", "Qwen 3 8B, one/qwen3-8b", "Qwen 3 8B, two/qwen3-8b"), listed().slice(1..3))
         rule.onNodeWithText("More models").performClick()
         rule.waitForIdle()
         assertEquals(listOf("local, 3", "Qwen 3 8B, one/qwen3-8b", "Qwen 3 8B, two/qwen3-8b", "Other"), listed("model.list"))

@@ -32,6 +32,10 @@ private fun readable(word: String): String {
     }
 }
 
+/** The models, as provider and id, that share their name with another one of their provider: their ids tell them apart. */
+internal fun ModelOptions?.alike(): Set<Pair<String?, String?>> =
+    this?.providers.orEmpty().flatMap { p -> p.models.groupBy(::modelName).values.filter { it.size > 1 }.flatten().map { p.slug to it } }.toSet()
+
 private fun String.capital() = replaceFirstChar { it.uppercase() }
 
 /** What the model button says: [name] is null while the server's default is not known by name, [level] while it is the server's own. */

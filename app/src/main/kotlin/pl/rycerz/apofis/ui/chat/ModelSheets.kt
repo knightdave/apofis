@@ -98,13 +98,15 @@ internal fun ReasoningSheet(choice: ChatModel, options: ModelOptions?, onPick: (
 private fun Menu(sheet: ChoiceSheet.Model, choice: ChatModel, onPick: (String?, String?) -> Unit, onRetry: () -> Unit, onDismiss: () -> Unit, open: (Page) -> Unit) {
     val options = sheet.options
     val short = remember(options, choice, sheet.used) { shortList(options, choice, sheet.used) }
+    val alike = remember(options) { options.alike() }
     Column(Modifier.testTag("model.menu").verticalScroll(rememberScrollState())) { // a short window still reaches every row
         PageBar(R.string.model_title, R.drawable.lucide_x, R.string.sheet_close, onDismiss)
         val server = stringResource(R.string.model_default)
         val default = options?.defaultModel?.let(::modelName)
         Choice(0, short.size + 1, default ?: server, server.takeIf { default != null }, options.isDefault(choice)) { onPick(null, null) }
         short.forEachIndexed { i, m ->
-            Choice(i + 1, short.size + 1, modelName(m.model!!), options?.providers?.firstOrNull { it.slug == m.provider }?.name ?: m.provider, m.isModelOf(choice)) { onPick(m.provider, m.model) }
+            val note = if (m.provider to m.model in alike) m.model else options?.providers?.firstOrNull { it.slug == m.provider }?.name ?: m.provider
+            Choice(i + 1, short.size + 1, modelName(m.model!!), note, m.isModelOf(choice)) { onPick(m.provider, m.model) }
         }
         if (sheet.failed) {
             Text(
@@ -130,8 +132,7 @@ private fun AllModels(options: ModelOptions, choice: ChatModel, onPick: (String?
     var query by rememberSaveable { mutableStateOf("") }
     val found = remember(options, query) { options.search(query) }
     val list = rememberLazyListState()
-    // Models of one provider that get the same name show their ids too.
-    val alike = remember(options) { options.providers.flatMap { p -> p.models.groupBy(::modelName).values.filter { it.size > 1 }.flatten().map { p.slug to it } }.toSet() }
+    val alike = remember(options) { options.alike() }
     Column(Modifier.fillMaxHeight().imePadding()) {
         PageBar(R.string.model_more, R.drawable.lucide_arrow_left, R.string.back, onBack)
         SearchField(query, {
@@ -269,7 +270,7 @@ private fun Choice(
         if (value != null) {
             val muted = ApofisTheme.colors.muted
             if (value.isEmpty()) Spacer(Modifier.weight(1f))
-            else Text(value, Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.bodyLarge, color = muted, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            else Text(value, Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.bodyLarge, color = muted, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Icon(painterResource(R.drawable.lucide_chevron_right), null, Modifier.padding(start = 8.dp).size(18.dp), tint = muted)
         }
         if (selected == true) Icon(painterResource(R.drawable.lucide_check), null, Modifier.padding(start = 12.dp).size(20.dp), tint = primary)

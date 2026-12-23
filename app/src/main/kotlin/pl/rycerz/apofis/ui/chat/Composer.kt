@@ -51,6 +51,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -69,7 +70,6 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.Placeable
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.input.indirect.IndirectPointerEvent
 import androidx.compose.ui.input.indirect.IndirectPointerEventType
@@ -245,15 +245,16 @@ internal fun ComposerParts(
     Box(Modifier.then(backplate).frostedGlass(backdrop, shape, colors.glassFill, colors.glassBorder)) // the card
     val hint = if (mode == ComposerMode.ANSWER) R.string.chat_clarify_hint else R.string.chat_message_hint
     var closed by remember { mutableStateOf(false) } // the keyboard was closed and nothing typed since
+    var inField by remember { mutableStateOf(false) }
     val edited: (String) -> Unit = {
         closed = false
         onDraftChange(it)
     }
-    DraftField(draft, edited, submit, busy, enterToSend, expanded, style, pad, focusRequester, hint) { lines = it }
+    DraftField(draft, edited, submit, busy, enterToSend, expanded, style, pad, focusRequester, hint, onFocus = { inField = it }) { lines = it }
     val keyboard = keyboardOpens()
     LaunchedEffect(focused) {
         closed = false
-        if (focused) snapshotFlow { keyboard.value }.dropWhile { !it }.collect { closed = !it }
+        if (focused) snapshotFlow { keyboard.value }.dropWhile { !it }.collect { closed = !it && inField } // it also closes when the focus goes on to a button
     }
     val typing = focused && !closed && model != null && mode != ComposerMode.ANSWER
     val typingNow by rememberUpdatedState(onTyping)
@@ -331,7 +332,7 @@ private fun keyboardOpens(): State<Boolean> {
     return remember(end, density) { derivedStateOf { end.getBottom(density) > 0 } }
 }
 
-/** The chat's model and thinking level, right of Plus: a pill in a 48 dp target. A long name is cut, but never to less than [NAME_MIN]. */
+/** The chat's model and thinking level, right of Plus: a pill in a 48 dp target. What does not fit is cut from the name, down to [NAME_MIN], then from the level. */
 @Composable
 private fun ModelButton(model: ModelLabel, onClick: () -> Unit, modifier: Modifier) {
     val source = remember { MutableInteractionSource() }
@@ -342,36 +343,32 @@ private fun ModelButton(model: ModelLabel, onClick: () -> Unit, modifier: Modifi
             .clickable(source, null, onClickLabel = stringResource(R.string.model_change), role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Row(
+        val style = MaterialTheme.typography.bodyMedium
+        Layout(
+            {
+                Text(model.name ?: stringResource(R.string.model_default), style = style, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (model.level != null) Text(stringResource(reasoningLabel(model.level)), Modifier.padding(start = 6.dp), style = style, color = ApofisTheme.colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            },
             Modifier
                 .clip(CircleShape)
                 .heightIn(min = 36.dp)
                 .background(ApofisTheme.colors.chipFill)
                 .wash(source, CircleShape)
                 .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val style = MaterialTheme.typography.bodyMedium
-            Text(
-                model.name ?: stringResource(R.string.model_default),
-                Modifier.weight(1f, fill = false),
-                style = style,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (model.level != null) Text(stringResource(reasoningLabel(model.level)), Modifier.leaving(NAME_MIN).padding(start = 6.dp), style = style, color = ApofisTheme.colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        ) { parts, c ->
+            val least = minOf(parts[0].maxIntrinsicWidth(c.maxHeight), NAME_MIN.roundToPx())
+            val level = parts.getOrNull(1)?.measure(Constraints(maxWidth = (c.maxWidth - least).coerceAtLeast(0)))
+            val name = parts[0].measure(Constraints(maxWidth = (c.maxWidth - (level?.width ?: 0)).coerceAtLeast(0)))
+            val height = maxOf(name.height, c.minHeight)
+            layout(name.width + (level?.width ?: 0), height) {
+                name.placeRelative(0, (height - name.height) / 2)
+                level?.placeRelative(name.width, (height - level.height) / 2)
+            }
         }
     }
 }
 
 private val NAME_MIN = 72.dp
-
-/** Takes at most what leaves [room] in its row. */
-private fun Modifier.leaving(room: Dp) = layout { measurable, constraints ->
-    val p = measurable.measure(constraints.copy(maxWidth = (constraints.maxWidth - room.roundToPx()).coerceAtLeast(0)))
-    layout(p.width, p.height) { p.place(0, 0) }
-}
 
 /**
  * The field: the holder's [draft] with the field's own selection, in a scope of its own, so moving the cursor recomposes
@@ -392,6 +389,7 @@ private fun DraftField(
     pad: Dp,
     focusRequester: FocusRequester,
     hint: Int,
+    onFocus: (Boolean) -> Unit,
     onLines: (Int) -> Unit,
 ) {
     var own by remember { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
@@ -403,13 +401,17 @@ private fun DraftField(
     BasicTextField(
         own.copy(text = draft),
         { v ->
-            val was = own.text
-            own = v
-            if (v.text != draft || v.text != was) onDraftChange(v.text)
+            // While [busy] it shows the text being stored, which no keystroke may change. Not readOnly: that closes the keyboard.
+            if (!busy || v.text == draft) {
+                val was = own.text
+                own = v
+                if (v.text != draft || v.text != was) onDraftChange(v.text)
+            }
         },
         Modifier
             .fillMaxWidth()
             .focusRequester(focusRequester)
+            .onFocusChanged { onFocus(it.isFocused) }
             .semantics { traversalIndex = -1f } // read before the buttons
             .testTag(FIELD_TAG)
             .onPreviewKeyEvent { e ->
@@ -420,7 +422,6 @@ private fun DraftField(
                     EnterKey.CONSUME -> true
                 }
             },
-        readOnly = busy, // it shows the text being stored, which no keystroke may change
         textStyle = style,
         keyboardOptions = KeyboardOptions(imeAction = if (enterToSend) ImeAction.Send else ImeAction.Default),
         keyboardActions = KeyboardActions(onSend = { if (enterToSend) submit() }),

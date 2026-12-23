@@ -48,8 +48,7 @@ canonical mode: runs go through the session authority (admissions, `execution_ge
 `reasoning.available` reaches `/v1/runs` events in canonical mode (see the table).
 
 ### GET /api/model/options
-No fixture in this task: the body describes the server's provider accounts, so a deliberately
-minimal capture is left to milestone 4 (model picker). Shape, from the live response and
+No fixture: the body describes the server's provider accounts. Shape, from the live response and
 `gateway/platforms/api_server.py:2434-2451`: `{providers: [...], model, provider}`, where the
 top-level `model`/`provider` are the server default. Each provider has `slug`, `name`,
 `is_current`, `is_user_defined`, `models` (list of model ids), `total_models`, `source`,

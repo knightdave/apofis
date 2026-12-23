@@ -160,8 +160,10 @@ class ComposerTypingTest {
         show()
         rule.runOnUiThread { inputMode.requestInputMode(InputMode.Keyboard) }
         rule.onNodeWithTag(FIELD_TAG).requestFocus()
+        keyboard(300) // the one on the screen opens as well
         settle()
         rule.onNodeWithTag(MODEL_TAG).requestFocus()
+        keyboard(0) // and closes, for the focus left the field
         settle()
         rule.onNodeWithTag(MODEL_TAG).assertIsFocused()
         assertTwoLines()
@@ -190,10 +192,14 @@ class ComposerTypingTest {
         tapTheField()
         assertTwoLines()
         assertTrue("$send", send.width >= 96)
-        for (text in listOf("Nemotron 3 Super 120B A12B", "Extra high")) {
-            val node = rule.onNode(hasText(text), useUnmergedTree = true).fetchSemanticsNode()
-            val laid = ArrayList<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
-            assertTrue("$text is cut with an ellipsis, not lost: ${node.size}", laid.isLineEllipsized(0) && node.size.width >= 2 * 40)
-        }
+        for (text in listOf("Nemotron 3 Super 120B A12B", "Extra high")) assertTrue("$text is cut with an ellipsis, not lost", isCut(text) && bounds(hasText(text)).width >= 2 * 40)
+        ui = ui.copy(choice = ChatModel("k3", "other", "medium"))
+        rule.waitForIdle()
+        for (text in listOf("K3", "Medium")) assertFalse("$text fits", isCut(text))
+    }
+
+    private fun isCut(text: String): Boolean {
+        val node = rule.onNode(hasText(text), useUnmergedTree = true).fetchSemanticsNode()
+        return ArrayList<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single().isLineEllipsized(0)
     }
 }
