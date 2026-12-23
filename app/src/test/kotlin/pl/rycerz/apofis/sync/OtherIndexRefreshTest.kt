@@ -1029,13 +1029,30 @@ class OtherIndexRefreshTest {
         assertEquals("the archived chat is gone after a refresh", mapOf("o_1" to true, "o_2" to false), g.offered(listRow("o_2")))
         assertTrue("its name or its handle did not outlive the refresh", entry(idx, "o_1").let { it.label == "Backup notes" && it.ref === moved.ref })
         idx.setArchived(moved.ref, false) { patched += it }
-        assertFalse("the unarchived chat stayed under Archived", entry(idx, "o_1").archived)
+        val back = entry(idx, "o_1")
+        assertFalse("the unarchived chat stayed under Archived", back.archived)
+        assertEquals("the unarchived chat is not listed once", mapOf("o_1" to false, "o_2" to false), g.offered(*both))
+        assertTrue("a page opened right after Unarchive was closed by the refresh", entry(idx, "o_1").ref === back.ref)
         assertEquals("the unarchived chat is still kept", mapOf("o_2" to false), g.offered(listRow("o_2")))
         g.offered(*both)
         idx.setArchived(entry(idx, "o_1").ref, true) { patched += it }
         assertEquals("a chat unarchived elsewhere stayed under Archived", mapOf("o_1" to false, "o_2" to false), g.offered(*both))
         assertEquals("a chat unarchived elsewhere is still kept", mapOf("o_2" to false), g.offered(listRow("o_2")))
         assertEquals("another chat was changed", listOf("o_1", "o_1", "o_1"), patched)
+    }
+
+    /** Compression gives a chat a new id and keeps its root, which is all the list says about the ids before. */
+    @Test
+    fun anArchivedChatThatWasCompressedElsewhereIsListedOnce() = runBlocking<Unit> {
+        val g = graphs.graph()
+        val idx = g.idx!!
+        g.offered(listRow("o_1"))
+        idx.setArchived(entry(idx, "o_1").ref, true) { }
+        assertEquals("unarchived and compressed: not exactly the new id is listed", mapOf("tip_1" to false), g.offered(listRow("tip_1", root = "o_1")))
+        idx.setArchived(entry(idx, "tip_1").ref, true) { }
+        assertEquals("compressed again", mapOf("tip_2" to false), g.offered(listRow("tip_2", root = "o_1")))
+        idx.setArchived(entry(idx, "tip_2").ref, true) { }
+        assertEquals("a pinned one the server lists as archived", mapOf("tip_3" to true), g.offered(listRow("tip_3", root = "o_1", pinned = true, archived = true)))
     }
 
     @Test

@@ -303,7 +303,7 @@ abstract class TemporaryFixture {
         key: String,
         title: String = "Title $key",
         onServer: Boolean = true,
-        createStarted: Boolean = false,
+        createStarted: Boolean = onServer && isTemporaryKey(key), // a temporary chat of these tests was made on this phone
         currentId: String = key,
         lineage: String = "",
         hidden: Boolean = false,
@@ -380,6 +380,22 @@ class TemporaryLeaveTest : TemporaryFixture() {
         vm.onQuery("Secret")
         vm.rows.await { it.chats().isEmpty() }
         assertEquals(1, deletes().size)
+    }
+
+    /** Another phone's temporary chat, or one a client named so: leaving it is no Delete. */
+    @Test
+    fun leavingOneThisPhoneDidNotMakeDeletesNothing() = runBlocking<Unit> {
+        session(T, createStarted = false)
+        session(A)
+        val vm = vm(lastChat = T)
+        vm.selected.await { it == T }
+
+        vm.onSelect(A)
+        vm.selected.await { it == A }
+        withTimeout(60_000) { vm.leavesEnded() } // the note decision is made
+        assertEquals(emptyList<String>(), deletes())
+        assertNull(note(A))
+        vm.rows.await { T in it.chats() }
     }
 
     @Test

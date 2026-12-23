@@ -11,22 +11,20 @@ POST https://ntfy.sh/up<12 characters>?up=1
 Content-Type: application/json
 X-UnifiedPush: 1
 
-{"session_id":"apofis-<uuid>","kind":"finished"}
+{"kind":"finished"}
 ```
 
-`kind` is `finished` or `needs_input`. A chat another client created sends only its kind, because
-that client chose the id, and so does an API approval Hermes could not tie to a session. The app
-never reads this body: any message only makes it run its own check of the replies it started.
+`kind` is `finished` or `needs_input`. The app never reads this body: any message only makes it run
+its own check of the replies it started.
 
 - **No Firebase.** `X-UnifiedPush: 1` makes ntfy treat the message as UnifiedPush, which skips its
   Firebase relay. ntfy hands it only to the ntfy app on the phone, over the app's own connection.
-- **Privacy.** No title, text, command, tool name or run id is sent. ntfy.sh sees the time, the
-  phone's topic and the session id of a chat the app created. The log never holds endpoints, paths,
-  record text or stdin.
+- **Privacy.** No title, text, command, tool name, session id or run id is sent. ntfy.sh sees the
+  time, the kind and the phone's topic. The log never holds endpoints, paths, record text or stdin.
 - **Trust boundary.** A registration is a hidden Hermes session the app creates with the profile's
   API key. Anyone holding that key can create one with a topic of their choice, so the hook would
   also wake that topic, and many such records can crowd out real phones. ntfy does not tie a topic
-  to one phone: whoever subscribes to the topic receives the session ids, event kinds and timing.
+  to one phone: whoever subscribes to the topic receives the event kinds and timing.
   The origin allowlist still stops a record from sending anywhere but `https://ntfy.sh`.
 - **Never blocks Hermes.** The hook returns at once and does no work on the database. It hands the
   work to at most two background children per Hermes home and drops the wake when both are busy (the

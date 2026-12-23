@@ -913,7 +913,7 @@ class ParentNeverWaitsTest(RealChildMixin, unittest.TestCase):
         self.assertEqual(len(server.requests), 1)
         path, headers, body = server.requests[0]
         self.assertTrue(path == "/upWIRECHECK012?up=1", "request path (value withheld)")
-        self.assertEqual(body, b'{"session_id":"%s","kind":"finished"}' % APP.encode())
+        self.assertEqual(body, b'{"kind":"finished"}')
         self.assertEqual(headers.get("x-unifiedpush"), "1")
         self.assertRegex(fx.log_text(), r"on_session_end matched regs=1 http://127\.0\.0\.1:\d+=200\n$")
 
@@ -1434,10 +1434,7 @@ class EndpointTest(unittest.TestCase):
 
 class SendTest(unittest.TestCase):
     def test_exact_bodies_and_headers(self):
-        self.assertEqual(ap.push_body(APP, "finished"), b'{"session_id":"%s","kind":"finished"}' % APP.encode())
-        self.assertEqual(ap.push_body(None, "needs_input"), b'{"kind":"needs_input"}')
-        for other in (uuid_n(1), "jane-doe-taxes", APP + "x"):  # another client's id can be private: never sent
-            self.assertEqual(ap.push_body(other, "finished"), b'{"kind":"finished"}')
+        self.assertEqual(ap.push_body("finished"), b'{"kind":"finished"}')  # never a session id: it can be private
         fx = Fixture(self)
         fx.app()
         fx.record()
@@ -1447,7 +1444,7 @@ class SendTest(unittest.TestCase):
         self.assertEqual(timeout, 5.0)
         self.assertTrue(req.full_url == VALID, "mismatch (values withheld)")
         self.assertEqual(req.get_method(), "POST")
-        self.assertEqual(req.data, b'{"session_id":"%s","kind":"needs_input"}' % APP.encode())
+        self.assertEqual(req.data, b'{"kind":"needs_input"}')
         names = {k.lower(): v for k, v in req.header_items()}
         self.assertEqual(names, {"content-type": "application/json", "x-unifiedpush": "1"})
 
@@ -1459,13 +1456,13 @@ class SendTest(unittest.TestCase):
         self.assertEqual(req.data, b'{"kind":"needs_input"}')
         self.assertRegex(fx.log_text(), r"on_human_input_request matched regs=1 https://ntfy\.sh=200\n$")
 
-    def test_compressed_session_pushes_root(self):
+    def test_compressed_session_pushes(self):
         fx = Fixture(self)
         fx.app(end_reason="compression")
         fx.session("tip", parent=APP)
         fx.record()
         code, opener = fx.send(session="tip")
-        self.assertEqual(opener.calls[0][0].data, b'{"session_id":"%s","kind":"finished"}' % APP.encode())
+        self.assertEqual([c[0].data for c in opener.calls], [b'{"kind":"finished"}'])
 
     def test_ignored_opener_cannot_escape(self):
         """If delivery ever used the real opener for a public origin, the guard blocks it and records it."""

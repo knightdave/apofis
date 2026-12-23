@@ -429,10 +429,10 @@ class OtherAdmission internal constructor(private val publication: StateFlow<Oth
     override fun toString() = "OtherAdmission"
 }
 
-/** The list row of an archived chat as [OtherIndex.recall] gives it to the partition; its source is not known here, only that it is not the API. */
+/** The list row of an archived chat as [OtherIndex.recall] gives it to the partition. */
 private fun ArchivedOtherEntity.toDto() = SessionDto(
-    id = id, source = "", title = label, pinned = false, archived = true, hidden = false, startedAt = startedAt,
-    lastActive = lastActive, messageCount = 1, preview = null, lineageRootId = null,
+    id = id, source = source, title = label, pinned = false, archived = true, hidden = false, startedAt = startedAt,
+    lastActive = lastActive, messageCount = 1, preview = null, lineageRootId = root,
 )
 
 /** The maximum number of passes over the ids in one decision; a decision whose offer is republished during every one of them is denied. */
@@ -452,7 +452,7 @@ private const val DECISION_READS = 3
  */
 class OtherIndex(private val db: AppDatabase) {
     /** One live offer's claims: private to this file, never handed out. */
-    private class ClaimedEntry(val entry: OtherEntry, val rawId: String, val identity: List<Any?>, val ids: Set<String>)
+    private class ClaimedEntry(val entry: OtherEntry, val shown: Sighting, val ids: Set<String>)
 
     private val token = Any() // the issuer of this index's leases: a lease never refers to the index itself
     private val lock = Any() // guards every field below; never held across a suspension
@@ -521,13 +521,13 @@ class OtherIndex(private val db: AppDatabase) {
             if (offered == null || closed || ticket != lossEpoch || online == false || job?.isActive == false || !current()) {
                 return@synchronized false
             }
-            val kept = claimed.values.associateBy { it.rawId }
+            val kept = claimed.values.associateBy { it.shown.id }
             val next = LinkedHashMap<OtherLease, ClaimedEntry>()
             for (c in offered) {
                 val s = c.seen.shown
                 // A continuous, compatible offer keeps its handle and lease; any other gets fresh ones.
-                val ref = kept[s.id]?.takeIf { it.identity == s.identity }?.entry?.ref ?: OtherRef(s.id, OtherLease(token), c.key)
-                next[ref.lease] = ClaimedEntry(OtherEntry(ref, s.label, s.pinned, s.archived, s.startedAt, s.lastActive), s.id, s.identity, c.seen.ids)
+                val ref = kept[s.id]?.takeIf { it.shown.identity == s.identity }?.entry?.ref ?: OtherRef(s.id, OtherLease(token), c.key)
+                next[ref.lease] = ClaimedEntry(OtherEntry(ref, s.label, s.pinned, s.archived, s.startedAt, s.lastActive), s, c.seen.ids)
             }
             replace(next, retired)
             true
@@ -536,13 +536,17 @@ class OtherIndex(private val db: AppDatabase) {
 
     /**
      * Under the repository lock, before [publish]: the server lists no archived chat, so one archived here ([setArchived])
-     * is added to [seen] from its record until the server lists it again as not archived; then its record goes.
+     * is added to [seen] from its record while the server lists nothing of it. Once the server lists it as not archived,
+     * under any id of its lineage, its record goes.
      */
-    internal suspend fun recall(listed: Map<String, SessionDto>, seen: Sightings) {
+    internal suspend fun recall(listed: Collection<SessionDto>, seen: Sightings) {
         val records = db.archivedOtherDao().all().ifEmpty { return }
-        val back = listed.values.filter { !it.archived }.flatMapTo(HashSet()) { it.lineageIds + it.id }
+        fun idsOf(rows: Collection<SessionDto>) = rows.flatMapTo(HashSet()) { it.lineageIds + it.id + sessionKeyOf(it) }
+        val any = idsOf(listed)
+        val back = idsOf(listed.filter { !it.archived })
         for (r in records) {
-            if (r.id in back) db.archivedOtherDao().delete(r.id) else if (r.id !in listed) seen.observe(listOf(r.toDto()))
+            fun within(ids: Set<String>) = r.id in ids || (r.root ?: r.id) in ids
+            if (within(back)) db.archivedOtherDao().delete(r.id) else if (!within(any)) seen.observe(listOf(r.toDto()))
         }
     }
 
@@ -556,22 +560,20 @@ class OtherIndex(private val db: AppDatabase) {
         try {
             withRepositoryLock {
                 val claim = synchronized(lock) { claimed[ref.lease] } ?: throw ApiError.NotFound
-                val id = claim.rawId
-                val record = ArchivedOtherEntity(id, claim.entry.label, claim.entry.startedAt, claim.entry.lastActive)
+                val s = claim.shown.copy(archived = archived) // as the next refresh sees it, so the new handle outlives that
                 // Kept before the request: if its answer is lost, the next refresh drops the record of a chat still listed.
-                if (archived) db.archivedOtherDao().upsert(record)
+                if (archived) db.archivedOtherDao().upsert(ArchivedOtherEntity(s.id, s.root, s.source, s.label, s.startedAt, s.lastActive))
                 try {
-                    patch(id)
+                    patch(s.id)
                 } catch (e: ApiError.NotFound) {
-                    db.archivedOtherDao().delete(id)
+                    db.archivedOtherDao().delete(s.id)
                     synchronized(lock) { withdraw(setOf(ref.lease), retired) }
                     throw e
                 }
-                if (!archived) db.archivedOtherDao().delete(id)
-                val s = record.toDto().sighting() // the identity [recall] gives it, so the handle outlives the next refresh
-                val moved = claim.entry.copy(ref = OtherRef(id, OtherLease(token), ref.key), archived = archived)
+                if (!archived) db.archivedOtherDao().delete(s.id)
+                val moved = claim.entry.copy(ref = OtherRef(s.id, OtherLease(token), ref.key), archived = archived)
                 synchronized(lock) {
-                    if (ref.lease in claimed) replace(claimed - ref.lease + (moved.ref.lease to ClaimedEntry(moved, id, s.identity, claim.ids)), retired)
+                    if (ref.lease in claimed) replace(claimed - ref.lease + (moved.ref.lease to ClaimedEntry(moved, s, claim.ids)), retired)
                 }
             }
         } finally {

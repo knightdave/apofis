@@ -384,6 +384,19 @@ class ChatRepositorySyncTest {
         assertNull(dao.get("apofis-arch"))
     }
 
+    /** A chat of another client that the server has not titled: its first question names it, also once it is archived. */
+    @Test
+    fun anUntitledArchivedChatKeepsItsFirstQuestion() = runTest {
+        val row = """{"id":"c1","source":"api_server","title":null,"pinned":false,"archived":false,"hidden":false,"started_at":1.0,"message_count":2"""
+        respond(page("""$row,"last_active":2.0,"preview":"Where is the key?"}"""))
+        repo.refreshSessions()
+        db.sessionDao().upsert(db.sessionDao().get("c1")!!.copy(archived = true))
+        respond(page())
+        respond("""{"object":"hermes.session","session":${row.replace("\"archived\":false", "\"archived\":true")}}}""") // an exact reply has no preview
+        repo.refreshSessions()
+        assertEquals("Where is the key?", repo.sessions(archived = true).first().single().title)
+    }
+
     @Test
     fun setArchivedKeepsPinState() = runTest {
         db.sessionDao().upsert(session("apofis-s", pinned = true))

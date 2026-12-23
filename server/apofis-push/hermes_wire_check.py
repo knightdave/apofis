@@ -219,7 +219,7 @@ def main():
             path, headers, body = fake.requests[-1]
             assert path == "/upWIRECHECK012?up=1", path
             assert headers.get("x-unifiedpush") == "1", headers
-            assert body == json.dumps({"session_id": APP, "kind": kind}, separators=(",", ":")).encode(), body
+            assert body == json.dumps({"kind": kind}, separators=(",", ":")).encode(), body
             print("  POST ok:", body.decode())
 
         # The ~/.hermes/... form: Hermes expands only a leading ~, so after "python3 -I" it stays literal;

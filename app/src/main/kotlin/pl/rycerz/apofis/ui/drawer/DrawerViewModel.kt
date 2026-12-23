@@ -632,15 +632,19 @@ class DrawerViewModel(
     /**
      * Leaving the temporary chat [previous] for [newKey] deletes it: once, without a dialog, in a job of its own that
      * holds no selection lock (the next selection never waits for it, a cancelled caller does not stop it), bounded at
-     * ten seconds. If that fails the chat stays, listed as it is no longer open, and [newKey] gets a note.
+     * ten seconds. If that fails the chat stays, listed as it is no longer open, and [newKey] gets a note. One this phone
+     * did not make (another phone's, or a client that chose such an id) is a chat like any other: leaving it deletes nothing.
      */
     private fun leaveIf(previous: String?, newKey: String, startNow: Boolean = true): Job? {
         if (previous == null || previous == newKey || !isTemporaryKey(previous)) return null
         leavingFlow.update { it + previous } // before anything suspends: from now on it cannot be listed or reopened
         return viewModelScope.launch(start = if (startNow) CoroutineStart.DEFAULT else CoroutineStart.LAZY) {
+            var madeHere = true
             try {
                 withTimeoutOrNull(LEAVE_TIMEOUT_MS) {
-                    if (db.sessionDao().get(previous) != null) deleteChat(previous, runsMentioned = true, awaitRuns = true)
+                    val row = db.sessionDao().get(previous)
+                    madeHere = row == null || row.createStarted || !row.existsOnServer
+                    if (row != null && madeHere) deleteChat(previous, runsMentioned = true, awaitRuns = true)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -652,7 +656,7 @@ class DrawerViewModel(
             // is read last, with nothing suspending before the write. A read that fails sets nothing (a database closed by
             // a switch): eligibility could not be established.
             try {
-                if (db.sessionDao().get(previous) != null && db.sessionDao().get(newKey) != null && connection.isOpen) {
+                if (madeHere && db.sessionDao().get(previous) != null && db.sessionDao().get(newKey) != null && connection.isOpen) {
                     composer.setNote(newKey, ComposerNote(NoteKind.TEMPORARY_NOT_DELETED))
                 }
             } catch (e: CancellationException) {

@@ -69,6 +69,7 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
         }
     }
 
+    /** The changed session. [ApiError.NotFound] only when the server itself says so (`session_not_found`): any other 404 is [ApiError.Http], as in [deleteSession]. */
     suspend fun patchSession(id: String, title: String? = null, pinned: Boolean? = null, archived: Boolean? = null, hidden: Boolean? = null): SessionDto {
         val body = jsonBody {
             if (title != null) put("title", title)
@@ -76,7 +77,11 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
             if (archived != null) put("archived", archived)
             if (hidden != null) put("hidden", hidden)
         }
-        return exchange(request(url("api/sessions", id)).patch(body.toJsonRequestBody()).build()) { decode<SessionEnvelope>(it) }.session
+        return exchange(request(url("api/sessions", id)).patch(body.toJsonRequestBody()).build(), checked = false) { response ->
+            if (response.code == 404) codeOf(response.body.string()).let { throw if (it == "session_not_found") ApiError.NotFound else ApiError.Http(404, it) }
+            if (!response.isSuccessful) throw errorOf(response)
+            decode<SessionEnvelope>(response)
+        }.session
     }
 
     /**

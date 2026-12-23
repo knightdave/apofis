@@ -260,7 +260,7 @@ class ChatRepository(
                             continue
                         }
                         sightings?.veto(dto) // an exact reply only vetoes; it never mints an entry or gives a label
-                        take(dto, row)
+                        take(dto.copy(preview = dto.preview ?: row.preview), row) // an exact reply has none, and it can name the chat
                     }
                     db.withTransaction {
                         if (!active()) return@withTransaction
@@ -292,7 +292,7 @@ class ChatRepository(
                         val sample = after
                         if (sample != null && others != null && sightings != null) {
                             sightings.claimOwn(cached, sample)
-                            others.recall(listed, sightings)
+                            others.recall(listed.values, sightings)
                             published = others.publish(sightings, ticket, active, retired)
                         }
                     }

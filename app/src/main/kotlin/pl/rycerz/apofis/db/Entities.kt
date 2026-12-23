@@ -128,6 +128,16 @@ data class ImageBindingEntity(
 @Entity(primaryKeys = ["sessionKey", "messageId", "path"])
 data class AgentFileEntity(val sessionKey: String, val messageId: Long, val path: String, val digest: String)
 
-/** A chat of another source archived on this phone. The server lists no archived chat, so this keeps it under Archived until it is unarchived. */
+/**
+ * A chat of another source archived on this phone. The server lists no archived chat, so this keeps it under Archived until
+ * it is unarchived. [root], the first id of a compressed chat, stays the same when a later compression changes its [id].
+ */
 @Entity
-data class ArchivedOtherEntity(@PrimaryKey val id: String, val label: String, val startedAt: Double, val lastActive: Double?)
+data class ArchivedOtherEntity(
+    @PrimaryKey val id: String,
+    val root: String?,
+    val source: String,
+    val label: String,
+    val startedAt: Double,
+    val lastActive: Double?,
+)

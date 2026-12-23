@@ -390,10 +390,24 @@ class OtherDrawerTest {
         assertNull("the sheet stayed open", vm.prompt.value)
         assertEquals("the archived chat is still listed", emptyList<Any>(), vm.rows.value.others())
         assertEquals("Archived lacks the archived chat", listOf(current, archived), vm.archivedRows.value.others())
+        val answer = routes.getValue("PATCH /api/sessions/tip-f")
+        routes["PATCH /api/sessions/tip-f"] = { MockResponse.Builder().code(404).body("<h1>404</h1>").build() } // a proxy's
+        vm.onArchiveOther(vm.archivedRows.value.filterIsInstance<DrawerRow.Other>().first().ref, false)
+        ended()
+        assertEquals("the failure does not show", ActionError.FAILED, vm.prompt.value?.error)
+        vm.dismiss(vm.prompt.value!!.token)
+        routes[L0] = { jsonResponse(page(listOf(listRow("apofis-a", source = "api_server", title = "Garden plans", messages = 2)))) }
+        refreshDirectly()
+        assertEquals("a proxy's 404 lost the archived chat", listOf(current), vm.archivedRows.value.others())
+        routes["PATCH /api/sessions/tip-f"] = answer
+        listBoth()
+        refreshDirectly()
+        vm.onArchiveOther(vm.rows.value.filterIsInstance<DrawerRow.Other>().single().ref, true)
+        ended()
         vm.onArchiveOther(vm.archivedRows.value.filterIsInstance<DrawerRow.Other>().first().ref, false)
         ended()
         assertEquals("the chat did not come back", listOf(current) to listOf(archived), vm.rows.value.others() to vm.archivedRows.value.others())
-        assertEquals("another change was sent", listOf("""{"archived":true}""", """{"archived":false}"""), sent)
+        assertEquals("another change was sent", listOf(true, true, false).map { """{"archived":$it}""" }, sent)
     }
 
     @Test
