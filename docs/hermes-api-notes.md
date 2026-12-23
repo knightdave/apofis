@@ -234,9 +234,9 @@ Checked with a probe id created as `{"id": "apofis-probe-...", "title": ..., "so
 `PATCH` succeeds (`session_patch_foreign_source.json`), `DELETE` succeeds
 (`session_delete_foreign_source.json`), and `POST /v1/runs` is refused before any model call with
 409 `permission_denied` (`run_foreign_source.json`; `gateway/session_api.py:174-227`). So the app
-must never offer rename or delete on a session of another source: the server would allow it. A session
-of source `api_server` takes a run from any client with the key, whoever created it, so the app treats
-all of those alike.
+must never offer rename or delete on a session of another source: the server would allow it. Archiving
+is the one change it offers there. A session of source `api_server` takes a run from any client with
+the key, whoever created it, so the app treats all of those alike.
 
 ### Errors
 `error_401.json` (no header) and `error_401_wrong_key.json`: 401

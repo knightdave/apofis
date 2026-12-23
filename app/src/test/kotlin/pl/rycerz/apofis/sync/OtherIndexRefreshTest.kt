@@ -1007,6 +1007,56 @@ class OtherIndexRefreshTest {
         )
     }
 
+    /** Refreshes from a list of [rows]; the offered ids, and whether each is archived. */
+    private suspend fun Graph.offered(vararg rows: String): Map<String, Boolean> {
+        route(L0, page(rows.toList()))
+        repo.refreshSessions()
+        return entries(idx!!).associate { it.ref.requestSegment() to it.archived }
+    }
+
+    /** The server lists no archived chat, so the phone keeps the one it archived, until it is unarchived here or elsewhere. */
+    @Test
+    fun anOtherArchivedHereStaysUnderArchived() = runBlocking<Unit> {
+        val g = graphs.graph()
+        val idx = g.idx!!
+        val both = arrayOf(listRow("o_1", title = "Backup notes"), listRow("o_2"))
+        val patched = mutableListOf<String>()
+        assertEquals("setup: the offers", mapOf("o_1" to false, "o_2" to false), g.offered(*both))
+        val listed = entry(idx, "o_1").ref
+        idx.setArchived(listed, true) { patched += it }
+        val moved = entry(idx, "o_1")
+        assertTrue("the archived chat kept its place or its handle", moved.archived && moved.ref !== listed && listed.lease.retired)
+        assertEquals("the archived chat is gone after a refresh", mapOf("o_1" to true, "o_2" to false), g.offered(listRow("o_2")))
+        assertTrue("its name or its handle did not outlive the refresh", entry(idx, "o_1").let { it.label == "Backup notes" && it.ref === moved.ref })
+        idx.setArchived(moved.ref, false) { patched += it }
+        assertFalse("the unarchived chat stayed under Archived", entry(idx, "o_1").archived)
+        assertEquals("the unarchived chat is still kept", mapOf("o_2" to false), g.offered(listRow("o_2")))
+        g.offered(*both)
+        idx.setArchived(entry(idx, "o_1").ref, true) { patched += it }
+        assertEquals("a chat unarchived elsewhere stayed under Archived", mapOf("o_1" to false, "o_2" to false), g.offered(*both))
+        assertEquals("a chat unarchived elsewhere is still kept", mapOf("o_2" to false), g.offered(listRow("o_2")))
+        assertEquals("another chat was changed", listOf("o_1", "o_1", "o_1"), patched)
+    }
+
+    @Test
+    fun aFailedArchiveLosesNothing() = runBlocking<Unit> {
+        val g = graphs.graph()
+        val idx = g.idx!!
+        val both = arrayOf(listRow("o_1"), listRow("o_2"))
+        g.offered(*both)
+        val ref = entry(idx, "o_1").ref
+        suspend fun failure(answer: ApiError?): Throwable? = runCatching { idx.setArchived(ref, true) { answer?.let { throw it } } }.exceptionOrNull()
+        assertTrue("setup: no failure", failure(ApiError.Unavailable(null)) is ApiError.Unavailable)
+        assertTrue("a chat moved although the server did not answer", entry(idx, "o_1").let { !it.archived && it.ref === ref })
+        assertEquals("a chat the server still lists became archived", mapOf("o_1" to false, "o_2" to false), g.offered(*both))
+        assertEquals("a chat that was not archived is kept", mapOf("o_2" to false), g.offered(listRow("o_2")))
+        assertEquals("a withdrawn chat was changed", ApiError.NotFound, failure(null))
+        g.offered(*both)
+        val gone = runCatching { idx.setArchived(entry(idx, "o_1").ref, true) { throw ApiError.NotFound } }.exceptionOrNull()
+        assertEquals("a deleted chat gave another failure", ApiError.NotFound, gone)
+        assertEquals("a deleted chat is still offered or kept", listOf("o_2") to mapOf("o_2" to false), idsOf(entries(idx)) to g.offered(listRow("o_2")))
+    }
+
     /** An own row claiming [lineage], apofis-c, committed raw. */
     private fun Graph.claimRaw(lineage: String) {
         // One raw write through the open helper commits outside Room's own transactions: no invalidation refresh starts.

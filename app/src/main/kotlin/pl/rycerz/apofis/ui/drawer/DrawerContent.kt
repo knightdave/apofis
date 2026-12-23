@@ -79,6 +79,10 @@ interface DrawerActions {
     fun onPin(key: String, pinned: Boolean) {}
     fun onArchive(key: String, archived: Boolean) {}
     fun onDeleteRequest(key: String) {}
+
+    /** A read-only chat has one action: Archive, or Unarchive. */
+    fun onOtherLongPress(ref: OtherRef) {}
+    fun onArchiveOther(ref: OtherRef, archived: Boolean) {}
 }
 
 /** Every drawer row's key: each kind in its own namespace, apart from the "archived" shortcut; the lazy list, the short layout and Archived use it. */
@@ -190,7 +194,12 @@ private fun ChatList(rows: List<DrawerRow>, query: String, hasArchived: Boolean,
                     stringResource(R.string.drawer_delete) to { actions.onDeleteRequest(row.key) },
                 ),
             )
-            is DrawerRow.Other -> OtherRow(row) { onOpenOther(row.ref) }
+            is DrawerRow.Other -> OtherRow(
+                row,
+                onClick = { onOpenOther(row.ref) },
+                onLongPress = { actions.onOtherLongPress(row.ref) },
+                a11yActions = listOf(stringResource(R.string.drawer_archive) to { actions.onArchiveOther(row.ref, true) }),
+            )
         }
     }
     val noMatch: @Composable () -> Unit = {
@@ -272,28 +281,32 @@ private fun GroupHeader(label: GroupLabel) {
     )
 }
 
+/** What every row of the list offers: a tap opens it; a long press, and the same actions on the row for accessibility services. */
+@Composable
+private fun Modifier.rowActions(onClick: () -> Unit, onLongPress: () -> Unit, a11yActions: List<Pair<String, () -> Unit>>): Modifier {
+    val haptics = ApofisTheme.haptics
+    return combinedClickable(
+        onLongClickLabel = stringResource(R.string.drawer_more_actions),
+        onLongClick = {
+            haptics.light()
+            onLongPress()
+        },
+        hapticFeedbackEnabled = false, // the app's own light() is the one feedback for this gesture
+        onClick = onClick,
+    ).semantics { customActions = a11yActions.map { (label, run) -> CustomAccessibilityAction(label) { run(); true } } }
+}
+
 /** A chat row: at least 48 dp, radius 16, one-line title; the open chat is tinted. */
 @Composable
 internal fun ChatRow(row: DrawerRow.Chat, onClick: () -> Unit, onLongPress: () -> Unit, a11yActions: List<Pair<String, () -> Unit>>) {
     val scheme = MaterialTheme.colorScheme
-    val moreLabel = stringResource(R.string.drawer_more_actions)
-    val haptics = ApofisTheme.haptics
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(if (row.selected) ApofisTheme.colors.selectedRow else Color.Transparent)
-            .combinedClickable(
-                onLongClickLabel = moreLabel,
-                onLongClick = {
-                    haptics.light()
-                    onLongPress()
-                },
-                hapticFeedbackEnabled = false, // the app's own light() is the one feedback for this gesture
-                onClick = onClick,
-            )
-            .semantics { customActions = a11yActions.map { (label, run) -> CustomAccessibilityAction(label) { run(); true } } }
+            .rowActions(onClick, onLongPress, a11yActions)
             .padding(start = 14.dp, top = 10.dp, end = 8.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -322,13 +335,13 @@ internal fun ChatRow(row: DrawerRow.Chat, onClick: () -> Unit, onLongPress: () -
     }
 }
 
-/** Another client's conversation: the chat row's look, its title or "Conversation", then the mark; Open is its one action. */
+/** Another client's conversation: the chat row's look, its title or "Conversation", then the mark. */
 @Composable
-internal fun OtherRow(row: DrawerRow.Other, onClick: () -> Unit) {
+internal fun OtherRow(row: DrawerRow.Other, onClick: () -> Unit, onLongPress: () -> Unit, a11yActions: List<Pair<String, () -> Unit>>) {
     val scheme = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick) // no long press and no custom actions property: not even an empty one
+            .rowActions(onClick, onLongPress, a11yActions)
             .padding(start = 14.dp, top = 10.dp, end = 8.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

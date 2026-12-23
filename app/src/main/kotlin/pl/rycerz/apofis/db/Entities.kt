@@ -127,3 +127,7 @@ data class ImageBindingEntity(
 /** A picture the agent named in a stored reply ([messageId] of the reply key), bound to the digest of the bytes the app fetched for it. */
 @Entity(primaryKeys = ["sessionKey", "messageId", "path"])
 data class AgentFileEntity(val sessionKey: String, val messageId: Long, val path: String, val digest: String)
+
+/** A chat of another source archived on this phone. The server lists no archived chat, so this keeps it under Archived until it is unarchived. */
+@Entity
+data class ArchivedOtherEntity(@PrimaryKey val id: String, val label: String, val startedAt: Double, val lastActive: Double?)

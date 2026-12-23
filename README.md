@@ -12,7 +12,7 @@ Apofis is an unofficial project. It is not affiliated with, endorsed by or conne
 - Share text and images into the app from other apps, with a confirmation before anything is sent.
 - Slash commands from the composer.
 - A model choice per chat.
-- All chats of the agent in one list. A chat that came through the API server can be continued on the phone, whichever program started it. The others, for example from a chat platform, the command line or a scheduled job, have a lock and are read-only, because the server accepts no message there from an API client.
+- All chats of the agent in one list. A chat that came through the API server can be continued on the phone, whichever program started it. The others, for example from a chat platform, the command line or a scheduled job, have a lock and are read-only, because the server accepts no message there from an API client. They can be archived.
 - Temporary chats.
 - Notifications through ntfy.
 

@@ -59,6 +59,7 @@ import pl.rycerz.apofis.sync.ChatRepository
 import pl.rycerz.apofis.sync.L0
 import pl.rycerz.apofis.sync.OtherIndex
 import pl.rycerz.apofis.sync.SendQueue
+import pl.rycerz.apofis.sync.envelope
 import pl.rycerz.apofis.sync.jsonResponse
 import pl.rycerz.apofis.sync.listRow
 import pl.rycerz.apofis.sync.otherKey
@@ -363,6 +364,36 @@ class OtherDrawerTest {
         advanceUntilIdle()
         val row = db.sessionDao().get(k)
         assertTrue("New chat opened an Other", k !in listOf("tip-f", "pa_1", "apofis-a") && row != null && !row.existsOnServer && vm.selected.value == k)
+    }
+
+    @Test
+    fun aReadOnlyChatIsArchivedAndUnarchived() = graphTest {
+        val vm = openDrawer()
+        val sent = CopyOnWriteArrayList<String>()
+        routes["PATCH /api/sessions/tip-f"] = { r ->
+            sent += r.body!!.utf8()
+            jsonResponse(envelope(listRow("tip-f")))
+        }
+        suspend fun ended() {
+            while (true) {
+                advanceUntilIdle()
+                if (vm.busyActions() == 0) return
+                withContext(Dispatchers.Default) { delay(5) } // the request runs off the scheduler
+            }
+        }
+        vm.onOtherLongPress(vm.rows.value.filterIsInstance<DrawerRow.Other>().single().ref)
+        advanceUntilIdle()
+        val sheet = checkNotNull(vm.prompt.value) { "the read-only row opened no sheet" }
+        assertEquals("the sheet names another chat or state", "Backup notes" to false, sheet.title to sheet.archived)
+        vm.archive(sheet.token, true)
+        ended()
+        assertNull("the sheet stayed open", vm.prompt.value)
+        assertEquals("the archived chat is still listed", emptyList<Any>(), vm.rows.value.others())
+        assertEquals("Archived lacks the archived chat", listOf(current, archived), vm.archivedRows.value.others())
+        vm.onArchiveOther(vm.archivedRows.value.filterIsInstance<DrawerRow.Other>().first().ref, false)
+        ended()
+        assertEquals("the chat did not come back", listOf(current) to listOf(archived), vm.rows.value.others() to vm.archivedRows.value.others())
+        assertEquals("another change was sent", listOf("""{"archived":true}""", """{"archived":false}"""), sent)
     }
 
     @Test

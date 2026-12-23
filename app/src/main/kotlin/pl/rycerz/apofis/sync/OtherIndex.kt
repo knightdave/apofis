@@ -22,8 +22,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import pl.rycerz.apofis.api.ApiError
 import pl.rycerz.apofis.api.SessionDto
 import pl.rycerz.apofis.db.AppDatabase
+import pl.rycerz.apofis.db.ArchivedOtherEntity
 import pl.rycerz.apofis.db.SessionEntity
 
 /** One list row as the reader keeps it: compact, never a SessionEntity. */
@@ -427,6 +429,12 @@ class OtherAdmission internal constructor(private val publication: StateFlow<Oth
     override fun toString() = "OtherAdmission"
 }
 
+/** The list row of an archived chat as [OtherIndex.recall] gives it to the partition; its source is not known here, only that it is not the API. */
+private fun ArchivedOtherEntity.toDto() = SessionDto(
+    id = id, source = "", title = label, pinned = false, archived = true, hidden = false, startedAt = startedAt,
+    lastActive = lastActive, messageCount = 1, preview = null, lineageRootId = null,
+)
+
 /** The maximum number of passes over the ids in one decision; a decision whose offer is republished during every one of them is denied. */
 private const val DECISION_READS = 3
 
@@ -523,6 +531,51 @@ class OtherIndex(private val db: AppDatabase) {
             }
             replace(next, retired)
             true
+        }
+    }
+
+    /**
+     * Under the repository lock, before [publish]: the server lists no archived chat, so one archived here ([setArchived])
+     * is added to [seen] from its record until the server lists it again as not archived; then its record goes.
+     */
+    internal suspend fun recall(listed: Map<String, SessionDto>, seen: Sightings) {
+        val records = db.archivedOtherDao().all().ifEmpty { return }
+        val back = listed.values.filter { !it.archived }.flatMapTo(HashSet()) { it.lineageIds + it.id }
+        for (r in records) {
+            if (r.id in back) db.archivedOtherDao().delete(r.id) else if (r.id !in listed) seen.observe(listOf(r.toDto()))
+        }
+    }
+
+    /**
+     * Archives or unarchives [ref]'s chat on the server through [patch], which is given its id: the one change the app makes
+     * to a chat of another source. The offer then stands in the other list under a fresh handle. Throws what [patch] throws,
+     * and [ApiError.NotFound] when the offer or the chat is gone.
+     */
+    internal suspend fun setArchived(ref: OtherRef, archived: Boolean, patch: suspend (id: String) -> Unit) {
+        val retired = RetiredLeases()
+        try {
+            withRepositoryLock {
+                val claim = synchronized(lock) { claimed[ref.lease] } ?: throw ApiError.NotFound
+                val id = claim.rawId
+                val record = ArchivedOtherEntity(id, claim.entry.label, claim.entry.startedAt, claim.entry.lastActive)
+                // Kept before the request: if its answer is lost, the next refresh drops the record of a chat still listed.
+                if (archived) db.archivedOtherDao().upsert(record)
+                try {
+                    patch(id)
+                } catch (e: ApiError.NotFound) {
+                    db.archivedOtherDao().delete(id)
+                    synchronized(lock) { withdraw(setOf(ref.lease), retired) }
+                    throw e
+                }
+                if (!archived) db.archivedOtherDao().delete(id)
+                val s = record.toDto().sighting() // the identity [recall] gives it, so the handle outlives the next refresh
+                val moved = claim.entry.copy(ref = OtherRef(id, OtherLease(token), ref.key), archived = archived)
+                synchronized(lock) {
+                    if (ref.lease in claimed) replace(claimed - ref.lease + (moved.ref.lease to ClaimedEntry(moved, id, s.identity, claim.ids)), retired)
+                }
+            }
+        } finally {
+            settle(retired)
         }
     }
 

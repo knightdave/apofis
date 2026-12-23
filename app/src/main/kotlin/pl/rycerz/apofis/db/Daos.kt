@@ -405,3 +405,15 @@ interface NoticeStateDao {
     @Query("DELETE FROM NoticeStateEntity")
     suspend fun clear()
 }
+
+@Dao
+interface ArchivedOtherDao {
+    @Query("SELECT * FROM ArchivedOtherEntity")
+    suspend fun all(): List<ArchivedOtherEntity>
+
+    @Upsert
+    suspend fun upsert(row: ArchivedOtherEntity)
+
+    @Query("DELETE FROM ArchivedOtherEntity WHERE id = :id")
+    suspend fun delete(id: String)
+}

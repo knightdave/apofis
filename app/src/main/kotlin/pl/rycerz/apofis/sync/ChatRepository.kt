@@ -292,6 +292,7 @@ class ChatRepository(
                         val sample = after
                         if (sample != null && others != null && sightings != null) {
                             sightings.claimOwn(cached, sample)
+                            others.recall(listed, sightings)
                             published = others.publish(sightings, ticket, active, retired)
                         }
                     }

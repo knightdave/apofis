@@ -23,7 +23,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
-import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -42,6 +41,7 @@ import pl.rycerz.apofis.sync.cleanTitle
 import pl.rycerz.apofis.sync.isTemporaryKey
 import pl.rycerz.apofis.sync.ListRead
 import pl.rycerz.apofis.sync.OtherEntry
+import pl.rycerz.apofis.sync.OtherRef
 import pl.rycerz.apofis.sync.isProvisional
 import pl.rycerz.apofis.sync.provisionalHolds
 import pl.rycerz.apofis.sync.settleProvisional
@@ -86,7 +86,7 @@ enum class ActionError { NETWORK, KEY_REJECTED, NOT_FOUND, CLOSED, FAILED }
 /**
  * The one open long-press sheet or dialog, for the chat [key]. [token] is new each time a prompt opens: every command
  * and every late completion names it, so nothing acts on a prompt the user no longer sees. [running]: the dialog says a
- * reply is in progress and will be stopped.
+ * reply is in progress and will be stopped. [other]: the sheet is for this read-only chat, and [key] is its list key.
  */
 data class Prompt(
     val kind: PromptKind,
@@ -99,6 +99,7 @@ data class Prompt(
     val error: ActionError? = null,
     val busy: Boolean = false,
     val gone: Boolean = false, // the chat is gone from this phone; kept only to show a running action's outcome
+    val other: OtherRef? = null,
 )
 
 /** A run started after the delete dialog opened: the dialog now says so and needs confirming again. */
@@ -193,7 +194,7 @@ class DrawerViewModel(
     private val firstShown = CompletableDeferred<Unit>()
 
     // Other clients' chats for display only, as the authority publishes them (none offline); own rows never wait for them.
-    private val othersShown = others.onStart { emit(emptyList()) }.distinctUntilChanged()
+    private val othersShown = others.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val rows: StateFlow<List<DrawerRow>> = combine(shownFlow, runs, queryFlow, combine(selectedFlow, leavingFlow, ::Pair), combine(tick, othersShown, ::Pair)) { shown, r, q, (sel, leaving), (_, o) ->
         val zone = zone()
@@ -288,10 +289,11 @@ class DrawerViewModel(
         // archived chat is still here). An idle prompt closes; a busy one, or one showing a failure, stays to show its
         // outcome but offers nothing more. Scoped by token, so a newer prompt is never closed for an older one's chat.
         viewModelScope.launch {
-            promptFlow.map { it?.let { p -> p.token to p.key } }.distinctUntilChanged().collectLatest { subject ->
-                val (token, key) = subject ?: return@collectLatest
-                repo.session(key).collect { row ->
-                    if (row == null || row.hidden) {
+            promptFlow.map { it?.let { p -> Triple(p.token, p.key, p.other) } }.distinctUntilChanged().collectLatest { subject ->
+                val (token, key, other) = subject ?: return@collectLatest
+                val gone = if (other != null) othersShown.map { shown -> shown.none { it.ref === other } } else repo.session(key).map { it == null || it.hidden }
+                gone.collect {
+                    if (it) {
                         promptFlow.update { p ->
                             when {
                                 p?.token != token -> p
@@ -537,6 +539,15 @@ class DrawerViewModel(
         open(PromptKind.ACTIONS, key)?.let { archive(it, archived) }
     }
 
+    override fun onOtherLongPress(ref: OtherRef) {
+        promptOther(ref)
+    }
+
+    /** Like [onArchive], for a read-only chat. */
+    override fun onArchiveOther(ref: OtherRef, archived: Boolean) {
+        promptOther(ref)?.let { archive(it, archived) }
+    }
+
     override fun openRename(token: Long) = reopen(token, PromptKind.RENAME)
 
     override fun openDelete(token: Long) = reopen(token, PromptKind.DELETE)
@@ -553,7 +564,8 @@ class DrawerViewModel(
     override fun pin(token: Long, pinned: Boolean) = act(token, PromptKind.ACTIONS) { repo.setPinned(it.key, pinned) }
 
     override fun archive(token: Long, archived: Boolean) = act(token, PromptKind.ACTIONS) { p ->
-        ops.withLock {
+        if (p.other != null) connection.archiveOther(p.other, archived)
+        else ops.withLock {
             repo.setArchived(p.key, archived)
             if (archived && selectedFlow.value == p.key) openBlank() // its draft stays for when it is unarchived
         }
@@ -693,6 +705,14 @@ class DrawerViewModel(
         return prompt.token
     }
 
+    /** Opens the sheet of the read-only chat [ref] while it is listed. */
+    private fun promptOther(ref: OtherRef): Long? {
+        val o = othersShown.value.firstOrNull { it.ref === ref } ?: return null
+        val token = tokens.incrementAndGet()
+        promptFlow.value = Prompt(PromptKind.ACTIONS, ref.key, o.label.ifEmpty(fallbackTitle), o.pinned, o.archived, running = false, token = token, other = ref)
+        return token
+    }
+
     /** From the sheet to a dialog for the same chat, as a new prompt. */
     private fun reopen(token: Long, kind: PromptKind) {
         promptFlow.update { p -> if (p?.token == token && !p.busy && !p.gone) promptFor(kind, p.key) ?: p.takeIf { it.key !in shownFlow.value.placeholders } else p }
@@ -733,7 +753,7 @@ class DrawerViewModel(
             if (p == null || p.token != token || p.kind != kind || p.busy || p.gone) p
             else when {
                 kind == PromptKind.DELETE && p.key in leavingFlow.value -> p.copy(error = ActionError.FAILED) // its leave owns the Delete
-                subject(p.key) != null -> p.copy(busy = true, error = null).also { started = it }
+                (if (p.other != null) othersShown.value.any { it.ref === p.other } else subject(p.key) != null) -> p.copy(busy = true, error = null).also { started = it }
                 else -> p
             }
         }
