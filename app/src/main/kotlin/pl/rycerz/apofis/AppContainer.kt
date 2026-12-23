@@ -575,11 +575,6 @@ class AppContainer(
                         composer.clear() // right after the commit: no draft outlives its chat, nothing survives into the new server
                         imageStore.collect({ emptySet() }, minAgeMs = 0) // image files are part of the cache
                     }
-                    // Best effort: only shrinks the file; the cache counts as cleared whatever happens here.
-                    runCatching {
-                        db.query("PRAGMA wal_checkpoint(FULL)", null).close()
-                        db.openHelper.writableDatabase.execSQL("VACUUM")
-                    }.onFailure(::logFailure)
                 } else if (old?.credentials?.apiKey != c.apiKey) {
                     // An unknown old key (an interrupted switch erased it) counts as changed. Under the marker, so a
                     // death before this commit forces another switch, which quarantines again.

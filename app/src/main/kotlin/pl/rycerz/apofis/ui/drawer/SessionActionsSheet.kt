@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.dp
 import pl.rycerz.apofis.R
 import pl.rycerz.apofis.sync.TITLE_MAX
 import pl.rycerz.apofis.sync.cleanTitle
-import pl.rycerz.apofis.sync.takeCodePoints
+import pl.rycerz.apofis.sync.cutTo
 import pl.rycerz.apofis.ui.theme.ApofisDialog
 import pl.rycerz.apofis.ui.theme.ApofisSheet
 import pl.rycerz.apofis.ui.theme.SheetRow
@@ -107,7 +107,7 @@ private fun RenameDialog(prompt: Prompt, actions: PromptActions) {
         Column {
             OutlinedTextField(
                 title,
-                { title = it.takeCodePoints(TITLE_MAX) },
+                { title = it.cutTo(TITLE_MAX) },
                 Modifier.fillMaxWidth(),
                 label = { Text(stringResource(R.string.drawer_rename_hint)) },
                 singleLine = true,

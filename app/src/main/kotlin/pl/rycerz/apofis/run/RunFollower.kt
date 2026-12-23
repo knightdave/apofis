@@ -3,14 +3,12 @@ package pl.rycerz.apofis.run
 import android.database.SQLException
 import androidx.room.withTransaction
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,6 +26,7 @@ import pl.rycerz.apofis.api.HermesApi
 import pl.rycerz.apofis.api.PendingControl
 import pl.rycerz.apofis.api.RunEvent
 import pl.rycerz.apofis.api.RunStatus
+import pl.rycerz.apofis.api.TERMINAL_STATUSES
 import pl.rycerz.apofis.chat.ChatItem
 import pl.rycerz.apofis.chat.ReplyOutcome
 import pl.rycerz.apofis.chat.ToolStep
@@ -47,10 +46,8 @@ import pl.rycerz.apofis.sync.SendError
 import pl.rycerz.apofis.sync.deliveredIn
 import pl.rycerz.apofis.sync.withRepositoryLock
 
-private val TERMINAL = setOf("completed", "failed", "cancelled", "interrupted")
-
 // The only statuses ever stored: server text outside this list is stored as running (and followed like it).
-private val KNOWN = TERMINAL + setOf("queued", "running", "waiting_for_approval", "stopping", "unknown")
+private val KNOWN = TERMINAL_STATUSES + setOf("queued", "running", "waiting_for_approval", "stopping", "unknown")
 
 private fun stored(status: String) = if (status in KNOWN) status else "running"
 
@@ -100,33 +97,16 @@ class RunFollower(
     private val generation: () -> Long = { 0 }, // this follower's connection, captured into every notice it hands on
 ) : RunStarter {
     private val lives = ConcurrentHashMap<String, MutableStateFlow<LiveReply?>>()
-    private val jobs = HashMap<String, Job>() // by run id; it also guards [foreground] and [stopping]
-    private val stopping = HashMap<String, Job>() // cancelled jobs still completing, by run id; waited for before a restart
+    private val jobs = HashMap<String, Job>() // by run id; it also guards [foreground]
     @Volatile private var foreground = false // opened by resumeAll, closed by pauseAll; no follower starts while closed
-    private val seqs = ConcurrentHashMap<String, Long>() // last applied seq by run id; matches the live text across pauseAll
-    private val rejected = MutableStateFlow(false)
-    private val refreshers = ConcurrentHashMap<String, Refresher>() // by run id
+    private val reads = ConcurrentHashMap<String, Mutex>() // by run id: one status read at a time, so none lands over a newer one
+    private val showing = Mutex() // a status is stored and shown in one step
 
     /** True once the server refused the API key; the runs stay stored. Cleared by the next request that succeeds. */
-    val credentialsRejected: StateFlow<Boolean> = rejected.asStateFlow()
+    val credentialsRejected: StateFlow<Boolean> = api.keyRefused
 
     /** Test-only: runs at the start of Finish's database phase, to cancel or fail it there. */
     internal var beforeFinishWrite: suspend RunFollower.() -> Unit = {}
-
-    /** Test-only: runs in Finish's transaction right after the outbox row is written, to fail it there. */
-    internal var afterOutboxWrite: suspend RunFollower.() -> Unit = {}
-
-    /** Test-only: runs after a status read has returned and been recorded, before its result is applied. */
-    internal var beforeStatusApply: suspend RunFollower.() -> Unit = {}
-
-    /** Test-only: runs with each observed status at the start of its (non-cancellable) store, to pause it there. */
-    internal var beforeStatusStore: suspend RunFollower.(status: String) -> Unit = {}
-
-    /** True while a status read for [runId] is requested and not yet applied; for tests. */
-    internal fun refreshOwed(runId: String): Boolean = refreshers[runId]?.owed == true
-
-    /** True while [runId]'s status writer holds its lock; for tests. */
-    internal fun writerLocked(runId: String): Boolean = refreshers[runId]?.locked == true
 
     /** Run ids with a follower job; for tests. */
     internal val following: Set<String> get() = synchronized(jobs) { jobs.keys.toSet() }
@@ -139,26 +119,18 @@ class RunFollower(
 
     /** Call on app start and every return to the foreground. */
     suspend fun resumeAll() {
-        val completing = synchronized(jobs) {
-            foreground = true
-            stopping.values.toList()
-        }
-        // A paused job may still be writing (lastSeq, polling): read the rows only once it has finished.
-        completing.joinAll()
+        synchronized(jobs) { foreground = true }
         db.activeRunDao().all().forEach { start(it.runId, Next.Check) } // start checks the gate again
-        refreshers.values.forEach { it.resume() }
     }
 
     /** Call when the app leaves the foreground: cancels the streams and keeps every stored run. */
     fun pauseAll() {
         val running = synchronized(jobs) {
             foreground = false
-            stopping.putAll(jobs)
-            jobs.values.toList().also { jobs.clear() }
+            jobs.values.toList()
         }
         // Outside the lock and over a copy: a job may complete inside cancel() and run its completion handler.
         running.forEach { it.cancel() }
-        refreshers.values.forEach { it.stopWorker() } // an unserved request survives for resumeAll
     }
 
     /**
@@ -173,11 +145,11 @@ class RunFollower(
         val receipts = NoticeReceipts()
         val status = withContext(receipts) {
             val status = try {
-                refresher(run).read().status
+                readStatus(run).status
             } catch (_: ApiError.NotFound) {
                 null
             }
-            if (status == null || status in TERMINAL) Follow(run, Next.Finish(status)).finish(status)
+            if (status == null || status in TERMINAL_STATUSES) Follow(run, Next.Finish(status)).finish(status)
             status
         }
         // Outside every lock: done only once this check's own approvals and clears are posted or decided (its finish
@@ -197,18 +169,19 @@ class RunFollower(
     }
 
     private suspend fun stop(run: ActiveRunEntity) {
-        // The intent is stored apart from the server's status, so a cancel seen after a restart still counts as this
-        // user's stop, and a stop by another client never does.
-        // The status itself changes only when the server reports it, through the refresher.
-        val refresher = refresher(run)
-        refresher.stop { io(run.runId) { api.stop(run.runId) } }
-        refresher.request()
+        // Stored before the request and never taken back: the user did press Stop, so a cancel, also one seen after a
+        // restart, is theirs. Not cancellable: a caller that goes away does not take the request with it.
+        withContext(NonCancellable) {
+            db.activeRunDao().setStopRequested(run.runId)
+            api.stop(run.runId)
+        }
+        refresh(run)
     }
 
     /**
      * Answers the approval the user saw ([requestId], [executionGeneration]) for the run the user saw ([runId]); never
-     * the run that followed it. Only if that run is an active run of [sessionKey] and the server still waits for exactly
-     * that request; otherwise nothing is sent and [live] shows what is pending now.
+     * the run that followed it. Only if that run is an active run of [sessionKey]; the server takes it only while it
+     * waits for exactly that request, and otherwise [live] shows what is pending now.
      */
     suspend fun answerApproval(sessionKey: String, runId: String, requestId: String, executionGeneration: Long, choice: ApprovalChoice): AnswerResult =
         answer(sessionKey, runId, requestId, executionGeneration) { api.approve(it, requestId, executionGeneration, choice) }
@@ -223,24 +196,19 @@ class RunFollower(
     /** For a run whose status is `unknown`: resolves it with the ids from the status, then ends it as interrupted. */
     suspend fun resolveUnknown(sessionKey: String) {
         val run = db.activeRunDao().forSession(sessionKey) ?: return
-        val s = refresher(run).read()
+        val s = readStatus(run)
         if (s.status != "unknown") return start(run.runId, Next.Check)
         val admission = s.admissionId ?: throw ApiError.Protocol
         val generation = s.executionGeneration ?: throw ApiError.Protocol
-        io(run.runId) { api.resolveUnknown(run.runId, admission, generation) }
+        api.resolveUnknown(run.runId, admission, generation)
         start(run.runId, Next.Finish("interrupted"), replace = true)
     }
 
     private suspend fun answer(sessionKey: String, runId: String, requestId: String, generation: Long, post: suspend (runId: String) -> ControlResult): AnswerResult {
         val run = db.activeRunDao().get(runId)?.takeIf { it.sessionKey == sessionKey } ?: return AnswerResult.GONE // the run the user saw; never the run that followed it
-        val refresher = refresher(run)
-        fun same(c: PendingControl) = c.requestId == requestId && c.executionGeneration == generation
-        val before = refresher.read().pendingControls
-        if (before.none(::same)) return changedOrGone(before)
-        // The POST decides first: an accepted answer is SENT whatever its follow-up read does.
         val unclear: ApiError? = try {
-            if (io(run.runId) { post(run.runId) } == ControlResult.RESOLVED) {
-                refresher.request()
+            if (post(run.runId) == ControlResult.RESOLVED) {
+                refresh(run) // accepted is SENT, whatever this read does
                 return AnswerResult.SENT
             }
             null // already resolved
@@ -251,242 +219,77 @@ class RunFollower(
         } catch (e: ApiError.Network) {
             e // the request or its response was cut off: the same
         }
-        val after = refresher.readOrRetry().pendingControls
-        if (after.any(::same)) throw unclear ?: ApiError.Protocol // said resolved, yet still pending
-        return changedOrGone(after)
+        val after = readStatus(run).pendingControls
+        if (after.any { it.requestId == requestId && it.executionGeneration == generation }) throw unclear ?: ApiError.Protocol // said resolved, yet still pending
+        return if (after.isEmpty()) AnswerResult.GONE else AnswerResult.CHANGED
     }
-
-    private fun changedOrGone(pending: List<*>) = if (pending.isEmpty()) AnswerResult.GONE else AnswerResult.CHANGED
 
     private fun state(sessionKey: String) = lives.getOrPut(sessionKey) { MutableStateFlow(null) }
 
     private fun edit(run: ActiveRunEntity, change: (LiveReply) -> LiveReply) =
         state(run.sessionKey).update { if (it?.runId == run.runId) change(it) else it }
 
-    private fun refresher(run: ActiveRunEntity): Refresher = refreshers.computeIfAbsent(run.runId) { Refresher(run) }
+    private suspend fun readStatus(run: ActiveRunEntity): RunStatus = reads.getOrPut(run.runId) { Mutex() }.withLock {
+        api.runStatus(run.runId).also { publish(run, it.status, it.pendingControls.firstOrNull()) }
+    }
+
+    /** After a stop or an answer: shows what it changed without waiting. The stream or the next poll covers a failure. */
+    private fun refresh(run: ActiveRunEntity) {
+        if (foreground) scope.launch {
+            try {
+                readStatus(run)
+            } catch (_: ApiError) {
+            }
+        }
+    }
 
     /**
-     * The only writer of a run's displayed pending controls and stored status. Every status read goes through
-     * [read]; it takes a ticket when it starts and is applied only if no read with a higher ticket has been applied,
-     * so a slow or retried read never overwrites a newer one. A failed read changes nothing.
+     * The only writer of a run's stored status and shown controls: stores [status] (never over a terminal one), shows
+     * what the row then holds, and hands what is pending to the notifier in the order accepted. Not cancellable: the
+     * send queue must never steer into a finished run. False when the database failed.
      */
-    private inner class Refresher(private val run: ActiveRunEntity) {
-        private val tickets = AtomicLong()
-        private val applying = Mutex()
-        val locked: Boolean get() = applying.isLocked
-        private var applied = 0L // guarded by [applying]
-        // The last request handed over and not yet retired by a read that started after it; written under [applying].
-        @Volatile private var handedRequest: String? = null
-        private val stopping = Mutex() // guards the two fields below and orders the stop intent's writes
-        private var stopsInFlight = 0
-        private var stopAccepted = false // by the server, for this run; also true for an intent stored before a restart
-        private var owedAfter = -1L // a read with a higher ticket is still wanted (-1: none); guarded by this
-        private var worker: Job? = null // guarded by this
-
-        /** One status read; returns its own result even when a newer one has already been applied. */
-        suspend fun read(): RunStatus {
-            val ticket = tickets.incrementAndGet()
-            val retiring = handedRequest // the request this read can show has ended: the one handed over before it began
-            val s = io(run.runId) { api.runStatus(run.runId) }
-            val pending = s.pendingControls.firstOrNull()
-            // A terminal status is published before anything that can be cancelled: the send queue must never steer into it.
-            // A publish that fails to store is not lost: the next read tries again.
-            if (s.status in TERMINAL && !publish(s.status, pending, ticket)) request(retry = true)
-            beforeStatusApply()
-            if (s.status !in TERMINAL && !publish(s.status, pending, ticket, retiring)) request(retry = true)
-            // Only now: a read cancelled before its result was applied leaves the request standing.
-            synchronized(this) { if (ticket > owedAfter) owedAfter = -1L }
-            return s
-        }
-
-        /**
-         * The one writer of the run's status, under [applying] and not cancellable: stores [status] (a conditional
-         * update that never replaces a terminal status), reads the row back and shows exactly what it holds, so the
-         * screen and the send queue always read the same row. A rejected store shows the row's status (a gone row
-         * shows no reply). A non-terminal status from an older read ([ticket]) than one already applied is ignored; a
-         * stream event passes no ticket. False when the database failed: nothing was shown and the caller retries.
-         */
-        suspend fun publish(status: String, pending: PendingControl?, ticket: Long? = null, retiring: String? = null): Boolean = withContext(NonCancellable) {
-            try {
-                beforeStatusStore(status)
-                applying.withLock {
-                    val ordered = ticket != null && status !in TERMINAL
-                    if (ordered && ticket!! <= applied) return@withLock
-                    // Fenced like the finish write: checked in the write's own transaction, so once a switch has closed
-                    // this connection and written (the cache clear or the key quarantine), no store of it lands.
-                    var closed = false
-                    val held = db.withTransaction {
-                        if (active()) db.activeRunDao().storeStatus(run.runId, stored(status)) else null.also { closed = true }
-                    }
-                    if (closed) return@withLock // a closed connection's read shows and hands over nothing
-                    if (ordered) applied = ticket!!
-                    if (held == null) {
-                        state(run.sessionKey).update { if (it?.runId == run.runId) null else it }
-                    } else {
-                        val accepted = held == stored(status)
-                        edit(run) { it.copy(status = held, pending = if (accepted) pending else null) }
-                        // Handed over under the lock, so the notifier gets accepted reads in the order they were accepted.
-                        if (accepted && status !in TERMINAL) handOverControls(pending, retiring)
-                    }
+    private suspend fun publish(run: ActiveRunEntity, status: String, pending: PendingControl?): Boolean = withContext(NonCancellable) {
+        try {
+            showing.withLock {
+                // Checked in the write's own transaction: once a switch has closed this connection and written (the
+                // cache clear or the key quarantine), no store of it lands.
+                var closed = false
+                val held = db.withTransaction {
+                    if (active()) db.activeRunDao().storeStatus(run.runId, stored(status)) else null.also { closed = true }
                 }
-                true
-            } catch (_: SQLException) {
-                false
-            }
-        }
-
-        /**
-         * Under [applying], for an accepted non-terminal status: a pending approval or clarify request becomes a
-         * NEEDS_ANSWER notice (not stored: the next accepted read derives it again, the notifier drops a repeat); no
-         * pending control clears the run's request notification. Both only hand over; nothing here waits for the OS.
-         */
-        private suspend fun handOverControls(pending: PendingControl?, retiring: String?) {
-            val request = pending?.takeIf { it.kind == "approval" || it.kind == "clarify" }?.requestId
-            val gen = generation()
-            try {
-                when {
-                    request != null -> {
-                        handedRequest = request
-                        onNotice.notice(run.sessionKey, run.runId, run.startedAt, Notice.NEEDS_ANSWER, "req:${run.runId}:$request:$gen", gen, false)
-                    }
-                    // Only a read that began after the last request was handed over proves it is no longer pending; an
-                    // older snapshot is not handed on at all, so it can never retire a newer request.
-                    pending == null && retiring == handedRequest -> {
-                        handedRequest = null
-                        onControlsCleared(run.sessionKey, run.runId, false)
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // the status is stored and shown; a failing notification must not undo that
-            }
-        }
-
-        /**
-         * One stop request ([post]), not cancellable as a whole, so a cancelled caller never loses an accepted stop.
-         * The intent is stored before the request is sent (if it cannot be, nothing is sent and the error surfaces).
-         * Accepted: the intent stays, whatever other requests do. Failed: it is cleared only if no other stop is in
-         * flight and none was accepted. The in-flight count is kept in try/finally, so no exception can leak it.
-         */
-        suspend fun stop(post: suspend () -> Unit): Unit = withContext(NonCancellable) {
-            var registered = false
-            var accepted = false
-            var failed = false
-            try {
-                stopping.withLock {
-                    // The first stop in flight loads an intent stored before a restart, in the same step that counts it,
-                    // so an overlapping stop can never skip the load and later clear that intent.
-                    if (stopsInFlight == 0 && !stopAccepted) {
-                        stopAccepted = db.activeRunDao().get(run.runId)?.stopRequested == true
-                    }
-                    stopsInFlight++
-                    registered = true
-                    db.activeRunDao().setStopRequested(run.runId)
-                }
-                try {
-                    post()
-                } catch (e: ApiError) {
-                    failed = true
-                    throw e
-                }
-                accepted = true
-            } finally {
-                if (registered) stopping.withLock {
-                    stopsInFlight--
-                    if (accepted) {
-                        stopAccepted = true
-                        db.activeRunDao().setStopRequested(run.runId)
-                    } else if (failed && stopsInFlight == 0 && !stopAccepted) {
-                        db.activeRunDao().clearStopRequested(run.runId)
-                    }
+                if (closed) return@withLock
+                if (held == null) {
+                    state(run.sessionKey).update { if (it?.runId == run.runId) null else it }
+                } else {
+                    val accepted = held == stored(status)
+                    edit(run) { it.copy(status = held, pending = pending.takeIf { accepted }) }
+                    if (accepted && status !in TERMINAL_STATUSES) handOverControls(run, pending)
                 }
             }
+            true
+        } catch (_: SQLException) {
+            false
         }
+    }
 
-        /** [read]; a failure (other than a refused key) also schedules a retry. */
-        suspend fun readOrRetry(): RunStatus = try {
-            read()
-        } catch (e: ApiError) {
-            if (e != ApiError.Unauthorized) request(retry = true)
+    /**
+     * A pending approval or clarify request becomes a NEEDS_ANSWER notice (not stored: the next read derives it again,
+     * the notifier drops a repeat); nothing pending clears the run's request notification.
+     */
+    private suspend fun handOverControls(run: ActiveRunEntity, pending: PendingControl?) {
+        val request = pending?.takeIf { it.kind == "approval" || it.kind == "clarify" }?.requestId
+        val gen = generation()
+        try {
+            if (request != null) {
+                onNotice.notice(run.sessionKey, run.runId, run.startedAt, Notice.NEEDS_ANSWER, "req:${run.runId}:$request:$gen", gen, false)
+            } else if (pending == null) {
+                onControlsCleared(run.sessionKey, run.runId, false)
+            }
+        } catch (e: CancellationException) {
             throw e
+        } catch (_: Exception) {
+            // the status is stored and shown; a failing notification must not undo that
         }
-
-        /** Notes that a read starting from now is wanted, without asking for one yet. */
-        fun owe(): Unit = synchronized(this) { owedAfter = tickets.get() }
-
-        val owed: Boolean get() = synchronized(this) { owedAfter >= 0 }
-
-        /**
-         * Asks for a read (after the backoff when [retry]: one just failed); requests are coalesced, and any read
-         * started after a request serves it. Failures retry with backoff until one succeeds, the app leaves the
-         * foreground, the run finishes or the key is refused.
-         */
-        fun request(retry: Boolean = false): Unit = synchronized(this) {
-            owe()
-            if (worker?.isActive != true) worker = scope.launch { work(if (retry) FIRST_RETRY_MS else 0L) }
-        }
-
-        /** On return to the foreground: an unserved request, or a displayed control, is read again. */
-        fun resume() {
-            val shown = state(run.sessionKey).value?.let { it.runId == run.runId && it.pending != null } == true
-            if (shown || owed) request()
-        }
-
-        fun stopWorker() {
-            synchronized(this) { worker }?.cancel()
-        }
-
-        private suspend fun work(firstWait: Long) {
-            var wait = firstWait
-            while (true) {
-                if (wait > 0) delayMs(wait)
-                synchronized(this) {
-                    // Under the lock, so a request arriving after this decision always launches a new worker.
-                    if (owedAfter < 0 || !foreground || refreshers[run.runId] !== this) {
-                        worker = null
-                        return
-                    }
-                }
-                wait = try {
-                    read()
-                    0L
-                } catch (e: ApiError) {
-                    if (e == ApiError.Unauthorized || e == ApiError.NotFound) return synchronized(this) { worker = null }
-                    (wait * 2).coerceIn(FIRST_RETRY_MS, MAX_RETRY_MS)
-                }
-            }
-        }
-    }
-
-    /**
-     * Every direct HermesApi request for a run goes through here. Its outcome is recorded once, right as it returns
-     * or throws; a refused key is handled by [rejectedFor].
-     */
-    private suspend fun <T> io(runId: String, block: suspend () -> T): T {
-        val result = try {
-            block()
-        } catch (e: ApiError.Unauthorized) {
-            rejectedFor(runId)
-            throw e
-        }
-        recordKey(accepted = true)
-        return result
-    }
-
-    /** The one handling of a refused key for a run: recorded, its stream job and refresher stopped, its row kept. */
-    private fun rejectedFor(runId: String) {
-        recordKey(accepted = false)
-        synchronized(jobs) { jobs.remove(runId)?.also { stopping[runId] = it } }?.cancel()
-        refreshers[runId]?.stopWorker()
-    }
-
-    /**
-     * The only writer of [credentialsRejected], called with each HTTP outcome as that call returns. One atomic
-     * write, so of two outcomes the later-completed one wins.
-     */
-    private fun recordKey(accepted: Boolean) {
-        rejected.value = !accepted
     }
 
     private fun start(runId: String, first: Next, replace: Boolean = false): Unit = synchronized(jobs) {
@@ -494,29 +297,23 @@ class RunFollower(
         val old = jobs[runId]
         if (old?.isActive == true && !replace) return
         old?.cancel()
-        val previous = old ?: stopping[runId]
         val job = scope.launch(start = CoroutineStart.LAZY) {
             // Not cancellable, so a cancelled waiter still ends after its predecessor: joining the newest job is enough.
-            withContext(NonCancellable) { previous?.join() }
+            withContext(NonCancellable) { old?.join() }
             // Everything the job uses is read here, after the join: the earlier job may have set polling, moved
-            // lastSeq, stored a status or the stop intent, or finished and deleted the run.
+            // lastSeq, stored a status, or finished and deleted the run.
             val row = db.activeRunDao().get(runId) ?: return@launch
             Follow(row, first).run()
         }
         jobs[runId] = job
-        job.invokeOnCompletion {
-            synchronized(jobs) {
-                if (jobs[runId] === job) jobs.remove(runId)
-                if (stopping[runId] === job) stopping.remove(runId)
-            }
-        }
+        job.invokeOnCompletion { synchronized(jobs) { jobs.remove(runId, job) } }
         job.start()
     }
 
     private inner class Follow(private val run: ActiveRunEntity, private var next: Next) {
         private val id = run.runId
         private val key = run.sessionKey
-        private var lastSeq = seqs[id] ?: run.lastSeq
+        private var lastSeq = run.lastSeq
         private var polling = run.polling
         private var backoff = if (next == Next.Check) 0L else FIRST_RETRY_MS // a resume checks the status at once
         private var unsaved = 0
@@ -547,10 +344,7 @@ class RunFollower(
                             edit(run) { it.copy(connection = Connection.POLLING) }
                             delayMs(POLL_MS)
                             syncQuietly()
-                            when (val n = status()) {
-                                is Next.Finish, Next.Unknown -> n
-                                else -> Next.Poll
-                            }
+                            status()
                         }
                         Next.Unknown -> return // status() stored it; waits for resolveUnknown
                         is Next.Finish -> {
@@ -562,7 +356,7 @@ class RunFollower(
                     }
                 }
             } catch (_: ApiError.Unauthorized) {
-                // Already recorded where the request returned; the row stays for a later resumeAll.
+                // The row stays for a later resumeAll.
             } catch (_: IllegalArgumentException) {
                 // HermesApi refuses a malformed run id before any request: the run can never be followed.
                 finish("failed", sync = false, verified = false) // a local refusal, not a status the server reported
@@ -576,21 +370,10 @@ class RunFollower(
 
         private suspend fun attach(): Next {
             var next: Next = Next.Check // a stream that ends without a terminal event is a drop, not the run's end
-            var answered = false
             try {
-                api.runEvents(id, lastSeq).takeWhile { event ->
-                    // The response was accepted when its first frame arrived, not when the stream ends much later.
-                    if (!answered) {
-                        answered = true
-                        recordKey(accepted = true)
-                    }
-                    handle(event)?.also { next = it } == null
-                }.collect()
+                api.runEvents(id, lastSeq).takeWhile { event -> handle(event)?.also { next = it } == null }.collect()
             } catch (e: ApiError) {
-                if (e == ApiError.Unauthorized) {
-                    rejectedFor(id)
-                    throw e
-                }
+                if (e == ApiError.Unauthorized) throw e
                 if (e == ApiError.NotFound) next = fallBackToPolling()
             } finally {
                 withContext(NonCancellable) { save() }
@@ -609,7 +392,6 @@ class RunFollower(
             backoff = FIRST_RETRY_MS
             if (seq != null) {
                 lastSeq = seq
-                seqs[id] = seq
                 // A write per token would thrash the database: store at most every 20 events or 500 ms, and on stream end.
                 if (++unsaved >= SAVE_EVERY_EVENTS || System.nanoTime() - savedAt >= SAVE_EVERY_NS) save()
             }
@@ -626,7 +408,6 @@ class RunFollower(
                     edit(run) { it.copy(steps = it.steps + step) }
                 }
                 is RunEvent.ToolCompleted -> {
-                    // The server's duration is always 0, so time the step from the two events.
                     val started = toolStarts.remove(event.toolCallId)
                     val duration = if (started != null && started > 0 && event.timestamp > 0) (event.timestamp - started).takeIf { it >= 0 } else null
                     edit(run) { it.copy(steps = it.steps.completed(event, duration)) }
@@ -637,21 +418,20 @@ class RunFollower(
                 is RunEvent.Truncated -> return fallBackToPolling()
                 is RunEvent.Terminal -> {
                     // Stored at once and not cancellable: the send queue must never steer into a finished run.
-                    if (!refresher(run).publish(event.status, pending = null)) return Next.Check // not stored: read the status again
+                    if (!publish(run, event.status, pending = null)) return Next.Check // not stored: read the status again
                     return Next.Finish(event.status)
                 }
-                is RunEvent.Reasoning, is RunEvent.Steered -> Unit
+                is RunEvent.Steered -> Unit
             }
             return null
         }
 
         /** Null when the status was read; Check (retry with backoff, event not stored) when it failed. */
         private suspend fun readControls(): Next? = try {
-            refresher(run).read()
+            readStatus(run)
             null
         } catch (e: ApiError) {
             if (e == ApiError.Unauthorized) throw e
-            refresher(run).owe() // served by the Check read, or after resumeAll
             Next.Check
         }
 
@@ -673,19 +453,20 @@ class RunFollower(
         }
 
         private suspend fun status(): Next {
-            val s = try {
-                refresher(run).read()
+            val status = try {
+                readStatus(run).status
             } catch (e: ApiError) {
                 return when (e) {
                     ApiError.Unauthorized -> throw e
                     ApiError.NotFound -> Next.Finish(null)
-                    else -> Next.Check
+                    else -> if (polling) Next.Poll else Next.Check
                 }
             }
-            return when (s.status) {
-                in TERMINAL -> Next.Finish(s.status)
-                "queued" -> Next.Queued
-                "unknown" -> Next.Unknown
+            return when {
+                status in TERMINAL_STATUSES -> Next.Finish(status)
+                status == "unknown" -> Next.Unknown
+                polling -> Next.Poll
+                status == "queued" -> Next.Queued
                 else -> Next.Attach // running, stopping, waiting_for_approval and anything new
             }
         }
@@ -697,54 +478,51 @@ class RunFollower(
          * cancellable: once the write has committed, the hand-off always completes.
          */
         suspend fun finish(status: String?, sync: Boolean = true, verified: Boolean = true): Boolean {
+            var wrote = false
+            var settled = false
             try {
                 if (sync) {
-                    var wrote = false
-                    var settled = false
                     try {
-                        // The hand-off runs inside the repository call, only after its transaction has committed.
-                        // Each page request's success is recorded as it returns, before mapping, the database phase and the drain.
-                        repo.syncMessages(key, onResponse = { recordKey(accepted = true) }, afterCommit = { handOff(settled) }) { rows ->
+                        repo.syncMessages(key) { rows ->
                             settled = write(status, buildTranscript(rows), verified)
                             // This end is told, or needs no telling (a stop); of a run the server forgot, only the rows can tell.
                             if (settled && status != null) rows.maxOfOrNull { it.timestamp }?.let { db.sessionDao().setTold(key, it) }
                             wrote = true
                         }
                     } catch (e: ApiError) {
-                        when (e) {
-                            ApiError.Unauthorized -> {
-                                rejectedFor(id)
-                                throw e
-                            }
-                            is ApiError.Network, is ApiError.Unavailable -> return false
-                            else -> Unit // permanent: finish without a transcript to check against
-                        }
+                        if (e == ApiError.Unauthorized) throw e
+                        if (e is ApiError.Network || e is ApiError.Unavailable) return false
+                        // any other is permanent: finish without a transcript to check against
                     } catch (_: IllegalArgumentException) {
                         // the same
                     }
-                    if (wrote) return true
                 }
                 withContext(NonCancellable) {
-                    val settled = withRepositoryLock {
-                        db.withTransaction {
-                            // Told without its rows, so without their time: the next list is this chat's new baseline.
-                            write(status, items = null, verified).also { if (it && status != null) db.sessionDao().forgetTold(key) }
+                    if (!wrote) {
+                        settled = withRepositoryLock {
+                            db.withTransaction {
+                                // Told without its rows, so without their time: the next list is this chat's new baseline.
+                                write(status, items = null, verified).also { if (it && status != null) db.sessionDao().forgetTold(key) }
+                            }
                         }
                     }
                     handOff(settled) // reached only when the transaction returned normally
                 }
                 return true
+            } catch (e: CancellationException) {
+                // Room can end its transaction after the call that ran it: a cancel then surfaces here, after the commit.
+                if (wrote) withContext(NonCancellable) { handOff(settled) }
+                throw e
             } catch (_: SQLException) {
                 return false // rolled back: nothing was cleared or handed off; retried like a transient failure
             }
         }
 
-        private suspend fun syncQuietly() = quietly {
+        private suspend fun syncQuietly() {
             try {
-                repo.syncMessages(key, onResponse = { recordKey(accepted = true) }) // at the HTTP boundary, not after the write
-            } catch (e: ApiError.Unauthorized) {
-                rejectedFor(id)
-                throw e
+                repo.syncMessages(key)
+            } catch (e: ApiError) {
+                if (e == ApiError.Unauthorized) throw e
             }
         }
 
@@ -770,11 +548,10 @@ class RunFollower(
                 // In this transaction: a process death after the commit still leaves the notice to replay.
                 val row = NoticeOutboxEntity("run:$id", key, id, owned.startedAt, notice.name, generation(), System.currentTimeMillis())
                 db.noticeOutboxDao().upsert(row)
-                afterOutboxWrite()
                 outboxRow = row
             }
             val stopped = owned.stopRequested
-            val outcome = when (status ?: owned.status.takeIf { it in TERMINAL }) {
+            val outcome = when (status ?: owned.status.takeIf { it in TERMINAL_STATUSES }) {
                 "failed" -> ReplyOutcome.FAILED
                 "interrupted" -> ReplyOutcome.INTERRUPTED
                 "cancelled" -> if (stopped) ReplyOutcome.STOPPED else ReplyOutcome.INTERRUPTED
@@ -799,8 +576,7 @@ class RunFollower(
 
         /** Drops this follower's memory of the run; only a transaction that [settled] the run starts the next work. */
         private suspend fun handOff(settled: Boolean) {
-            seqs -= id
-            refreshers -= id
+            reads -= id
             state(key).update { if (it?.runId == id) null else it }
             if (!settled) return
             val row = outboxRow
@@ -831,11 +607,3 @@ private fun List<ToolStep>.completed(e: RunEvent.ToolCompleted, duration: Double
     return if (i < 0) this + done else toMutableList().also { it[i] = done }
 }
 
-/** Swallows transient API errors; a refused key still stops the follower. */
-private suspend fun quietly(block: suspend () -> Unit) {
-    try {
-        block()
-    } catch (e: ApiError) {
-        if (e == ApiError.Unauthorized) throw e
-    }
-}

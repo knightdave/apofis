@@ -8,7 +8,7 @@ sealed class ApiError : Exception() {
     data object Unauthorized : ApiError()
     data object NotFound : ApiError()
     data class Conflict(val code: String) : ApiError()
-    data class Unavailable(val retryAfterSeconds: Long?) : ApiError()
+    data object Unavailable : ApiError()
 
     /** A 2xx response whose body does not match the expected model, or an event stream that is not `text/event-stream`. */
     data object Protocol : ApiError()

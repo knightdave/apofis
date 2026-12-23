@@ -5,11 +5,10 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -439,26 +438,20 @@ class SendQueueTest {
     }
 
     @Test
-    fun workerIsArmedBeforeTheMessageIsStored() = runTest {
+    fun theWorkerIsArmedAfterTheMessageIsStoredAndAFailureToArmItIsNotAnError() = runTest {
         addSession()
         respond(fixture("run_start.json"), 202)
-        val scope = this
-        lateinit var q: SendQueue
         var rowsWhenArmed = -1
-        var worker: Deferred<String>? = null
-        q = SendQueue(api, db, { _, _ -> }, { clock }, schedule = {
+        val q = SendQueue(api, db, { _, _ -> }, { clock }, schedule = {
             rowsWhenArmed = rows().size
-            // A worker that starts at once: its drain begins while the send is still being stored.
-            worker = scope.async(Dispatchers.Default, CoroutineStart.UNDISPATCHED) {
-                q.drain()
-                rows().single().state
-            }
+            throw IllegalStateException("no work manager")
         })
+        var stored: String? = null
 
-        q.submit("apofis-a", "durable")
+        q.submit("apofis-a", "durable", onStored = { stored = it }) // a throw would make the screen offer the text again
 
-        assertEquals(0, rowsWhenArmed)
-        assertEquals("sending", worker!!.await())
+        assertEquals(1, rowsWhenArmed)
+        assertEquals("sending", pending(stored!!).state)
         assertEquals(1, server.requestCount)
     }
 
@@ -561,7 +554,11 @@ class SendQueueTest {
         addSession()
         running()
         dyingQueue().submit("apofis-a", "also do this")
-        db.activeRunDao().delete("run_1") // ended before the restart
+        db.activeRunDao().setStatus("run_1", "completed") // ended before the restart, its transcript not read yet
+        assertFalse(queue.drain())
+        assertEquals("queued", rows().single().state)
+        assertEquals(0, server.requestCount)
+        db.activeRunDao().delete("run_1")
         respond(runStart("run_2"), 202)
 
         assertTrue(queue.drain())
@@ -669,7 +666,73 @@ class SendQueueTest {
         assertTrue(started.isEmpty())
     }
 
-    private fun sha(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
+    @Test
+    fun aRunStartedWhileTheKeyIsChangedIsStoredNotMarkedUnconfirmed() = runTest {
+        var open = true
+        val old = newQueue(active = { open })
+        addSession()
+        val response = holding.hold(json(fixture("run_start.json"), 202))
+        val key = old.enqueue("apofis-a", "typed just before the new key")
+        val drain = launch(Dispatchers.Default) { old.drain() }
+        take()
+        open = false
+        val change = launch(Dispatchers.Default) { quarantineAttemptedSends(db) } // waits for the drain
+        response.countDown()
+        drain.join()
+        change.join()
+
+        assertEquals("sending", pending(key).state)
+        assertNull(pending(key).error)
+        assertEquals(RUN_ID, db.activeRunDao().forSession("apofis-a")!!.runId) // the new connection follows it
+        assertTrue("a closed connection attaches nothing", started.isEmpty())
+    }
+
+    /** The old key's request is still on the wire: what it ends with is written first, then the row is put on hold. */
+    @Test
+    fun aSendWithoutAnAnswerWhenTheKeyIsChangedIsNeverResentByItself() = runTest {
+        var open = true
+        val old = newQueue(active = { open })
+        addSession()
+        val response = holding.hold(json("{}", 502))
+        val key = old.enqueue("apofis-a", "maybe sent")
+        val drain = launch(Dispatchers.Default) { old.drain() }
+        take()
+        open = false
+        val change = launch(Dispatchers.Default) { quarantineAttemptedSends(db) }
+        withContext(Dispatchers.Default) { delay(200) } // a change that did not wait would be done by now, and undone below
+        response.countDown()
+        drain.join()
+        change.join()
+
+        assertEquals("failed", pending(key).state)
+        assertEquals(SendError.UNCONFIRMED, pending(key).error)
+        assertEquals(RetryResult.NEEDS_CONFIRMATION, queue.retry(key))
+    }
+
+    /** A Retry between its read and its write must not slip a tried message past the change of key. */
+    @Test
+    fun aRetryUnderWayWhenTheKeyIsChangedStillWaitsForConfirmation() = runTest {
+        addSession()
+        store("k", "failed", SendError.HTTP_ERROR) // tried: only under the old key is a plain Retry safe
+        val arming = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val old = SendQueue(api, db, { _, _ -> }, { clock }, schedule = {
+            arming.complete(Unit)
+            release.await()
+        })
+        val retry = launch(Dispatchers.Default) { old.retry("k") }
+        arming.await()
+        val change = launch(Dispatchers.Default) { quarantineAttemptedSends(db) }
+        withContext(Dispatchers.Default) { delay(200) }
+        release.complete(Unit)
+        retry.join()
+        change.join()
+
+        assertEquals("failed", pending("k").state)
+        assertEquals(SendError.UNCONFIRMED, pending("k").error)
+    }
+
+    private fun sha(b: ByteArray) =MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
 
     private fun photo(vararg bytes: Byte): String = sha(bytes).also { files[it] = bytes }
 

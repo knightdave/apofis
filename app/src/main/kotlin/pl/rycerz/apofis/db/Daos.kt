@@ -129,13 +129,6 @@ interface SessionDao {
     @Query("SELECT * FROM SessionEntity WHERE `key` = :key")
     fun observeOne(key: String): Flow<SessionEntity?>
 
-    // instr instead of LIKE: server ids contain '_', which LIKE treats as a wildcard.
-    @Query(
-        "SELECT * FROM SessionEntity WHERE :id != '' AND (`key` = :id OR currentId = :id " +
-            "OR (instr(:id, ',') = 0 AND instr(',' || lineageIds || ',', ',' || :id || ',') > 0)) LIMIT 1",
-    )
-    suspend fun findByAnyId(id: String): SessionEntity?
-
     @Upsert
     suspend fun upsert(s: SessionEntity)
 
@@ -204,9 +197,6 @@ interface SessionDao {
 
 @Dao
 interface MessageDao {
-    @Query("SELECT * FROM MessageEntity WHERE sessionKey = :sessionKey ORDER BY position")
-    fun observe(sessionKey: String): Flow<List<MessageEntity>>
-
     @Transaction
     suspend fun replaceSession(sessionKey: String, rows: List<MessageEntity>) {
         require(rows.all { it.sessionKey == sessionKey }) { "rows must all belong to $sessionKey" }
@@ -219,9 +209,6 @@ interface MessageDao {
 
     @Query("SELECT EXISTS(SELECT 1 FROM MessageEntity WHERE sessionKey = :sessionKey)")
     suspend fun hasRows(sessionKey: String): Boolean
-
-    @Query("SELECT * FROM MessageEntity WHERE sessionKey = :sessionKey AND role = 'user' ORDER BY position")
-    suspend fun userRows(sessionKey: String): List<MessageEntity>
 
     @Query("SELECT MAX(id) FROM MessageEntity WHERE sessionKey = :sessionKey")
     suspend fun maxId(sessionKey: String): Long?
@@ -387,18 +374,12 @@ interface ActiveRunDao {
     @Query("UPDATE ActiveRunEntity SET stopRequested = 1 WHERE runId = :runId")
     suspend fun setStopRequested(runId: String)
 
-    @Query("UPDATE ActiveRunEntity SET stopRequested = 0 WHERE runId = :runId")
-    suspend fun clearStopRequested(runId: String)
-
     @Query("UPDATE ActiveRunEntity SET polling = 1 WHERE runId = :runId")
     suspend fun setPolling(runId: String)
 }
 
 @Dao
 interface ReplyOutcomeDao {
-    @Query("SELECT * FROM ReplyOutcomeEntity WHERE sessionKey = :sessionKey ORDER BY afterMessageId")
-    fun observe(sessionKey: String): Flow<List<ReplyOutcomeEntity>>
-
     @Query("SELECT * FROM ReplyOutcomeEntity WHERE sessionKey = :sessionKey ORDER BY afterMessageId")
     suspend fun rows(sessionKey: String): List<ReplyOutcomeEntity>
 

@@ -11,7 +11,6 @@ import kotlinx.coroutines.withContext
 import pl.rycerz.apofis.api.ApiError
 import pl.rycerz.apofis.api.HermesApi
 import pl.rycerz.apofis.api.MAX_BODY_BYTES
-import pl.rycerz.apofis.api.MAX_EXPANDED_LENGTH
 import pl.rycerz.apofis.api.MAX_IMAGES
 import pl.rycerz.apofis.api.SessionDto
 import pl.rycerz.apofis.api.buildRunBody
@@ -85,9 +84,6 @@ enum class CancelResult {
 // Lock order: drainLock, then the repository lock.
 private val drainLock = Mutex()
 
-// Held only while a send is armed and stored; never while a request is in flight. Taken after drainLock, never before.
-private val handoff = Mutex()
-
 private enum class Attempt { STARTED, FAILED, STOP }
 
 /** How a drain ended: nothing left to send; work left (behind busy chats, or a steer deferred); or stopped at a failure that stops all. */
@@ -113,9 +109,10 @@ private class KeyRefused : Exception()
  * The durable path from "send" to "run started". Each message is stored with its exact request body and
  * idempotency key before any request, so a retry is byte-identical and the server never runs it twice.
  * [schedule] is called whenever a send is left queued; the app passes `{ SendWorker.schedule(context) }`.
- * [active] turns false when the app switches servers. From then on every write ([enqueue], [submit], [cancel], [retry])
- * throws IllegalStateException("closed") and [drain] returns false, each checked inside the lock of the write and again
- * before every request, so a queue bound to the old server never sends or changes rows that belong to the new one.
+ * [active] turns false when the app switches servers. From then on [enqueue], [submit], [cancel] and [retry] throw
+ * IllegalStateException("closed") and [drain] returns false, each checked under the lock of the write and before every
+ * request, so a queue bound to the old server never sends or changes rows that belong to the new one. What a request
+ * already sent came back with is still stored.
  * [readImage] and [imageSize] give an image file's bytes and size by digest, null when it is missing.
  * [instructions] are chosen once at store, and become part of the stored request body.
  */
@@ -129,15 +126,9 @@ class SendQueue(
     private val settle: suspend (runId: String) -> Unit = {},
     private val readImage: (String) -> ByteArray? = { null },
     private val imageSize: (String) -> Long? = { null },
-    private val instructions: () -> String? = { null },
+    private val instructions: suspend () -> String? = { null },
 ) {
     private val pendingDao = db.pendingSendDao()
-
-    // Drains of this queue that stopped, counted so a worker learns of a stop inside a settle's nested drain.
-    private val stops = java.util.concurrent.atomic.AtomicInteger()
-
-    /** Test-only: runs in [retry] after its read and decision, before its write. */
-    internal var beforeRetryWrite: suspend () -> Unit = {}
 
     /** Stores [text] as a queued send for [sessionKey]; returns its idempotency key. */
     suspend fun enqueue(sessionKey: String, text: String): String = checkNotNull(store(sessionKey, text, steer = false)).idempotencyKey
@@ -162,7 +153,7 @@ class SendQueue(
     ) {
         // Contract: a throw here means nothing was stored, so the caller may offer the text again.
         val row = store(sessionKey, text, steer, images, steerRun, steerOnly) ?: return
-        onStored(row.idempotencyKey) // committed with its worker armed: from here the row is the message
+        onStored(row.idempotencyKey) // committed: from here the row is the message
         if (row.state == PendingState.FAILED) return
         try {
             val queued = drainLock.withLock { withRepositoryLock { deliverStored(row.idempotencyKey) } }
@@ -175,12 +166,9 @@ class SendQueue(
     }
 
     /**
-     * Accepts a send as a short local handoff that waits for no request in flight: the durable worker is armed first,
-     * then the row is stored in one transaction, so the text is never held only in memory behind a slow request, and a
-     * death right after the commit still leaves a worker to send it. A drain waits for [handoff], so a worker the arming
-     * started at once cannot find the queue empty and end before the row is in it. With [steer], a session with a
-     * running run gets a steer of that run, stored as such before any request (not yet attempted).
-     * Chooses the run instructions once, before admission, without waiting for a ping.
+     * Stores a send in one transaction that waits for no request, then arms the worker. With [steer], a session with a
+     * running run gets a steer of that run, stored as such before any request (not yet attempted). The run instructions
+     * are chosen here, once, without waiting for a ping.
      */
     private suspend fun store(
         sessionKey: String,
@@ -191,30 +179,26 @@ class SendQueue(
         steerOnly: Boolean = false,
     ): PendingSendEntity? {
         val value = instructions()
-        require(images.size <= MAX_IMAGES) { "too many images" } // before the copy: a huge list is never walked
-        val digests = images.toList() // the caller's list may change while this suspends
-        withContext(Dispatchers.IO) { admit(text, digests, value) }
-        return handoff.withLock {
-            schedule()
-            db.withTransaction {
-                ensureOpen()
-                insert(sessionKey, text, steer, digests, steerRun, steerOnly, value) // null: a steer-only send with no run, nothing stored
-            }
+        require(images.size <= MAX_IMAGES) { "too many images" }
+        withContext(Dispatchers.IO) { admit(text, images, value) }
+        val row = db.withTransaction {
+            ensureOpen()
+            insert(sessionKey, text, steer, images, steerRun, steerOnly, value) // null: a steer-only send with no run, nothing stored
         }
+        // A worker that cannot be armed must not look like a send that was not stored: the caller would send it twice.
+        // The next start of the process arms it again.
+        if (row != null) runCatching { schedule() }
+        return row
     }
 
     /**
-     * Decides once, before anything is armed, on the caller's inputs only: well-formed digests, each file's size known
-     * (IllegalArgumentException), no file, the row and the expanded body over their bounds ([MAX_ROW_BYTES],
-     * MAX_BODY_BYTES; [SendTooLarge]). Measured without the session id and choice, which ride in the margins of both.
+     * Bounds, decided on the caller's inputs before anything is stored: each picture there (IllegalArgumentException),
+     * the row and the expanded body within [MAX_ROW_BYTES] and MAX_BODY_BYTES ([SendTooLarge]). Measured without the
+     * session id and choice, which ride in the margins of both.
      */
     private fun admit(text: String, images: List<String>, instructions: String?) {
-        require(images.size <= MAX_IMAGES) { "too many images" } // on the snapshot: the caller's list may have grown
-        require(images.all { d -> d.length == 64 && d.all { it in '0'..'9' || it in 'a'..'f' } }) { "bad digest" }
         if (text.length > MAX_ROW_BYTES) throw SendTooLarge() // each character is at least one byte
-        val sizes = images.map { d ->
-            requireNotNull(imageSize(d)?.takeIf { it >= 0 }) { "image missing" }.also { if (it > MAX_BODY_BYTES) throw SendTooLarge() }
-        }
+        val sizes = images.map { requireNotNull(imageSize(it)) { "image missing" } }
         val body = buildRunBody("", text, images, instructions = instructions)
         if (text.encodeToByteArray().size + body.encodeToByteArray().size > MAX_ROW_BYTES) throw SendTooLarge()
         if (expandedSize(body, sizes) > MAX_BODY_BYTES) throw SendTooLarge()
@@ -227,7 +211,6 @@ class SendQueue(
     suspend fun drain(): Boolean = drainOnce() == Drained.EMPTY
 
     private suspend fun drainOnce(): Drained = drainLock.withLock {
-        handoff.withLock { } // a send being stored now is in the queue read below
         try {
             ensureOpen()
             // Steers run under drainLock. A row steering here and attempted was cut off mid-request by process death; one
@@ -254,13 +237,12 @@ class SendQueue(
         } catch (_: KeyRefused) {
             Drained.STOPPED
         }
-    }.also { if (it == Drained.STOPPED) stops.incrementAndGet() }
+    }
 
     /**
      * For SendWorker: [drain]; when queued sends still wait behind an active run (in the background no follower sees it
      * end), [settle] checks each such run once, outside the drain lock since its Finish drains on its own, then drains again.
-     * A drain that stopped (refused key, no network, closed queue), also one nested in a settle, is left to the worker's
-     * backoff: nothing more is settled or drained.
+     * A drain that stopped (refused key, no network, closed queue) is left to the worker's backoff: nothing is settled.
      */
     suspend fun drainSettlingRuns(): Boolean {
         when (drainOnce()) {
@@ -268,11 +250,8 @@ class SendQueue(
             Drained.STOPPED -> return false
             Drained.BLOCKED -> Unit
         }
-        val before = stops.get()
-        val blocking = db.activeRunDao().blockingQueued()
-        if (blocking.isEmpty()) return false
         var undelivered = false
-        for (runId in blocking) {
+        for (runId in db.activeRunDao().blockingQueued()) {
             try {
                 settle(runId)
             } catch (e: CancellationException) {
@@ -282,7 +261,6 @@ class SendQueue(
             } catch (_: Exception) {
                 // checked again on the worker's next try
             }
-            if (stops.get() != before) return false
         }
         return drain() && !undelivered
     }
@@ -317,7 +295,6 @@ class SendQueue(
             val unsafe = send.attempted && (uncertain || old)
             if (unsafe && !confirmedDuplicateRisk) return RetryResult.NEEDS_CONFIRMATION
             val queued = send.copy(state = PendingState.QUEUED, error = null, runId = null, steerOnly = false) // a /steer retried is a message
-            beforeRetryWrite()
             // Armed before the write, under drainLock: a worker it starts waits for this lock and then sees the row.
             schedule()
             // The chat may have been deleted since the read: a write that changes no row means nothing was queued.
@@ -390,8 +367,7 @@ class SendQueue(
             return false
         }
         if (isBeingDeleted(session.key)) return false
-        // A row with images never steers: like a steer whose run ended, it becomes a queued run send.
-        val run = row.runId?.takeIf { row.images.isEmpty() }?.let { db.activeRunDao().get(it) }?.takeIf { it.sessionKey == row.sessionKey && it.status == "running" }
+        val run = row.runId?.let { db.activeRunDao().get(it) }?.takeIf { it.sessionKey == row.sessionKey && it.status == "running" }
         if (run != null) return steer(row.copy(runId = run.runId))
         if (!row.steerOnly) return pendingDao.update(row.copy(state = PendingState.QUEUED, runId = null)) == 1
         fail(row, SendError.STEER_NOT_DELIVERED)
@@ -400,8 +376,8 @@ class SendQueue(
 
     /**
      * Under both locks. Returns true when the steer was refused and the row became a queued run send. A steer past the
-     * send expiry, checked before and after the attempted mark, fails unsent; a refused key throws [KeyRefused]. Not
-     * cancellable: a new send's worker REPLACE must not cut the request off and leave its delivery uncertain.
+     * send expiry fails unsent; a refused key throws [KeyRefused]. Not cancellable: a new send's worker REPLACE must not
+     * cut the request off and leave its delivery uncertain.
      */
     private suspend fun steer(row: PendingSendEntity): Boolean = withContext(NonCancellable) {
         val sent = row.copy(attempted = true)
@@ -411,18 +387,11 @@ class SendQueue(
             return@withContext false
         }
         if (pendingDao.update(sent) == 0) return@withContext false
-        // Again after the mark, as attemptLocked does, with nothing suspending before the request: never sent past it.
-        if (expired(row)) {
-            fail(row, SendError.EXPIRED) // the unmarked row: not attempted
-            return@withContext false
-        }
         try {
             api.steer(checkNotNull(row.runId), row.text)
-            ensureOpen()
             pendingDao.update(sent.copy(state = PendingState.STEERED))
             return@withContext false
         } catch (e: ApiError) {
-            ensureOpen()
             // A failed steer drops its run id, so cleanup of the run's rows cannot delete the undelivered text.
             val failed = sent.copy(state = PendingState.FAILED, runId = null)
             when {
@@ -460,28 +429,23 @@ class SendQueue(
         val run = try {
             if (!session.existsOnServer) {
                 // Written before the request: a Delete must know the create may reach the server even if its answer is lost.
-                ensureOpen()
                 sessionDao.setCreateStarted(session.key)
-                val title = create(session, send.text)
-                ensureOpen()
-                sessionDao.setCreated(session.key, title)
+                sessionDao.setCreated(session.key, create(session, send.text))
             }
             val body = wireBody(send) ?: run {
                 fail(send, SendError.IMAGE_MISSING) // attempted as before: nothing was sent now, an earlier request may have been
                 return@withRepositoryLock Attempt.FAILED
             }
-            ensureOpen()
-            if (pendingDao.update(sent) == 0) return@withRepositoryLock Attempt.FAILED
-            // The deadline is read with nothing suspending before startRun: a send never starts after it.
+            // Creating the chat can be slow: a send never starts after its deadline.
             if (expired(send)) {
-                fail(send, if (send.attempted) SendError.EXPIRED_UNCERTAIN else SendError.EXPIRED) // never sent: attempted as before
+                fail(send, if (send.attempted) SendError.EXPIRED_UNCERTAIN else SendError.EXPIRED)
                 return@withRepositoryLock Attempt.FAILED
             }
             ensureOpen()
+            if (pendingDao.update(sent) == 0) return@withRepositoryLock Attempt.FAILED
             requested = true
             api.startRun(body, send.idempotencyKey)
         } catch (e: ApiError) {
-            ensureOpen()
             // A refusal settles only this request: an earlier attempt may still have been accepted, so keep its flag.
             val row = if (!requested || refused(e)) send else sent
             return@withRepositoryLock when (e) {
@@ -497,14 +461,17 @@ class SendQueue(
             fail(send, SendError.SESSION_UNAVAILABLE) // the API refused the session id before sending
             return@withRepositoryLock Attempt.FAILED
         }
-        ensureOpen() // the run started on the old server; its rows are about to be cleared, and no stream attaches
-        db.withTransaction {
-            if (pendingDao.update(sent.copy(state = PendingState.SENDING, runId = run.runId, error = null)) == 1) {
-                db.activeRunDao().upsert(ActiveRunEntity(run.runId, send.sessionKey, lastSeq = null, status = "running", startedAt = now()))
+        // Stored also when the connection closed meanwhile: the server has the run, so a key change must not take the
+        // message for unsent. A change of server clears it under the repository lock this holds.
+        withContext(NonCancellable) {
+            db.withTransaction {
+                if (pendingDao.update(sent.copy(state = PendingState.SENDING, runId = run.runId, error = null)) == 1) {
+                    db.activeRunDao().upsert(ActiveRunEntity(run.runId, send.sessionKey, lastSeq = null, status = "running", startedAt = now()))
+                }
             }
         }
         try {
-            starter.onRunStarted(send.sessionKey, run.runId)
+            if (active()) starter.onRunStarted(send.sessionKey, run.runId)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -547,31 +514,13 @@ class SendQueue(
         null // the next session refresh brings the title
     }
 
-    /**
-     * What [attempt] posts: the stored body, or for a row with images that body with each reference replaced by its file,
-     * re-hashed while read; null when one is missing, unreadable or changed, or the files have grown past
-     * MAX_EXPANDED_LENGTH since they were measured. Never stored; built once per attempt.
-     */
-    private fun wireBody(send: PendingSendEntity): String? {
-        if (send.images.isEmpty()) return send.requestBody
-        val read = { d: String ->
-            try {
-                readImage(d)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-        }
-        return expandImageRefs(send.requestBody, send.images.split(','), MAX_EXPANDED_LENGTH, read)
-    }
+    /** What [attempt] posts: the stored body with each picture reference replaced by its file; null when one is gone. */
+    private fun wireBody(send: PendingSendEntity): String? = expandImageRefs(send.requestBody, readImage)
 
     private fun expired(send: PendingSendEntity) = now() - send.createdAt > SEND_EXPIRY_MS
 
-    private suspend fun fail(send: PendingSendEntity, code: String): Int {
-        ensureOpen()
-        return pendingDao.update(send.copy(state = PendingState.FAILED, error = code, runId = null))
-    }
+    private suspend fun fail(send: PendingSendEntity, code: String) =
+        pendingDao.update(send.copy(state = PendingState.FAILED, error = code, runId = null))
 
     private fun ensureOpen() {
         if (!active()) throw QueueClosed()

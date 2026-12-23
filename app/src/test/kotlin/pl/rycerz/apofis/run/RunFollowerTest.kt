@@ -14,8 +14,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
@@ -129,10 +131,11 @@ class RunFollowerTest {
         done: CompletableDeferred<Unit>? = null,
         active: () -> Boolean = { true },
         onDelay: suspend RunFollower.() -> Unit = {},
+        scope: CoroutineScope = backgroundScope,
     ): RunFollower {
         lateinit var f: RunFollower
         f = RunFollower(
-            api, db, repo, backgroundScope.also { followerScopes += it },
+            api, db, repo, scope.also { followerScopes += it },
             delayMs = {
                 delays += it
                 seenAtDelay += f.live(KEY).value
@@ -248,7 +251,7 @@ class RunFollowerTest {
         started(f)
     }
 
-    private suspend fun outcomes() = db.replyOutcomeDao().observe(KEY).first()
+    private suspend fun outcomes() = db.replyOutcomeDao().rows(KEY)
 
     // ---- the reply ----
 
@@ -587,7 +590,9 @@ class RunFollowerTest {
     @Test
     fun cancellationDuringFinishWriteStillCompletes() = runFollowerTest {
         val done = CompletableDeferred<Unit>()
-        val f = follower(done)
+        // Unconfined: the follower goes on inside Room's transaction thread, before Room's own coroutine has ended, so
+        // the cancel surfaces after the commit every time, not only when the threads happen to race.
+        val f = follower(done, scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
         f.beforeFinishWrite = {
             pauseAll() // the app leaves the screen just as the reply ends
             yield()
@@ -753,6 +758,35 @@ class RunFollowerTest {
         assertTrue(requestsTo(STEER).isEmpty())
     }
 
+    @Test
+    fun aStatusReadReturningAfterTheTerminalEventNeverUndoesIt() = runFollowerTest {
+        val f = follower()
+        val late = gate()
+        val asked = gate()
+        val finishing = gate()
+        gatedMessages(finishing) // keeps the finished run's row
+        routes[STATUS] = {
+            asked.countDown()
+            late.pass()
+            status("running")()
+        }
+        on(APPROVAL, json("""{"error":{"code":"approval_not_pending"}}""", 409))
+        routes[EVENTS] = {
+            asked.pass()
+            sseResponse(terminal(5))
+        }
+        started(f)
+
+        val answer = backgroundScope.async { f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE) }
+        f.live(KEY).first { it?.status == "completed" }
+        late.countDown()
+        answer.await()
+
+        assertEquals("completed", db.activeRunDao().forSession(KEY)!!.status)
+        assertEquals("completed", f.live(KEY).value!!.status)
+        finishing.countDown()
+    }
+
     // ---- stop ----
 
     @Test
@@ -809,7 +843,7 @@ class RunFollowerTest {
     }
 
     @Test
-    fun aFailedStopSurfacesAndLeavesNoStopIntent() = runFollowerTest {
+    fun aFailedStopSurfaces() = runFollowerTest {
         val f = follower()
         val release = gate()
         on(STATUS, status("running"))
@@ -818,48 +852,29 @@ class RunFollowerTest {
 
         assertTrue(runCatching { f.stop(KEY, RUN) }.exceptionOrNull() is ApiError.Http)
 
-        val row = db.activeRunDao().forSession(KEY)!!
-        assertEquals("running", row.status)
-        assertFalse(row.stopRequested) // a later cancel by someone else is not this user's stop
+        assertEquals("running", db.activeRunDao().forSession(KEY)!!.status)
         release.countDown()
     }
 
     @Test
-    fun overlappingStopsKeepTheIntentOfTheOneAccepted() = runFollowerTest {
-        val done = CompletableDeferred<Unit>()
-        val f = follower(done)
-        val release = gate()
-        val firstAnswer = gate()
-        val secondAnswer = gate()
-        routes[STOP] = { request ->
-            if (requestsTo(STOP).indexOfFirst { it === request } == 0) {
-                firstAnswer.pass()
-                json("{}", 500)()
-            } else {
-                secondAnswer.pass()
-                json("""{"run_id":"$RUN","status":"stopping"}""")()
-            }
+    fun aStopIsNotCancelledWithItsCaller() = runFollowerTest {
+        val f = follower()
+        val answer = gate()
+        routes[STOP] = {
+            answer.pass()
+            json(fixture("run_stop.json"))()
         }
-        on(STATUS, status("stopping"))
-        messages()
-        routes[EVENTS] = {
-            release.pass()
-            sseResponse(terminal(5, "cancelled"))
-        }
-        started(f)
+        addSession()
+        addRun()
 
-        val first = backgroundScope.async { runCatching { f.stop(KEY, RUN) } }
+        val stop = backgroundScope.launch { f.stop(KEY, RUN) } // the screen that asked goes away
         awaitUntil { requestsTo(STOP).size == 1 }
-        val second = backgroundScope.async { f.stop(KEY, RUN) }
-        awaitUntil { requestsTo(STOP).size == 2 }
-        firstAnswer.countDown()
-        assertTrue(first.await().exceptionOrNull() is ApiError.Http) // failed while the second is in flight
-        secondAnswer.countDown()
-        second.await()
-        release.countDown()
-        done.await()
-
-        assertEquals(listOf("STOPPED"), outcomes().map { it.outcome })
+        stop.cancel()
+        withContext(Dispatchers.Default) { delay(200) }
+        assertFalse("the request is still waited for", stop.isCompleted)
+        answer.countDown()
+        stop.join()
+        assertTrue(db.activeRunDao().get(RUN)!!.stopRequested)
     }
 
     // ---- approvals and questions ----
@@ -905,21 +920,24 @@ class RunFollowerTest {
         val release = gate()
         val clarify = """{"kind":"clarify","prompt_id":"cl_1","execution_generation":2,"command":null,"question":"Which?"}"""
         on(STATUS, status("waiting_for_approval", clarify))
-        on(CLARIFY, resolved(id = "cl_1"))
+        routes[CLARIFY] = { request ->
+            if (request.body!!.utf8().contains("\"cl_1\"")) resolved(id = "cl_1")() else json("""{"error":{"code":"approval_not_pending"}}""", 409)()
+        }
         heldOpen(f, release)
 
         assertEquals(AnswerResult.CHANGED, f.answerClarify(KEY, RUN, "cl_old", 2, "this one"))
         assertEquals(AnswerResult.SENT, f.answerClarify(KEY, RUN, "cl_1", 2, "this one"))
-        val body = requestsTo(CLARIFY).single().body!!.utf8()
+        val body = requestsTo(CLARIFY).last().body!!.utf8()
         assertTrue(body, body.contains("\"request_id\":\"cl_1\"") && body.contains("\"answer\":\"this one\""))
         release.countDown()
     }
 
     @Test
-    fun aReplacedOrGoneApprovalIsNotAnswered() = runFollowerTest {
+    fun anAnswerTheServerNoLongerWaitsForSaysItCameTooLate() = runFollowerTest {
         val f = follower()
         val release = gate()
         on(STATUS, status("waiting_for_approval", otherControl))
+        on(APPROVAL, json("""{"error":{"code":"stale_generation"}}""", 409))
         heldOpen(f, release)
 
         assertEquals(AnswerResult.CHANGED, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
@@ -930,7 +948,6 @@ class RunFollowerTest {
         on(STATUS, status("running"))
         assertEquals(AnswerResult.GONE, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
         assertNull(f.live(KEY).value!!.pending)
-        assertTrue(posts().isEmpty())
         release.countDown()
     }
 
@@ -1050,34 +1067,30 @@ class RunFollowerTest {
     }
 
     @Test
-    fun failedReadAfterPostKeepsApprovalAndRetries() = runFollowerTest {
+    fun anAcceptedAnswerIsSentWhateverTheReadAfterItDoes() = runFollowerTest {
         val f = follower()
         val release = gate()
-        on(STATUS, status("waiting_for_approval", pendingControl), json("{}", 500), status("waiting_for_approval", otherControl))
+        on(STATUS, unauthorized)
         on(APPROVAL, resolved())
         heldOpen(f, release)
 
         assertEquals(AnswerResult.SENT, f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE))
-        assertEquals("ctl_prompt", f.live(KEY).value!!.pending!!.requestId) // never cleared on a failed read
-        f.live(KEY).first { it?.pending?.requestId == "ctl_other" }
         release.countDown()
     }
 
     @Test
-    fun olderReadNeverOverwritesANewerApproval() = runFollowerTest {
+    fun aSlowStatusReadNeverShowsOverANewerOne() = runFollowerTest {
         val f = follower()
         messages()
         val slow = gate()
         val emit = gate()
         val reads = AtomicInteger()
         routes[STATUS] = {
-            when (reads.incrementAndGet()) {
-                1 -> status("waiting_for_approval", pendingControl)()
-                2 -> {
-                    slow.pass() // started first, finishes last, and shows nothing pending
-                    status("running")()
-                }
-                else -> status("waiting_for_approval", otherControl)()
+            if (reads.incrementAndGet() == 1) {
+                slow.pass() // shows nothing pending
+                status("running")()
+            } else {
+                status("waiting_for_approval", otherControl)()
             }
         }
         on(APPROVAL, json("""{"run_id":"$RUN","status":"already_resolved","prompt_id":"ctl_prompt"}"""))
@@ -1088,13 +1101,14 @@ class RunFollowerTest {
         started(f)
 
         val answer = backgroundScope.async { f.answerApproval(KEY, RUN, "ctl_prompt", 2, ApprovalChoice.ONCE) }
-        awaitUntil { requestsTo(STATUS).size == 2 }
-        emit.countDown()
-        f.live(KEY).first { it?.pending?.requestId == "ctl_other" }
+        awaitUntil { requestsTo(STATUS).size == 1 }
+        emit.countDown() // the stream wants a read too
+        withContext(Dispatchers.Default) { delay(200) }
+        assertEquals("one read at a time", 1, requestsTo(STATUS).size)
         slow.countDown()
 
         assertEquals(AnswerResult.GONE, answer.await()) // that read saw nothing pending
-        assertEquals("ctl_other", f.live(KEY).value!!.pending!!.requestId)
+        f.live(KEY).first { it?.pending?.requestId == "ctl_other" }
         assertEquals("waiting_for_approval", db.activeRunDao().forSession(KEY)!!.status)
     }
 }

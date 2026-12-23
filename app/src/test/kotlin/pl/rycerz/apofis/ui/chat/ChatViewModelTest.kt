@@ -111,7 +111,7 @@ class ChatViewModelTest {
         db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).allowMainThreadQueries().build()
         val api = HermesApi(server.url("/").toString(), "secret-key")
         lateinit var f: RunFollower
-        val queue = SendQueue(api, db, { s, r -> f.onRunStarted(s, r) }, System::currentTimeMillis, { storeGate?.await() })
+        val queue = SendQueue(api, db, { s, r -> f.onRunStarted(s, r) }, System::currentTimeMillis, instructions = { storeGate?.await(); null })
         val repo = ChatRepository(api, db, System::currentTimeMillis, queue)
         f = RunFollower(api, db, repo, scope, delayMs = { delay(minOf(it, 20L)) })
         follower = f
@@ -476,7 +476,7 @@ class ChatViewModelTest {
     @Test
     fun approvalAnswersOnlyTheRequestItWasGiven() = runTest {
         addSession()
-        routes[APPROVAL] = json("""{"run_id":"$RUN","status":"resolved","prompt_id":"ctl_2"}""")
+        routes[APPROVAL] = json("""{"error":{"code":"approval_not_pending"}}""", 409)
         val vm = vm()
         heldRun(first = listOf(approvalEvent), runStatus = status("waiting_for_approval", control.replace("ctl_1", "ctl_2").replace("rm x", "rm -rf y")))
         vm.await { it.live?.pending?.requestId == "ctl_2" } // the screen has moved on; the tap was for ctl_1
@@ -487,7 +487,8 @@ class ChatViewModelTest {
         routes["/v1/runs/$RUN"] = status("running") // ctl_2 settled elsewhere
         vm.onApproval(RUN, "ctl_2", 2, ApprovalChoice.DENY)
         vm.await { it.notes[RequestRef("ctl_2", 2)] == AnswerNote(AnswerResult.GONE) }
-        assertTrue(requests.none { it.target == APPROVAL })
+        val answered = requests.filter { it.target == APPROVAL }.map { it.body!!.utf8().substringAfter("\"request_id\":\"").substringBefore('"') }
+        assertEquals("only the tapped ids", listOf("ctl_1", "ctl_2"), answered)
     }
 
     private fun user(key: String) = UserMessage(key, key, false, 1.0)

@@ -1,7 +1,6 @@
 package pl.rycerz.apofis.run
 
 import android.content.Context
-import android.database.sqlite.SQLiteException
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import java.util.concurrent.ConcurrentHashMap
@@ -112,14 +111,15 @@ class FollowerNoticeTest {
         messages()
         on(STATUS, status("completed"))
         stored()
-        var failures = 1
-        f.afterOutboxWrite = { if (failures-- > 0) throw SQLiteException("disk I/O") }
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER full BEFORE DELETE ON ActiveRunEntity BEGIN SELECT RAISE(ABORT, 'full'); END")
 
-        f.settle(RUN) // the failure after the insert rolls back the run deletion and the row
+        f.settle(RUN) // the run cannot be deleted after the row is written: both roll back
         assertNotNull(db.activeRunDao().get(RUN))
         assertTrue(outbox().isEmpty())
         assertTrue(sent.isEmpty())
 
+        sql.execSQL("DROP TRIGGER full")
         f.settle(RUN)
         f.settle(RUN) // the run is gone: nothing more is told
         assertNull(db.activeRunDao().get(RUN))

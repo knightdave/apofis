@@ -17,7 +17,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 
 @Serializable
-data class Capabilities(val platform: String, val features: JsonObject = JsonObject(emptyMap()))
+data class Capabilities(val platform: String)
 
 @Serializable
 data class SessionDto(
@@ -60,15 +60,12 @@ data class MessageDto(
 data class MessagePage(@SerialName("session_id") val sessionId: String, @SerialName("data") val messages: List<MessageDto>)
 
 @Serializable
-data class RunStart(@SerialName("run_id") val runId: String, val replayed: Boolean = false)
+data class RunStart(@SerialName("run_id") val runId: String)
 
 @Serializable
 data class RunStatus(
     @SerialName("run_id") val runId: String,
     val status: String,
-    @SerialName("session_id") val sessionId: String?,
-    val output: String?,
-    val error: String?,
     @SerialName("admission_id") val admissionId: String?,
     @SerialName("execution_generation") val executionGeneration: Long?,
     @SerialName("pending_controls") val pendingControls: List<PendingControl> = emptyList(),
@@ -157,7 +154,7 @@ internal data class ModelOptionsDto(val model: String? = null, val provider: Str
     }
 
     /**
-     * Drops a provider marked not authenticated, every name that is blank or that setChoice would refuse, a model listed
+     * Drops a provider marked not authenticated, every name that is blank or that changeChoice would refuse, a model listed
      * twice in one provider and a slug listed twice (the first wins, order kept), and a provider left with no models.
      */
     fun options() = ModelOptions(
@@ -176,6 +173,6 @@ internal data class ModelOptionsDto(val model: String? = null, val provider: Str
     )
 }
 
-private const val MAX_NAME = 256 // ChatRepository.setChoice refuses a longer model or provider name
+private const val MAX_NAME = 256 // ChatRepository.changeChoice refuses a longer model or provider name
 
 private fun String?.usable() = this?.takeIf { it.isNotBlank() && it.length <= MAX_NAME }
