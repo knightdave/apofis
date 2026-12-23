@@ -26,7 +26,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import pl.rycerz.apofis.R
 import pl.rycerz.apofis.ui.markdown.rememberCopier
-import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.ChatItem
 import pl.rycerz.apofis.chat.UserMessage
 import pl.rycerz.apofis.ui.theme.ApofisIconButton
@@ -39,15 +38,11 @@ import pl.rycerz.apofis.ui.theme.wash
 internal const val PAGE_CHARS = 8000
 
 /**
- * Whether the chat has a run that is live (a live reply is shown) or not yet settled (a user message still carries the
- * run id its pending send gives it; the follower settles that send in the same transaction that stores the run's final
- * transcript). While it does, no reply has actions: which stored rows belong to that run cannot be told reliably, and
- * one check over the whole chat cannot misattribute. One pass, once per transcript change or tap.
+ * Whether a run is not settled yet: a user message still carries the run id its pending send gives it; the follower
+ * settles that send in the same transaction that stores the run's final transcript. Until then no reply has actions:
+ * which stored rows belong to that run cannot be told reliably.
  */
-internal fun unsettled(items: List<ChatItem>): Boolean =
-    items.any(::isOpen)
-
-private fun isOpen(item: ChatItem) = (item is AssistantReply && item.live) || (item is UserMessage && item.runId != null)
+internal fun unsettled(items: List<ChatItem>): Boolean = items.any { it is UserMessage && it.runId != null }
 
 /** Copy of a message's stored [text], line endings LF. The result shows below the button, never taking its room. */
 @Composable

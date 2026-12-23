@@ -67,7 +67,7 @@ class AttachmentRowsTest {
 
     @Test
     fun liveItemGetsNoAttachmentRows() {
-        val live = local(listOf(reply("r5", "MEDIA:$chart", live = true)))
+        val live = ChatRows(ZoneId.of("UTC")).liveRows(reply("r5", "MEDIA:$chart", live = true), "MEDIA:$chart")
         assertTrue(live.none { it is AttachmentRow })
     }
 

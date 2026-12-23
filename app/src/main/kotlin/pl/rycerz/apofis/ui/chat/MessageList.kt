@@ -197,10 +197,9 @@ internal class ChatRows(private val zone: ZoneId) {
         is Notice -> listOf(NoticeRow(item))
         is AssistantReply -> buildList {
             if (item.steps.isNotEmpty()) add(StepsRow(item))
-            val scan = if (item.live) null else scanAttachments(item.text) // `live` from the item: a live one can borrow a stored key
-            val links = !item.live && !item.shortened && item.outcome == null
-            if (scan?.tagOnly != true) addAll(replyRows(item.key, item.text, done = !item.live, links = links))
-            scan?.attachments?.forEachIndexed { i, a -> add(AttachmentRow(item, i, a)) }
+            val scan = scanAttachments(item.text)
+            if (!scan.tagOnly) addAll(replyRows(item.key, item.text, done = true, links = !item.shortened && item.outcome == null))
+            scan.attachments.forEachIndexed { i, a -> add(AttachmentRow(item, i, a)) }
             add(FooterRow(item)) // every reply: live indicators, notices and whole-message Copy
         }
     }
@@ -283,7 +282,7 @@ internal fun MessageList(
                     // Native selection stays inside this bounded lazy row. Code and tables keep their own
                     // scroll and whole-block Copy controls.
                     is TextRow -> ConversationSelection {
-                        if (row.kind == BlockKind.TABLE) {
+                        if (row.chunk is DisplayChunk.TableSlice) {
                             TextBlock(row, onLink, tableScrolls.getOrPut(row.key.substringBeforeLast("/c")) { ScrollState(0) })
                         } else {
                             TextBlock(row, onLink)

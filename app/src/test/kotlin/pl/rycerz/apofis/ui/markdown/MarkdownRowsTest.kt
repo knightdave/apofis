@@ -110,6 +110,9 @@ class MarkdownRowsTest {
         for (nested in listOf("> | a |\n> |---|\n> | 1 |\n", "- item\n\n  | a |\n  |---|\n  | 1 |\n")) {
             assertTrue(nested, "Table(" in blocksOf(allRows(nested)).toString())
         }
+        // the end of a table inside an item is not the end of the list
+        val options = "1. **A**\n   | a | b |\n   |---|---|\n   | 1 | 2 |\n   Good for speed.\n2. **B**\n   Slow.\n3. **C**\n"
+        assertEquals(3, (blocksOf(allRows(options)).single() as MdBlock.ListBlock).items.size)
     }
 
     @Test
@@ -121,16 +124,21 @@ class MarkdownRowsTest {
         assertEquals(listOf(true, false, false), slices.map { it.first })
         assertEquals(listOf(false, false, true), slices.map { it.last })
 
-        // over the cell limit the table is its source, and what stands around it stays formatted
-        val over = allRows("**bold**\n\n" + table(2_000))
-        assertTrue(over.none { it.chunk is DisplayChunk.TableSlice })
-        assertEquals(SpanKind.STRONG, (blocksOf(over).first() as MdBlock.Paragraph).text.spans.single().kind)
+        // over the cell limit the table is its source, and what stands around it stays formatted, a small table too
+        val over = allRows("**bold**\n\n" + table(3) + table(2_000))
+        assertEquals(1, over.count { it.chunk is DisplayChunk.TableSlice })
+        assertEquals(SpanKind.STRONG, (blocksOf(over.take(1)).single() as MdBlock.Paragraph).text.spans.single().kind)
         assertTrue(allLiteral(allRows("|" + "h|".repeat(101) + "\n|" + "-|".repeat(101) + "\n")))
     }
 
     @Test
-    fun aLongReplyIsFormattedWhileItArrivesAndAnEnormousOneIsPlain() {
+    fun aLongReplyIsFormattedWhileItArrivesAndWhenItIsStored() {
         assertTrue(allBlocks(ReplyText().update("r1", "**bold** " + "word ".repeat(1_800))))
+        // longer than the parser gets at once: read in parts, cut at blank lines
+        val paragraphs = "**bold** and some more\n\n".repeat(5_000)
+        assertEquals(ReplyText().apply { update("r1", paragraphs.take(paragraphs.length / 2)) }.update("r1", paragraphs), allRows(paragraphs))
+        assertTrue(allBlocks(allRows(paragraphs)))
+        // without a blank line it is plain
         assertTrue(allLiteral(allRows("**bold** " + "word ".repeat(20_001))))
     }
 

@@ -68,7 +68,7 @@ sealed interface DisplayChunk {
 fun replyBlocks(text: String, from: Int = 0, done: Boolean = false, links: Boolean = false, known: List<LogicalBlock> = emptyList()): List<LogicalBlock> {
     val out = ArrayList<LogicalBlock>()
     var prose = from // where the markdown not yet parsed starts
-    var table = false // a delimiter row since the last blank line
+    var table = false // a delimiter row since the last blank line, of a table that is not inside a list
     var pipeAbove = false
     var pos = from
     while (pos < text.length) {
@@ -101,7 +101,7 @@ fun replyBlocks(text: String, from: Int = 0, done: Boolean = false, links: Boole
             textBlocks(text, prose, pos, links, out)
             prose = pos
         }
-        table = pipe && (table || (pipeAbove && isDelimiterRow(text, first, end)))
+        table = pipe && (table || (pipeAbove && first == pos && isDelimiterRow(text, first, end)))
         pipeAbove = pipe
         pos = end + 1
     }
@@ -121,45 +121,60 @@ private fun firstNonSpace(text: String, from: Int, end: Int): Int {
 }
 
 /**
- * The blocks of the markdown text[from, to). Over the parser's bounds, or should parsing fail, it is one block of plain
- * text: a stored reply always opens. So is a single block that cannot be cut small enough, or a table too wide.
+ * The blocks of the markdown text[from, to). Over the parser's bounds it is read in two parts, cut at a blank line; where
+ * there is none, it is one block of plain text (a table too large: its source), as it is should parsing fail: a stored
+ * reply always opens.
  */
 private fun textBlocks(text: String, from: Int, to: Int, links: Boolean, out: MutableList<LogicalBlock>) {
     val source = text.substring(from, to)
-    if (source.isBlank()) return
-    fun plain(start: Int, kind: BlockKind, markdown: String) = LogicalBlock(start, kind, "", false, if (kind == BlockKind.TABLE) markdown else "", literal(markdown))
-    if (source.length > PARSE_MAX_CHARS || source.count { it == '[' } > PARSE_MAX_BRACKETS) {
-        out += plain(from, BlockKind.TEXT, source.trim('\n'))
-        return
-    }
-    val blocks = try {
-        val parsed = ArrayList<LogicalBlock>()
-        var next: Node? = parseDocument(source).firstChild
-        while (next != null) {
-            var node: Node = next
-            val start = lineStart(source, node)
-            val kind = if (node is TableBlock) BlockKind.TABLE else BlockKind.TEXT
-            val content = ArrayList(blocksOf(node, links))
-            while (node.next?.let { joins(source, node, it) } == true) {
-                node = node.next
-                content += blocksOf(node, links)
-            }
-            val markdown = source.substring(start, node.sourceSpans.last().let { it.inputIndex + it.length })
-            val wide = content.any { it is MdBlock.Table && node is TableBlock && it.header.size > TABLE_MAX_COLUMNS }
-            val chunks = if (wide) null else sliceBlocks(content)
-            parsed += if (chunks == null || chunks.any { it is DisplayChunk.Blocks && it.blocks.sumOf(::cost) > 2 * CHUNK }) {
-                plain(from + start, kind, markdown)
-            } else {
-                LogicalBlock(from + start, kind, "", false, if (kind == BlockKind.TABLE) markdown else "", chunks)
-            }
-            next = node.next
+    val fits = source.length <= PARSE_MAX_CHARS && source.count { it == '[' } <= PARSE_MAX_BRACKETS
+    var document = if (fits) parseDocument(source) else null
+    if (document == null) {
+        val middle = from + source.length / 2
+        val blank = text.lastIndexOf("\n\n", middle).takeIf { it > from } ?: text.indexOf("\n\n", middle).takeIf { it in middle until to - 2 }
+        if (blank != null) {
+            textBlocks(text, from, blank + 1, links, out)
+            textBlocks(text, blank + 1, to, links, out)
+            return
         }
-        parsed
-    } catch (_: RuntimeException) {
-        listOf(plain(from, BlockKind.TEXT, source.trim('\n')))
+        if (fits) document = parseDocument(source, tables = false)
     }
-    out += blocks
+    out += document?.let { parsedBlocks(it, source, from, links) } ?: listOf(plain(from, BlockKind.TEXT, source.trim('\n')))
 }
+
+/**
+ * The blocks of [document], parsed from [source], which starts at [from]; null should that fail. A block that cannot be cut
+ * small enough, or a table too wide, is plain text.
+ */
+private fun parsedBlocks(document: Node, source: String, from: Int, links: Boolean): List<LogicalBlock>? = try {
+    val out = ArrayList<LogicalBlock>()
+    var next: Node? = document.firstChild
+    while (next != null) {
+        var node: Node = next
+        val start = lineStart(source, node)
+        val kind = if (node is TableBlock) BlockKind.TABLE else BlockKind.TEXT
+        val content = ArrayList(blocksOf(node, links))
+        while (node.next?.let { joins(source, node, it) } == true) {
+            node = node.next
+            content += blocksOf(node, links)
+        }
+        val markdown = source.substring(start, node.sourceSpans.last().let { it.inputIndex + it.length })
+        val wide = content.any { it is MdBlock.Table && node is TableBlock && it.header.size > TABLE_MAX_COLUMNS }
+        val chunks = if (wide) null else sliceBlocks(content)
+        out += if (chunks == null || chunks.any { it is DisplayChunk.Blocks && it.blocks.sumOf(::cost) > 2 * CHUNK }) {
+            plain(from + start, kind, markdown)
+        } else {
+            LogicalBlock(from + start, kind, "", false, if (kind == BlockKind.TABLE) markdown else "", chunks)
+        }
+        next = node.next
+    }
+    out
+} catch (_: RuntimeException) {
+    null
+}
+
+private fun plain(start: Int, kind: BlockKind, markdown: String) =
+    LogicalBlock(start, kind, "", false, if (kind == BlockKind.TABLE) markdown else "", literal(markdown))
 
 private fun lineStart(source: String, node: Node) = source.lastIndexOf('\n', node.sourceSpans.first().inputIndex) + 1
 
@@ -269,7 +284,7 @@ internal fun sliceBlocks(blocks: List<MdBlock>, room: Int = 2 * CHUNK): List<Dis
             }
             b is MdBlock.Quote && cost > CHUNK -> {
                 flush()
-                // Only blocks go in a quote; anything else (no table reaches here) is shown as it is.
+                // Only blocks go in a quote; a slice of a long table is shown as it is.
                 sliceBlocks(b.blocks, room - NODE_COST).mapTo(out) { if (it is DisplayChunk.Blocks) DisplayChunk.Blocks(listOf(MdBlock.Quote(it.blocks))) else it }
             }
             else -> {
@@ -334,7 +349,7 @@ private fun sliceList(list: MdBlock.ListBlock, room: Int): List<DisplayChunk> {
         if (NODE_COST + s > room) {
             if (i > firstIndex) out += group(i)
             sliceBlocks(item.blocks, room - 2 * NODE_COST).mapIndexedTo(out) { k, piece ->
-                // Only blocks go in an item; anything else (no table reaches here) is shown as it is.
+                // Only blocks go in an item; a slice of a long table is shown as it is.
                 if (piece !is DisplayChunk.Blocks) piece else slice(i, listOf(item.copy(blocks = piece.blocks, continued = k > 0)))
             }
             firstIndex = i + 1

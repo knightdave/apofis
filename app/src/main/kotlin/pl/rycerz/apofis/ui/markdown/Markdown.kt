@@ -85,11 +85,11 @@ private fun parser(tables: Boolean): Parser = Parser.builder()
 private val withTables = parser(tables = true)
 private val withoutTables = parser(tables = false)
 
-/** The document of [text]; past the table cell limit its tables stay the text they are written as. */
-internal fun parseDocument(text: String): Node = try {
-    withTables.parse(text)
+/** The document of [text], or null when its tables have more cells than the limit; not [tables]: they stay their source. */
+internal fun parseDocument(text: String, tables: Boolean = true): Node? = try {
+    (if (tables) withTables else withoutTables).parse(text)
 } catch (_: IllegalArgumentException) {
-    withoutTables.parse(text)
+    null
 }
 
 /**

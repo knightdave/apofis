@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -24,6 +25,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -122,6 +124,24 @@ class MessagesUiTest {
         rule.onAllNodes(hasContentDescription("Remove message"))[count("Remove message") - 1].performClick()
         assertEquals(listOf("k2"), retried)
         assertEquals(listOf("p2"), removed)
+    }
+
+    /** A long table is several rows of the list, one inside a list item too: a sideways swipe moves them together. */
+    @Test
+    @Config(qualifiers = "w360dp-h4000dp-xhdpi")
+    fun theSlicesOfALongTableScrollSidewaysTogether() {
+        val table = "| n | " + "a wide column of this table | ".repeat(5) + "\n|" + "---|".repeat(6) + "\n" + (1..60).joinToString("") { "| $it |" + " cell |".repeat(5) + "\n" }
+        var text by mutableStateOf(table)
+        rule.setContent { Themed { Messages(listOf(reply("r1", text))) } }
+        val slices = SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange)
+        for (t in listOf(table, "- item\n\n" + table.trimEnd().lines().joinToString("\n") { "  $it" })) {
+            text = t
+            rule.waitForIdle()
+            rule.onAllNodes(slices)[0].performTouchInput { swipeLeft() }
+            val at = rule.onAllNodes(slices).fetchSemanticsNodes().map { it.config[SemanticsProperties.HorizontalScrollAxisRange].value() }
+            assertEquals(2, at.size)
+            assertTrue("$at", at[0] > 0f && at[0] == at[1])
+        }
     }
 
     @Test
