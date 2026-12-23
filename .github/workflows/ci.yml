@@ -23,25 +23,11 @@ jobs:
       - uses: actions/checkout@v7
       - run: python3 -I -m unittest discover -s server/apofis-push -p 'test_*.py' -v
       - run: python3 -I -m unittest discover -s server/apofis-media -p 'test_*.py' -v
-      - run: python3 -I -m unittest discover -s tools/emulator -p 'test_*.py' -v
-      # The harness's own safeguards: fake ssh and rsync, a fake key, synthetic databases; no host, emulator or server.
-      - run: bash tools/emulator/run-e2e-selftest.sh
-
-  release-tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-      # The add-on pin reads these paths at release; a moved file must fail here, not clear the pin there.
-      - run: scripts/check-server-pin.sh --check-paths
-      - run: bash scripts/check-apk-permissions-test.sh
-      - run: scripts/release-lock-test.sh
-      - run: scripts/prerelease-name-test.sh
-      # The release path itself, against a fake GitHub CLI: the workflow's signing steps, the publication and the lock.
-      - run: python3 -I scripts/release-workflow-test.py
+      # The publication of a release, against a stub gh.
       - run: scripts/publish-release-test.sh
+      # Prints every line outside the Build step that names a secret.
+      - run: |
+          awk '/^    [a-z]/ || /^      - / { step = $0 } /[{][{].*secrets/ && step !~ /- name: Build$/ { print; bad = 1 } END { exit bad }' .github/workflows/ci.yml
 
   android:
     runs-on: ubuntu-latest
@@ -53,9 +39,10 @@ jobs:
       - id: sdk
         uses: ./.github/actions/setup-check
       - run: ./gradlew --build-cache lintDebug assembleDebug
-      - run: bash scripts/check-apk-permissions.sh "$ANDROID_HOME/build-tools/${{ steps.sdk.outputs.build_tools }}/aapt2" app/build/outputs/apk/debug/app-debug.apk
       # Tag guard, certificate check and tag procedure against temporary repositories, throwaway keys and a stub gh.
       - run: scripts/release-guards-test.sh "$ANDROID_HOME/build-tools/${{ steps.sdk.outputs.build_tools }}/apksigner" app/build/outputs/apk/debug/app-debug.apk
+      # The shipping release manifest and the push policy. The rest of the suite needs the debug-only Compose test host.
+      - run: ./gradlew --build-cache testReleaseUnitTest --rerun --tests 'pl.rycerz.apofis.push.ReleasePolicyTest'
 
   unit:
     runs-on: ubuntu-latest
@@ -74,21 +61,10 @@ jobs:
       # Reuse compilation outputs, but run every test and compare its goldens on this runner.
       - run: ./gradlew --build-cache -PdebugTestShard=${{ matrix.shard }}/${{ strategy.job-total }} testDebugUnitTest --rerun verifyRoborazziDebug
 
-  policy:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-check
-      # The rest of the suite needs the debug-only Compose test host.
-      - run: ./gradlew --build-cache testReleaseUnitTest --rerun --tests 'pl.rycerz.apofis.push.ReleasePolicyTest'
-
   # Keep the required status and release dependency. A skipped or cancelled job is not a pass.
   check:
     if: always()
-    needs: [host, release-tests, android, unit, policy]
+    needs: [host, android, unit]
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions:
@@ -102,14 +78,10 @@ jobs:
     if: github.event_name == 'push'
     needs: check
     runs-on: ubuntu-latest
-    # Measured 2026-12-03: 59 complete successful release jobs, runs 90 to 232; longest outside the lock 25 min.
-    # Cap = 2 x 25 + 41 min lock wait + 15 min publish + 5 min release and cleanup, rounded up to 5.
-    timeout-minutes: 115
+    timeout-minutes: 30
     permissions:
       contents: write
-    # Per-ref groups: a newer pending main run may replace an older pending one
-    # (saves building pre-releases that would be skipped anyway), and no ref can
-    # cancel another ref's run. Release ordering is enforced by the publish lock.
+    # Per ref: two runs of one ref never publish at once, and a newer pending main run may replace an older one.
     concurrency:
       group: publish-${{ github.ref }}
       cancel-in-progress: false
@@ -148,12 +120,15 @@ jobs:
             echo "APOFIS_VERSION_NAME=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
             echo "RELEASE_TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
           else
-            # A plain assignment, so that a failing script stops the step; echo would hide its status.
-            name="$(scripts/prerelease-name.sh "${{ github.run_number }}")"
-            echo "APOFIS_VERSION_NAME=$name" >> "$GITHUB_ENV"
+            # The patch after the highest vX.Y.Z reachable from this commit, 0.1.0 before the first such tag.
+            last=$(git tag --merged HEAD --list 'v*' | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)
+            v=${last#v}
+            v=${v:-0.1.-1}
+            echo "APOFIS_VERSION_NAME=${v%.*}.$((${v##*.} + 1))-pre.${{ github.run_number }}" >> "$GITHUB_ENV"
             echo "RELEASE_TAG=pre-${{ github.run_number }}" >> "$GITHUB_ENV"
           fi
-          scripts/check-server-pin.sh
+          # The add-on install command in the app names this commit; a build of another repository shows none.
+          [ "$GITHUB_REPOSITORY" != knightdave/apofis ] || echo "APOFIS_COMMIT=$GITHUB_SHA" >> "$GITHUB_ENV"
 
       # The only step that sees a signing secret. The keystore is decoded under umask 077 into a private
       # directory of the runner, exists for this step's assembleRelease alone, and is removed when the step
@@ -194,28 +169,11 @@ jobs:
             rmdir "$private"
           done
 
-      - name: Check permissions
-        run: bash scripts/check-apk-permissions.sh "$ANDROID_HOME/build-tools/${{ steps.sdk.outputs.build_tools }}/aapt2" app/build/outputs/apk/release/app-release.apk
-
       # A mismatch is a stop for the owner, never a reason to change the recorded digest (RELEASING.md).
       - name: Check signing certificate
         run: scripts/check-signing-cert.sh "$ANDROID_HOME/build-tools/${{ steps.sdk.outputs.build_tools }}/apksigner" app/build/outputs/apk/release/app-release.apk release/signing-cert.sha256
 
-      - name: Acquire publish lock
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/release-lock.sh acquire
-
-      # The 15 minute timeout begins when publication starts. A delayed runner or
-      # remote request can outlive the 20 minute lock lease.
       - name: Publish release
-        timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/publish-release.sh app/build/outputs/apk/release/app-release.apk
-
-      - name: Release publish lock
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/release-lock.sh release

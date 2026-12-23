@@ -1,0 +1,292 @@
+"""Tests for the apofis-media plugin. Run: python3 -I -m unittest discover -s server/apofis-media -p 'test_*.py' -v
+
+The package is loaded the way Hermes loads a directory plugin; aiohttp and the Hermes modules are fakes.
+Real files and links in a throwaway folder, no network.
+"""
+import asyncio
+import contextvars
+import importlib.util
+import json
+import logging
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import types
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+NAME = "hermes_plugins.apofis_media"
+PING = "/apofis-media/v1/ping"
+FILE = "/apofis-media/v1/file"
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+KEY = "k" * 40
+
+
+class Response:
+    def __init__(self, *, body=None, status=200, content_type=None, headers=None):
+        self.body, self.status, self.content_type, self.headers = body, status, content_type, headers
+
+
+class Application:
+    def __init__(self, frozen=False):
+        self.routes, self.frozen = {}, frozen
+        self.router = types.SimpleNamespace(add_route=lambda method, path, handler: self.routes.update(
+            {path: (method, handler)}))
+
+
+def validate_media_delivery_path(path, session_key=""):
+    return os.path.realpath(path)
+
+
+def fake_modules(validate, home):
+    web = types.ModuleType("aiohttp.web")
+    web.Application, web.Response, web.StreamResponse = Application, Response, Response
+    names = ("aiohttp", "gateway", "gateway.platforms", "gateway.platforms.base", "hermes_constants")
+    mods = {name: types.ModuleType(name) for name in names}
+    mods["aiohttp"].web, mods["aiohttp.web"] = web, web
+    if validate:
+        mods["gateway.platforms.base"].validate_media_delivery_path = validate
+    mods["hermes_constants"].get_hermes_home = home
+    return mods
+
+
+def load():
+    """As hermes_cli/plugins_loader.py does: a synthetic package from __init__.py, the folder as __path__."""
+    spec = importlib.util.spec_from_file_location(NAME, os.path.join(HERE, "__init__.py"),
+                                                  submodule_search_locations=[HERE])
+    mod = importlib.util.module_from_spec(spec)
+    parent = sys.modules.setdefault("hermes_plugins", types.ModuleType("hermes_plugins"))
+    parent.__path__ = []
+    for name in [n for n in sys.modules if n.startswith(NAME)]:
+        del sys.modules[name]
+    sys.modules[NAME] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class Request:
+    def __init__(self, path=None, body=None, key=KEY):
+        self.body = json.dumps({"path": path}).encode() if body is None else body
+        self.headers = {"Authorization": "Bearer " + key} if key else {}
+        self.content = self
+        self.reads = 0
+
+    async def read(self, n):
+        self.reads += 1
+        chunk, self.body = self.body[:min(n, 100)], self.body[min(n, 100):]  # short reads, as a socket gives
+        return chunk
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.top = tempfile.mkdtemp(prefix="apofis-media-test-")
+        self.addCleanup(shutil.rmtree, self.top, True)
+        self.home = os.path.join(self.top, "home")
+        for folder in ("cache/images", "cache/generated/images"):
+            os.makedirs(os.path.join(self.home, folder))
+        saved = dict(sys.modules)
+        self.addCleanup(lambda: [sys.modules.pop(k, None) for k in set(sys.modules) - set(saved)])
+        self.wire()
+
+    def wire(self, validate=validate_media_delivery_path, app=None, adapter=None):
+        sys.modules.update(fake_modules(validate, lambda: self.home))
+        self.mod = load()
+        self.core = self.mod.media_core
+        self.app = app or Application()
+
+        def check(request):
+            if request.headers.get("Authorization") != "Bearer " + KEY:
+                return Response(status=401, body=b"gateway_auth_failed")
+        self.mod.factory(self.app, adapter or types.SimpleNamespace(_check_auth=check))
+
+    def put(self, name, data=PNG, top=None):
+        path = os.path.join(top or self.home, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def ask(self, route, request):
+        return asyncio.run(self.app.routes[route][1](request))
+
+    def get(self, path, **kw):
+        return self.ask(FILE, Request(path, **kw))
+
+    def assertRefused(self, r, status, code):
+        self.assertEqual((r.status, r.content_type), (status, "application/json"))
+        self.assertEqual(json.loads(r.body)["error"]["code"], code)
+        self.assertNotIn(self.top.encode(), r.body)
+
+
+class FenceTest(Base):
+    def test_pictures_of_both_folders(self):
+        for name, data, kind in (("cache/images/a.png", PNG, "image/png"),
+                                 ("cache/generated/images/sub/b.JPG", b"\xff\xd8\xff0", "image/jpeg"),
+                                 ("cache/images/c.gif", b"GIF89a0", "image/gif"),
+                                 ("cache/images/d.gif", b"GIF87a0", "image/gif"),
+                                 ("cache/images/e.webp", b"RIFF0000WEBPVP8 ", "image/webp")):
+            with self.subTest(name):
+                r = self.get(self.put(name, data))
+                self.assertEqual((r.status, r.body, r.content_type), (200, data, kind))
+                self.assertEqual(r.headers, {"Cache-Control": "no-store"})
+
+    def test_nothing_outside_the_two_folders(self):
+        self.wire(lambda path: path)  # a Hermes that resolves nothing: the fence stands on its own
+        inside = os.path.join(self.home, "cache", "images")
+        outside = [self.put("x.png"), self.put("cache/x.png"), self.put("cache/imagesX/x.png"),
+                   self.put("x.png", top=self.top), self.put("cache/images/x.png", top=self.top + "/other")]
+        os.symlink(outside[3], os.path.join(inside, "link.png"))
+        os.symlink(self.top, os.path.join(inside, "linkdir"))
+        os.mkfifo(os.path.join(inside, "fifo.png"))
+        os.mkdir(os.path.join(inside, "dir.png"))
+        os.symlink(self.put("cache/images/notes.txt"), os.path.join(inside, "alias.png"))  # resolved name counts
+        for path in outside + [os.path.join(inside, n) for n in (
+                "../../x.png", "link.png", "linkdir/x.png", "fifo.png", "dir.png", "alias.png", "missing.png")]:
+            with self.subTest(path):
+                self.assertRefused(self.get(path), 404, "file_unavailable")
+
+    def test_a_linked_picture_folder_serves_nothing(self):
+        for link in ("cache/images", "cache"):
+            with self.subTest(link):
+                real = os.path.join(self.top, "elsewhere-" + link.replace("/", "-"))
+                path = os.path.join(self.home, link)
+                os.rename(path, real)
+                os.symlink(real, path)
+                self.assertRefused(self.get(self.put("cache/images/a.png")), 404, "file_unavailable")
+                os.unlink(path)
+                os.rename(real, path)
+
+    def test_hermes_policy_comes_first(self):
+        path = self.put("cache/images/a.png")
+
+        def old_api(path, session_key=""):
+            raise TypeError("changed")
+        for validate, status, code in ((lambda path: None, 404, "file_unavailable"), (old_api, 503, "hermes_incompatible"),
+                                       (lambda path: 5, 503, "hermes_incompatible")):
+            with self.subTest(code):
+                self.wire(validate)
+                self.assertRefused(self.get(path), status, code)
+
+    def test_size_and_signature(self):
+        cap = self.core.MAX_BYTES
+        self.assertEqual(cap, 10 * 1024 * 1024)
+        self.assertEqual(len(self.get(self.put("cache/images/a.png", PNG.ljust(cap, b"0"))).body), cap)
+        self.assertRefused(self.get(self.put("cache/images/a.png", PNG.ljust(cap + 1, b"0"))), 413, "too_large")
+        self.assertRefused(self.get(self.put("cache/images/b.png", b"<svg/>")), 415, "not_a_picture")
+
+    def test_no_more_than_the_limits_is_read(self):
+        asked = []
+
+        class Counted:
+            def __init__(self, *args, **kw):
+                self.file = open(*args, **kw)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.file.close()
+
+            def read(self, n=-1):
+                asked.append(n)
+                return self.file.read(n)
+        self.core.open = Counted
+        self.get(self.put("cache/images/a.png"))
+        self.assertEqual(asked, [self.core.MAX_BYTES + 1])
+        request = Request(body=b" " * 100000)
+        self.ask(FILE, request)
+        self.assertEqual(len(request.body), 100000 - self.core.BODY_LIMIT - 1)
+
+    def test_a_hermes_home_behind_a_link(self):
+        path, real = self.put("cache/images/a.png"), self.home
+        self.home = os.path.join(self.top, "link")
+        os.symlink(real, self.home)
+        self.wire()
+        self.assertEqual(self.get(path).status, 200)
+
+    def test_request_body(self):
+        good = self.put("cache/images/a.png")
+        pad = b" " * self.core.BODY_LIMIT
+        for body, status, code in (
+                (b"not json", 400, "bad_request"), (b"[" * 5000, 400, "bad_request"), (b"[]", 400, "bad_request"),
+                (b'{"path":5}', 400, "bad_request"), (b'{"path":"a.png"}', 400, "bad_request"),
+                (json.dumps({"path": good, "x": 1}).encode(), 400, "bad_request"),
+                (json.dumps({"path": "/" + "a" * 1024 + ".png"}).encode(), 400, "bad_request"),
+                (json.dumps({"path": good}).encode() + pad, 400, "bad_request"),
+                (b'{"path":"/srv/report.pdf"}', 415, "not_a_picture")):
+            with self.subTest(body=body[:40]):
+                self.assertRefused(self.ask(FILE, Request(body=body)), status, code)
+
+
+class RoutesTest(Base):
+    def test_no_key_or_a_wrong_one_reads_nothing(self):
+        for key in (None, "w" * 40):
+            for route in (PING, FILE):
+                with self.subTest(key=key, route=route):
+                    request = Request(self.put("cache/images/a.png"), key=key)
+                    r = self.ask(route, request)
+                    self.assertEqual((r.status, r.body, request.reads), (401, b"gateway_auth_failed", 0))
+        self.wire(adapter=types.SimpleNamespace(_check_auth=lambda request: False))  # not an answer of Hermes
+        self.assertRefused(self.get(self.put("cache/images/a.png")), 503, "hermes_incompatible")
+
+    def test_ping_and_registration(self):
+        got = []
+        self.mod.register(types.SimpleNamespace(register_platform_handler=lambda *a: got.append(a)))
+        self.assertEqual(got, [("api_server", self.mod.factory)])
+        self.assertEqual({path: method for path, (method, _) in self.app.routes.items()}, {PING: "GET", FILE: "POST"})
+        self.assertEqual(self.ask(PING, Request()).body, b'{"name":"apofis-media","protocol":1,"ready":true,'
+                         b'"max_bytes":10485760,"types":["png","jpeg","gif","webp"]}')
+
+    def test_not_ready(self):
+        with self.assertLogs(NAME, logging.WARNING) as logs:
+            self.wire(validate=None)
+            self.assertEqual(list(self.app.routes), [PING])
+            self.assertEqual(self.ask(PING, Request()).body,
+                             b'{"name":"apofis-media","protocol":1,"ready":false,"reason":"hermes_incompatible"}')
+            self.wire(app=Application(frozen=True))
+            self.assertEqual(self.app.routes, {})
+            self.wire(adapter=object())
+            self.assertEqual(self.app.routes, {})
+            self.mod.register(types.SimpleNamespace())
+        self.assertEqual([r.getMessage() for r in logs.records], ["apofis-media: not ready (%s)" % reason for reason in
+                         ("hermes_incompatible", "restart_needed", "hermes_incompatible", "no_platform_handler")])
+
+    def test_a_failure_tells_nothing_of_the_request(self):
+        def fail(path):
+            raise RuntimeError(path)
+        self.wire(fail)
+        with self.assertNoLogs(level=logging.DEBUG):
+            with self.assertNoLogs("asyncio"):
+                self.assertRefused(self.get(self.put("cache/images/a.png")), 500, "internal")
+
+    def test_two_reads_at_a_time_in_the_requests_context(self):
+        profile = contextvars.ContextVar("profile", default="none")
+        lock, gate, seen = threading.Lock(), threading.Event(), []
+
+        def validate(path):
+            with lock:
+                seen.append(profile.get())
+            gate.wait(10)
+        self.wire(validate)
+
+        async def main():
+            profile.set("second")
+            tasks = [asyncio.ensure_future(self.app.routes[FILE][1](Request("/x/a.png"))) for _ in range(3)]
+            for _ in range(2000):
+                if len(seen) >= 2:
+                    break
+                await asyncio.sleep(0.001)
+            await asyncio.sleep(0.05)
+            started = len(seen)
+            gate.set()
+            await asyncio.gather(*tasks)
+            return started
+        self.assertEqual(asyncio.run(main()), 2)
+        self.assertEqual(seen, ["second"] * 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

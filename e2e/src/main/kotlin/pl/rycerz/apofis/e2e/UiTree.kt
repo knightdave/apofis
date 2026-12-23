@@ -32,12 +32,10 @@ data class UiNode(
 data class Item(val kind: String, val key: String, val node: UiNode)
 
 /**
- * A snapshot of the app's accessibility tree and the decisions the tests make from it. Pure: the self-tests feed it
- * canned screens. Chat items are identified only by the app's test tags, never by layout or by text elsewhere.
+ * A snapshot of the app's accessibility tree and the decisions the tests make from it. Chat items are identified only by
+ * the app's test tags, never by layout or by text elsewhere.
  */
 class UiTree(val nodes: List<UiNode>) {
-    private val byId = nodes.associateBy { it.id }
-
     fun children(n: UiNode) = nodes.filter { it.parent == n.id }
 
     /** The node's own text and the texts below it, in tree order. */
@@ -48,7 +46,7 @@ class UiTree(val nodes: List<UiNode>) {
 
     fun tagged(tag: String) = nodes.filter { it.resId == tag }
 
-    /** Whether an approval block is on screen: its heading, by the app's own string. The harness never answers one. */
+    /** Whether an approval block is on screen: its heading, by the app's own string. The tests never answer one. */
     fun approvalShown(title: String) = nodes.any { it.text == title }
 
     /**

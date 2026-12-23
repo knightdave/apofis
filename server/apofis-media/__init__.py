@@ -4,7 +4,6 @@ one picture from this profile's cache/generated/images/ or cache/images/ folder.
 media_core. aiohttp and Hermes are imported inside functions, so loading the package imports neither.
 """
 import asyncio
-import contextvars
 import inspect
 import json
 import logging
@@ -17,7 +16,6 @@ log = logging.getLogger("hermes_plugins.apofis_media")
 PING = "/apofis-media/v1/ping"
 FILE = "/apofis-media/v1/file"
 WORKERS = 2
-SLOT_WAIT = 5
 NO_STORE = {"Cache-Control": "no-store"}
 JSON = "application/json"
 
@@ -76,7 +74,7 @@ def _wire(native, adapter):
 
 
 class _Routes:
-    """The state of one factory call, so of one application: readiness, the worker permit and the Hermes
+    """The state of one factory call, so of one application: readiness, the worker permits and the Hermes
     functions. A later factory call for another app never shares it."""
 
     def __init__(self, adapter, web):
@@ -89,29 +87,23 @@ class _Routes:
         # One complete body, so exactly one Content-Length: never streamed, chunked or compressed.
         return self.web.Response(status=status, body=body, content_type=content_type, headers=NO_STORE)
 
-    def _error(self, status, code):
-        return self._answer(media_core.error_body(status, code), JSON, status)
+    def _error(self, code):
+        status, body = media_core.error(code)
+        return self._answer(body, JSON, status)
 
     def _auth(self, request):
         """None when the key is good, else the answer to send."""
         try:
             r = self.adapter._check_auth(request)
         except (AttributeError, TypeError):
-            return self._error(503, "hermes_incompatible")
+            return self._error("hermes_incompatible")
         except Exception:
-            return self._error(500, "internal")
+            return self._error("internal")
         if r is None:
             return None
         if isinstance(r, self.web.StreamResponse):
             return r
-        return self._error(503, "hermes_incompatible")
-
-    def _worker_done(self, fut):
-        # Retrieve the worker's outcome and return the permit; a live awaiter still gets the same exception
-        # through the shield.
-        if not fut.cancelled():
-            fut.exception()
-        self.sem.release()
+        return self._error("hermes_incompatible")
 
     async def ping(self, request):
         try:
@@ -125,48 +117,28 @@ class _Routes:
                 body["reason"] = "hermes_incompatible"
             return self._answer(json.dumps(body, separators=(",", ":")).encode("utf-8"), JSON)
         except Exception:
-            return self._error(500, "internal")
+            return self._error("internal")
 
     async def file(self, request):
         try:
             return await self._file(request)
         except Exception:
-            return self._error(500, "internal")
+            return self._error("internal")
 
     async def _file(self, request):
-        refused = self._auth(request)
+        refused = self._auth(request)  # before the body is read
         if refused is not None:
             return refused
         try:
-            path = await media_core.parse_body(request.headers.get, request.content.read)
-        except media_core.BodyRefused as e:
-            return self._error(e.status, e.code)
-        # The acquire is awaited in this task, not wrapped in another: a cancellation that arrives as a slot is
-        # granted then ends this request, and the semaphore takes its slot back.
-        try:
-            async with asyncio.timeout(SLOT_WAIT):
-                await self.sem.acquire()
-        except TimeoutError:
-            return self._error(503, "busy")
-        held = True
-        try:
-            try:
-                home = self.home()
-            except (AttributeError, TypeError):
-                return self._error(503, "hermes_incompatible")
-            try:
-                fut = asyncio.get_running_loop().run_in_executor(
-                    None, contextvars.copy_context().run, media_core.serve, path, home, self.validate,
-                    media_core.MAX_BYTES)
-            except RuntimeError:
-                return self._error(503, "unavailable")
-            # The worker owns the permit from here: a cancelled request leaves it held until the thread ends.
-            fut.add_done_callback(self._worker_done)
-            held = False
-            status, code, content_type, data = await asyncio.shield(fut)
-        finally:
-            if held:
-                self.sem.release()
-        if code is not None:
-            return self._error(status, code)
+            path = await media_core.parse_body(request.content.read)
+            async with self.sem:
+                try:
+                    home = self.home()
+                except (AttributeError, TypeError):
+                    return self._error("hermes_incompatible")
+                # to_thread carries the request's context, so Hermes sees the profile of this request.
+                content_type, data = await asyncio.to_thread(
+                    media_core.serve, path, home, self.validate, media_core.MAX_BYTES)
+        except media_core.Refused as e:
+            return self._error(e.args[0])
         return self._answer(data, content_type)

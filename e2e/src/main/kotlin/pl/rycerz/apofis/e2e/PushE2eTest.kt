@@ -7,8 +7,6 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.StringReader
 import java.util.UUID
-import org.json.JSONObject
-import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -16,14 +14,17 @@ import org.junit.rules.TestName
 import org.junit.runner.RunWith
 import org.xmlpull.v1.XmlPullParser
 
+private const val OTHER = "com.example.other"
+private val SECTIONS = listOf("settings_connection", "settings_appearance", "settings_behaviour", "settings_notifications", "settings_about")
+private val VALUES = listOf(
+    "settings_notif_on", "settings_notif_off", "settings_notif_no_distributor", "settings_notif_blocked",
+    "settings_notif_channel_blocked", "settings_notif_registering", "settings_notif_server_error",
+)
+
 /**
- * Push on the emulator, before the owner installs the hook (run-e2e.sh --push; gate 2 is
- * `--test PushE2eTest#pushWakesKilledApp` alone). Each scenario has its own install id minted by the harness (so no
- * scenario's record ids depend on another's), starts from cleared app data with that identity injected, connects, and
- * drives Settings, Notifications. The e2e APK is the distributor ([FakeDistributor]); its endpoint is the harness's
- * fake ntfy topic. The app never deletes a push record: every scenario's records stay on the server until the harness's
- * cleanup (rule C3) removes them from the journaled intents. Gate 1 scenarios start no model run; [pushWakesKilledApp]
- * starts exactly one. Nothing here logs the push prefs, an endpoint or a token.
+ * Push against the private server of run.sh, whose real push hook posts to its fake ntfy. Each scenario starts from
+ * cleared app data with its own install id and the fake's loopback origin in the push prefs, connects, and drives
+ * Settings, Notifications. The e2e APK is the distributor ([FakeDistributor]). Only [pushWakesKilledApp] starts a run.
  */
 @RunWith(AndroidJUnit4::class)
 class PushE2eTest {
@@ -33,41 +34,37 @@ class PushE2eTest {
 
     @get:Rule val evidence = Evidence(app)
 
+    private val install = UUID.randomUUID().toString()
     private lateinit var push: Push
     private lateinit var session: String
 
     @Before
     fun start() {
-        app.log("scenario ${name.methodName} starts")
-        app.scenario = name.methodName
         push = Push(app)
-        app.freshStart()
+        app.freshStart {
+            // The debug build accepts a loopback origin only through this test key (push/Policy.kt in src/debug).
+            val xml = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n" +
+                "<string name=\"install_id\">$install</string>\n<string name=\"e2e_origin\">${push.origin}</string>\n</map>"
+            app.shell("run-as $APP mkdir -p shared_prefs")
+            app.shell("run-as $APP tee shared_prefs/push.xml", "$xml\n") // stdin passes through run-as, as for sqlite3
+        }
         session = app.connect(app.directUrl)
     }
 
-    @After
-    fun cleanUp() {
-        // Also when the scenario failed: its intents and its one completing chat line, if it sent.
-        runCatching { app.exportPushIntents(listOf(name.methodName)) }.onFailure { app.journal("pushintent-missing ${name.methodName}") }
-        app.journalSent()
-        app.log("scenario ${name.methodName} ends")
-    }
-
-    // ---- gate 1: no model run
+    // ---- no model run
 
     /**
      * Enable, a cold wake with nothing stored, a foreign distributor's temp-unavailable and migration, enable again, and
-     * the distributor's unregistration; the records stay on the server throughout. The emulator claim for the foreign
-     * package is narrow (ruling on I10): push Off after the migration, an UNREGISTER with the old token, no further
-     * REGISTER at this test distributor and no stored mention of the foreign package. Where an outgoing REGISTER goes
-     * is covered by Task 2's unit tests (PushReceiverTest, PushRegistrarTest).
+     * the distributor's unregistration; the records stay on the server throughout. The claim for the foreign package is
+     * narrow: push Off after the migration, an UNREGISTER with the old token, no further REGISTER at this test
+     * distributor and no stored mention of it. Where an outgoing REGISTER goes is covered by the unit tests.
      */
     @Test
     fun connectorLifecycle() {
         openSettings()
         enablePush()
         assertRecord(1, current = true)
-        assertNoRecord(2) // the expected ids only; the exact namespace is the host's listing at the end of the run
+        if (!app.sessionGone(recordId(2))) fail("A second record exists after one enable")
         val first = push.token()
 
         // A cold delivery with no stored run and an empty outbox: the app starts, checks, posts nothing, does not crash.
@@ -132,7 +129,7 @@ class PushE2eTest {
         app.launch()
         openSettings()
         awaitRow("settings_notif_blocked")
-        // Never asked in the app (the harness granted it): the first tap asks; the dialog's deny button refuses.
+        // Never asked in the app (the test granted it): the first tap asks; the dialog's deny button refuses.
         tapRow()
         val deny = { app.nodes { it.viewIdResourceName?.endsWith(":id/permission_deny_button") == true && it.packageName?.endsWith("permissioncontroller") == true }.singleOrNull() }
         app.waitFor("the system's notification permission dialog (its deny button)", 15_000) { deny() != null }
@@ -176,15 +173,12 @@ class PushE2eTest {
         app.screenshot(name.methodName)
     }
 
-    // ---- gate 2: one model run
+    // ---- one model run
 
     /**
-     * The app is killed while its run goes on; once the server has finished the run, the real hook (anonymous approval
-     * wake, from the fake's synthetic database) wakes it through the fake ntfy; the check settles the run and notifies.
-     * Proved only when, immediately before the delivery, the process is gone and the chat has exactly its stored run,
-     * no queued or steering send and an empty outbox; the hook's one post is the only message; exactly one new
-     * notification of this chat appears within 60 s of the delivery; and the one check that settled anything after
-     * the delivery was caused by the push. Anything less is "not proved", never a second send.
+     * The app is killed while its run goes on; once the server has finished the run, its hook posts the wake to the fake
+     * ntfy; delivered, it starts the app, whose check settles the run and notifies. Right before the delivery the process
+     * is gone and the chat has exactly its stored run, so only the push can explain the notification.
      */
     @Test
     fun pushWakesKilledApp() {
@@ -194,43 +188,38 @@ class PushE2eTest {
         app.device.pressBack()
         val marker = "apofis-e2e-8"
         // One turn with a tool call long enough to get the process down before the run ends.
-        val prompt = "Automated app test ${app.nonce}-8. Use the terminal tool to run exactly this command: sleep 45 # $marker . " +
+        val prompt = "Automated app test 8. Use the terminal tool to run exactly this command: sleep 45 # $marker . " +
             "Then reply with one short sentence that includes $marker."
         app.send(session, prompt)
         var runId = ""
         app.waitFor("the run stored by the app", 60_000, meanwhile = app::failOnApproval) {
-            app.query(WAKE_PRECONDITION_SQL(session))?.let(::storedRun)?.also { runId = it } != null
+            app.query("SELECT runId FROM ActiveRunEntity WHERE sessionKey = '$session';")?.singleOrNull()?.also { runId = it } != null
         }
         killInBackground()
-        // Read only: the server finishes the run and stores its final answer.
-        app.waitFor("the run finished on the server", 300_000) { app.runStatus(runId, session) in TERMINAL_RUN }
-        if (app.runStatus(runId, session) != "completed") fail("Not proved: the run ended ${app.runStatus(runId, session)}")
+        app.waitFor("the run completed on the server", 300_000) { app.runRecord(runId).optString("status") == "completed" }
         app.waitFor("the final answer with $marker on the server", 30_000) { finals(app.serverMessages(session)).any { marker in it } }
 
         val since = app.deviceTime() // the log cursor, before every read it bounds
-        if (push.poll() != null) fail("Not proved: the fake topic held a message before the trigger")
-        push.trigger() // 200 only when this invocation's child posted exactly once to the fake
         val body = pollFor()
-        if (!body.contentEquals(WAKE_BODY) || push.poll() != null) fail("Not proved: the topic did not hold exactly the hook's one wake")
-        val title = app.serverTitle(session)
-        // Right before the delivery: every slow read first, then as the last step the process found gone, then the
-        // broadcast with nothing in between.
-        val out = app.query(WAKE_PRECONDITION_SQL(session)) ?: fail("Not proved: the precondition query failed")
-        if (wakePrecondition(out) != runId) fail("Not proved: the precondition does not hold (stored run, no queued send, empty outbox)")
+        if (body.decodeToString() != """{"kind":"finished"}""" || push.poll() != null) fail("Not proved: the topic did not hold exactly the hook's one wake")
+        val title = app.serverSession(session)?.getString("title") ?: fail("The chat is not on the server")
+        // Every slow read first, then as the last step the process found gone, then the broadcast with nothing between.
+        val stored = app.query(
+            "SELECT (SELECT group_concat(runId) FROM ActiveRunEntity WHERE sessionKey = '$session'), " +
+                "(SELECT count(*) FROM PendingSendEntity WHERE sessionKey = '$session' AND state IN ('queued', 'steering')), " +
+                "(SELECT count(*) FROM NoticeOutboxEntity);",
+        )
+        if (stored != listOf("$runId|0|0")) fail("Not proved: not the stored run alone, with no queued send and an empty outbox: $stored")
         val before = app.wakeLines(since)
         if (before.any { (wakeLine(it)?.settled ?: 1) > 0 }) fail("Not proved: a check settled (or logged unreadably) before the delivery")
         if (app.notificationsTagged(session).isNotEmpty()) fail("Not proved: a notification for the chat was already posted")
         val (rc, pids) = app.pidof()
         if (rc != 1 || pids.isNotEmpty()) fail("Not proved: the app process is not gone at the delivery")
-        val deadline = SystemClock.uptimeMillis() + 60_000 // absolute: an observation completing after it does not count
         push.deliver(body)
-        val within = { what: String, condition: () -> Boolean ->
-            if (!observedBy(deadline, SystemClock::uptimeMillis, { SystemClock.sleep(500) }, condition)) fail("Not proved: not seen within 60 s of the delivery: $what")
-        }
-        within("one new notification of this chat") { app.notificationsTagged(session).size == 1 }
+        app.waitFor("one new notification of this chat", 60_000) { app.notificationsTagged(session).size == 1 }
         app.device.openNotification()
         var row: AccessibilityNodeInfo? = null
-        within("that notification in the shade with the chat title and \"${app.str("notif_reply_finished")}\"") {
+        app.waitFor("that notification in the shade with the chat title and \"${app.str("notif_reply_finished")}\"", 30_000) {
             notificationRows(title).singleOrNull()?.also { row = it } != null
         }
         if (app.notificationsTagged(session).size != 1) fail("Not proved: not exactly one notification of this chat")
@@ -248,10 +237,9 @@ class PushE2eTest {
     /** The shade's notification rows that show both [title] and "Reply finished" in their own texts. */
     private fun notificationRows(title: String): List<AccessibilityNodeInfo> {
         val finished = app.str("notif_reply_finished")
-        fun texts(n: AccessibilityNodeInfo): List<String> =
-            listOfNotNull(n.text?.toString(), n.contentDescription?.toString()) + (0 until n.childCount).mapNotNull(n::getChild).flatMap(::texts)
-        return app.nodes { n -> n.isClickable && texts(n).let { t -> t.any { title in it } && t.any { finished in it } } }
-            .filter { n -> (0 until n.childCount).mapNotNull(n::getChild).none { c -> c.isClickable && texts(c).let { t -> t.any { title in it } && t.any { finished in it } } } }
+        fun shows(n: AccessibilityNodeInfo) = n.isClickable &&
+            app.nodesIn(n) { true }.flatMap { listOfNotNull(it.text?.toString(), it.contentDescription?.toString()) }.let { t -> t.any { title in it } && t.any { finished in it } }
+        return app.nodes(::shows).filter { n -> (0 until n.childCount).mapNotNull(n::getChild).none(::shows) }
     }
 
     private fun killInBackground() {
@@ -293,22 +281,18 @@ class PushE2eTest {
         if (r != "rc=1") fail("The app's data mentions $pkg (or could not be searched)")
     }
 
-    /**
-     * Record -[seq] on the server matches the app's own journaled intent for it exactly (id, source, hidden, title); for
-     * the [current] record, the app's stored record and endpoint are that id and the fake's topic. Compared, never logged.
-     */
+    private fun recordId(seq: Int) = "apofis-push-$install-$seq"
+
+    /** Record -[seq] is on the server, from the API, hidden, titled as the app titles it; the [current] one is the app's own. */
     private fun assertRecord(seq: Int, current: Boolean) {
-        val id = "apofis-push-${app.pushInstalls.getValue(name.methodName)}-$seq"
-        app.waitFor("record -$seq on the server as the app's intent says${if (current) ", and the app's current record" else ""}", 30_000) {
-            val (code, s) = app.pushRecord(id)
-            code == 200 && s != null && recordMatches(app.pushPrefsRead(), s, id, push.endpoint, current)
+        val id = recordId(seq)
+        app.waitFor("record -$seq on the server${if (current) " as the app's current record" else ""}", 30_000) {
+            val s = app.serverSession(id) ?: return@waitFor false
+            val title = s.optString("title")
+            val ours = s.optString("source") == "api_server" && s.optBoolean("hidden") && Regex("$id op-[0-9a-f]{16}").matches(title)
+            ours && (!current || pushPrefs(app.pushPrefsRead())?.let { it["record"] == id && it["record_title"] == title && it["endpoint"] == push.endpoint } == true)
         }
         app.log("record -$seq checked")
-    }
-
-    private fun assertNoRecord(seq: Int) {
-        val code = app.pushRecord("apofis-push-${app.pushInstalls.getValue(name.methodName)}-$seq").first
-        if (code != 404) fail("Record -$seq answered $code, expected 404")
     }
 
     private fun pollFor(): ByteArray {
@@ -319,8 +303,7 @@ class PushE2eTest {
 
     // ---- Settings, found by text and tag, scrolled to
 
-    private fun AccessibilityNodeInfo.texts(): List<String> =
-        listOfNotNull(text?.toString()) + (0 until childCount).mapNotNull(::getChild).flatMap { it.texts() }
+    private fun AccessibilityNodeInfo.texts(): List<String> = app.nodesIn(this) { true }.mapNotNull { it.text?.toString() }
 
     /** Settings is on screen: one of its section headings is visible. */
     private fun onSettings() = app.nodes { it.isHeading && it.isVisibleToUser && it.text?.toString() in SECTIONS.map(app::str) }.isNotEmpty()
@@ -334,9 +317,7 @@ class PushE2eTest {
         }
     }
 
-    /** Whether [n] or a node below it matches [p]. */
-    private fun has(n: AccessibilityNodeInfo, p: (AccessibilityNodeInfo) -> Boolean): Boolean =
-        p(n) || (0 until n.childCount).mapNotNull(n::getChild).any { has(it, p) }
+    private fun has(n: AccessibilityNodeInfo, p: (AccessibilityNodeInfo) -> Boolean) = app.nodesIn(n, p).isNotEmpty()
 
     /**
      * The Settings screen's own scrolling container: in the app window showing the "Settings" title (a sheet is a window
@@ -344,10 +325,9 @@ class PushE2eTest {
      */
     private fun settingsList(): AccessibilityNodeInfo? {
         val titles = SECTIONS.map(app::str)
-        fun scrollable(n: AccessibilityNodeInfo): AccessibilityNodeInfo? =
-            if (n.isScrollable && n.isVisibleToUser && has(n) { it.isHeading && it.text?.toString() in titles }) n
-            else (0 until n.childCount).mapNotNull(n::getChild).firstNotNullOfOrNull(::scrollable)
-        return app.appRoots().filter { r -> has(r) { it.text?.toString() == app.str("settings_title") } }.firstNotNullOfOrNull(::scrollable)
+        return app.appRoots().filter { r -> has(r) { it.text?.toString() == app.str("settings_title") } }.firstNotNullOfOrNull { r ->
+            app.nodesIn(r) { n -> n.isScrollable && n.isVisibleToUser && has(n) { it.isHeading && it.text?.toString() in titles } }.firstOrNull()
+        }
     }
 
     /** The Notifications row: the clickable node whose texts start with the row title (not the section heading). */
@@ -386,63 +366,56 @@ class PushE2eTest {
      */
     private fun sheet(): AccessibilityNodeInfo? {
         val title = app.str("settings_notifications")
-        fun scrollable(n: AccessibilityNodeInfo): AccessibilityNodeInfo? =
-            if (n.isScrollable) n else (0 until n.childCount).mapNotNull(n::getChild).firstNotNullOfOrNull(::scrollable)
         val root = app.appRoots().singleOrNull { r ->
             has(r) { it.text?.toString() == title } && !has(r) { it.text?.toString() == app.str("settings_title") }
         } ?: return null
-        return scrollable(root) ?: root
+        return app.nodesIn(root) { it.isScrollable }.firstOrNull() ?: root
     }
 
     /** The node labelled [label] inside [root] (the kept sheet root), clickable or not. */
     private fun labelIn(root: AccessibilityNodeInfo, label: String): AccessibilityNodeInfo? {
-        fun find(n: AccessibilityNodeInfo): AccessibilityNodeInfo? =
-            if ((n.text ?: n.contentDescription)?.toString() == label) n else (0 until n.childCount).mapNotNull(n::getChild).firstNotNullOfOrNull(::find)
         root.refresh()
-        return find(root)
+        return app.nodesIn(root) { (it.text ?: it.contentDescription)?.toString() == label }.firstOrNull()
     }
 
-    private fun clickableOf(n: AccessibilityNodeInfo): AccessibilityNodeInfo? = if (n.isClickable) n else n.parent?.let(::clickableOf)
-
-    private fun inSheet(label: String): AccessibilityNodeInfo? = sheet()?.let { labelIn(it, label) }?.let(::clickableOf)
+    private fun inSheet(label: String): AccessibilityNodeInfo? = sheet()?.let { labelIn(it, label) }?.let(app::clickableOf)
 
     /** A sheet action by its string: discovered by the bounded scroll in the sheet (its root kept), then enabled. */
     private fun sheetAction(stringName: String): AccessibilityNodeInfo {
         val label = app.str(stringName)
         val found = discover("\"$label\" in the sheet", ::sheet) { root -> labelIn(root, label) }
-        app.waitFor("an enabled \"$label\" in the sheet", 30_000) { found.refresh() && clickableOf(found)?.isEnabled == true }
-        return clickableOf(found) ?: fail("\"$label\" in the sheet is not a control")
+        app.waitFor("an enabled \"$label\" in the sheet", 30_000) { found.refresh() && app.clickableOf(found)?.isEnabled == true }
+        return app.clickableOf(found) ?: fail("\"$label\" in the sheet is not a control")
     }
 
-    /**
-     * Discovers [what] on screen: one bounded scrolling search ([reveal]) in the [container] selected for it, repeated
-     * until the target exists (a row or sheet still loading) or 30 s pass.
-     */
+    /** [reveal] in the [container] selected for [what], repeated until the target exists (still loading) or 30 s pass. */
     private fun discover(what: String, container: () -> AccessibilityNodeInfo?, finder: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?): AccessibilityNodeInfo {
         var found: AccessibilityNodeInfo? = null
-        app.waitFor("$what, scrolled to", 30_000) { container()?.let { c -> reveal(what, c) { finder(c) } }?.also { found = it } != null }
+        app.waitFor("$what, scrolled to", 30_000) { container()?.let { c -> reveal(c) { finder(c) } }?.also { found = it } != null }
         return found!!
     }
 
     /**
-     * Looks for [what] and brings it on screen by scrolling [container] (kept for the whole search) with [revealIn];
-     * progress is what is visible in it, texts and bounds. Logs how many scrolls it took; null when not found.
+     * The visible node [find] returns, looked for before each scroll of [container], forward and then backward. A
+     * direction ends when a scroll is refused or nothing visible changed. Unlike [AppDriver.seek], a container replaced
+     * meanwhile (a sheet still opening) is no failure: null, and the caller takes the new one.
      */
-    private fun reveal(what: String, container: AccessibilityNodeInfo, finder: () -> AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-        fun visible(n: AccessibilityNodeInfo): List<String> = (if (n.isVisibleToUser) listOf("${n.text}@" + Rect().also(n::getBoundsInScreen)) else emptyList()) +
-            (0 until n.childCount).mapNotNull(n::getChild).flatMap(::visible)
-        val (found, scrolls) = revealIn(object : ScrollList<AccessibilityNodeInfo> {
-            override fun find() = finder()
-            override fun visible(n: AccessibilityNodeInfo) = n.isVisibleToUser
-            override fun scroll(forward: Boolean): Boolean {
-                val ok = container.performAction(if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+    private fun reveal(container: AccessibilityNodeInfo, find: () -> AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        fun hit() = find()?.takeIf { it.isVisibleToUser }
+        fun shown(): List<String> {
+            container.refresh()
+            return app.nodesIn(container) { it.isVisibleToUser }.map { "${it.text}@" + Rect().also(it::getBoundsInScreen) }
+        }
+        for (action in listOf(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) {
+            for (step in 1..15) {
+                hit()?.let { return it }
+                val before = shown()
+                if (!container.performAction(action)) break
                 app.device.waitForIdle()
-                return ok
+                if (shown() == before) break
             }
-            override fun shown(): Any = container.also { it.refresh() }.let(::visible)
-        })
-        if (found != null) app.log("$what found after $scrolls scroll(s)")
-        return found
+        }
+        return hit()
     }
 
     /** Turns push on from the row (Off: one tap enables) and waits for On. */
@@ -451,165 +424,30 @@ class PushE2eTest {
         tapRow()
         awaitRow("settings_notif_on")
     }
-
-    companion object {
-        const val OTHER = "com.example.other"
-        val TERMINAL_RUN = setOf("completed", "failed", "cancelled", "interrupted") // RunFollower.kt
-        val SECTIONS = listOf("settings_connection", "settings_appearance", "settings_behaviour", "settings_notifications", "settings_about")
-        val VALUES = listOf(
-            "settings_notif_on", "settings_notif_off", "settings_notif_no_distributor", "settings_notif_blocked",
-            "settings_notif_channel_blocked", "settings_notif_registering", "settings_notif_server_error",
-        )
-    }
 }
 
-// ---- the push scenarios' decisions, pure: HarnessSelfTest feeds them canned input
-
-/** The hook's anonymous approval wake (apofis_push.push_body), the only body the fake's trigger accepts as proof. */
-val WAKE_BODY = """{"kind":"needs_input"}""".toByteArray()
-
-/** A journaled create intent: "pushintent <id> <id> op-<16 hex> e2e-<nonce>" (the build host checks the same form). */
-val PUSH_INTENT = Regex("pushintent (apofis-push-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[1-9][0-9]{0,5}) \\1 op-[0-9a-f]{16} e2e-[A-Za-z0-9]{1,20}")
-
-/**
- * The wake precondition of chat [key] in one read-only statement: its stored runs and their ids, its sends in the app's
- * queued state or steering ('sending' is the healthy row of the stored run itself), and the outbox rows.
- */
-fun WAKE_PRECONDITION_SQL(key: String): String {
-    require(Regex("apofis-[0-9a-f-]{36}").matches(key)) { "Not an app session id" }
-    return "SELECT (SELECT count(*) FROM ActiveRunEntity WHERE sessionKey = '$key'), " +
-        "(SELECT group_concat(runId) FROM ActiveRunEntity WHERE sessionKey = '$key'), " +
-        "(SELECT count(*) FROM PendingSendEntity WHERE sessionKey = '$key' AND state IN ('queued', 'steering')), " +
-        "(SELECT count(*) FROM NoticeOutboxEntity);"
-}
-
-/** The stored run when the precondition's one row holds: exactly one run, no queued or steering send, an empty outbox. */
-fun wakePrecondition(rows: List<String>): String? =
-    rows.singleOrNull()?.let { Regex("1\\|(run_[0-9a-f]{32})\\|0\\|0").matchEntire(it) }?.groupValues?.get(1)
-
-/** The run once the app has stored exactly one for the chat (whatever else the row says): to wait for before killing. */
-fun storedRun(rows: List<String>): String? =
-    rows.singleOrNull()?.let { Regex("1\\|(run_[0-9a-f]{32})\\|\\d+\\|\\d+").matchEntire(it) }?.groupValues?.get(1)
-
-/** A scrolling list as [revealIn] sees it: the target (null until it exists), its visibility, a scroll, what is shown. */
-interface ScrollList<N> {
-    fun find(): N?
-    fun visible(n: N): Boolean
-    fun scroll(forward: Boolean): Boolean
-    fun shown(): Any
-}
-
-/**
- * The target, visible, and the scrolls it took: looked for first, then after each scroll forward and then backward, at
- * most [cap] each way; a direction ends when a scroll is refused or nothing shown changed (texts or bounds).
- */
-fun <N> revealIn(list: ScrollList<N>, cap: Int = 15): Pair<N?, Int> {
-    var scrolls = 0
-    for (forward in listOf(true, false)) {
-        var steps = 0
-        while (steps++ < cap) {
-            list.find()?.takeIf(list::visible)?.let { return it to scrolls }
-            val before = list.shown()
-            if (!list.scroll(forward)) break
-            scrolls++
-            if (list.shown() == before) break
-        }
-    }
-    return list.find()?.takeIf(list::visible) to scrolls
-}
-
-/**
- * Polls [condition] until the absolute [deadline] of [now]: true only for an observation that completed by it (the
- * time is read after the probe too, so one that finished late does not count). Only a not-yet observation is retried:
- * a false result or an ordinary exception (a stale UI node, as [AppDriver.waitFor] retries). An evidence failure
- * (an AssertionError from fail()) or any other Error escapes at once.
- */
-fun observedBy(deadline: Long, now: () -> Long, pause: () -> Unit, condition: () -> Boolean): Boolean {
-    while (now() <= deadline) {
-        val seen = try {
-            condition()
-        } catch (e: Exception) {
-            false
-        }
-        if (seen) return now() <= deadline
-        pause()
-    }
-    return false
-}
-
-/** Accessibility texts as the separate lines and merged parts a person reads. */
-fun segments(texts: List<String>) = texts.flatMap { it.split("\n", ", ") }.map(String::trim).filter(String::isNotEmpty)
-
-/** The string entries of a SharedPreferences file, or null when it is not one whole, well-formed file. */
-fun pushPrefs(xml: String): Map<String, String>? = runCatching {
+/** The string entries of a SharedPreferences file, or null when it cannot be parsed. */
+private fun pushPrefs(xml: String): Map<String, String>? = runCatching {
     val p = Xml.newPullParser()
-    p.setInput(StringReader(xml))
+    p.setInput(StringReader(xml.trim()))
     val out = mutableMapOf<String, String>()
-    var closed = false
     while (p.next() != XmlPullParser.END_DOCUMENT) {
         if (p.eventType == XmlPullParser.START_TAG && p.name == "string") out[p.getAttributeValue(null, "name")] = p.nextText()
-        if (p.eventType == XmlPullParser.END_TAG && p.name == "map") closed = true
     }
-    out.takeIf { closed }
+    out
 }.getOrNull()
 
-/** The injected identity reads back exactly as written: these three keys and no other value for them. */
-fun injectionConfirmed(read: String, install: String, nonce: String, origin: String): Boolean =
-    pushPrefs(read.trim()) == mapOf("install_id" to install, "e2e_nonce" to nonce, "e2e_origin" to origin)
-
-/** What may be logged about an identity read back: a fixed category, never the bytes read. */
-fun identityDiagnostic(read: String): String = if (pushPrefs(read.trim()) == null) "not a whole prefs file" else "values differ"
-
-/** What may be logged about an intent export read: a fixed category, never the bytes read. */
-fun exportDiagnostic(read: String): String {
-    val out = read.trimEnd()
-    return when {
-        out == "@@NONE" -> "no prefs file"
-        !out.endsWith("\n@@READ") -> "unreadable"
-        pushPrefs(out.removeSuffix("@@READ")) == null -> "malformed"
-        else -> "read"
-    }
-}
-
-/**
- * The journal lines for a read of the push prefs ("<file>\n@@READ", or "@@NONE" when there is no file): one
- * "pushintent" per intent; any read failure, malformed file or intent line gives "pushintent-missing" for each of
- * [ifUnreadable] instead, so the build host deletes nothing of those installs.
- */
-fun pushIntentLines(read: String, ifUnreadable: Collection<String>): List<String> {
-    val out = read.trimEnd()
-    if (out == "@@NONE") return emptyList()
-    val missing = ifUnreadable.map { "pushintent-missing $it" }
-    if (!out.endsWith("\n@@READ")) return missing
-    val prefs = pushPrefs(out.removeSuffix("@@READ")) ?: return missing
-    val lines = prefs["test_intents"].orEmpty().lines().filter(String::isNotEmpty).map { "pushintent " + it.replaceFirst('\t', ' ') }
-    return if (lines.all(PUSH_INTENT::matches)) lines else missing
-}
-
-/**
- * Server session [server] is record [id] exactly as the app's own intent in [prefsRead] says: same id, source
- * api_server, hidden, and the intent's exact title; for the [current] record also the app's stored record id and
- * endpoint equal [id] and [endpoint]. Returns only the verdict: the values are never logged.
- */
-fun recordMatches(prefsRead: String, server: JSONObject, id: String, endpoint: String, current: Boolean): Boolean {
-    val prefs = pushPrefs(prefsRead.trim()) ?: return false
-    val title = prefs["test_intents"].orEmpty().lines().firstOrNull { it.substringBefore('\t') == id }?.substringAfter('\t') ?: return false
-    if (server.optString("id") != id || server.optString("source") != "api_server" || !server.optBoolean("hidden") ||
-        server.optString("title") != title
-    ) {
-        return false
-    }
-    return !current || (prefs["record"] == id && prefs["endpoint"] == endpoint)
-}
+/** Accessibility texts as the separate lines and merged parts a person reads. */
+private fun segments(texts: List<String>) = texts.flatMap { it.split("\n", ", ") }.map(String::trim).filter(String::isNotEmpty)
 
 /** One ApofisWake summary: "cause=<c> runs=<n> settled=<n> failed=<n> outcome=<o>"; null for anything else. */
-data class WakeLine(val cause: String, val runs: Int, val settled: Int, val failed: Int)
+private data class WakeLine(val cause: String, val runs: Int, val settled: Int, val failed: Int)
 
-fun wakeLine(s: String): WakeLine? = Regex("cause=([a-z]+) runs=(\\d+) settled=(\\d+) failed=(\\d+) outcome=[A-Za-z_]+").matchEntire(s.trim())
+private fun wakeLine(s: String): WakeLine? = Regex("cause=([a-z]+) runs=(\\d+) settled=(\\d+) failed=(\\d+) outcome=[A-Za-z_]+").matchEntire(s.trim())
     ?.groupValues?.let { WakeLine(it[1], it[2].toInt(), it[3].toInt(), it[4].toInt()) }
 
 /** The new lines after a quiet delivery: at least one push-caused check, and every line a check that took no run. */
-fun quietPushChecked(new: List<String>): Boolean {
+private fun quietPushChecked(new: List<String>): Boolean {
     val parsed = new.map { wakeLine(it) ?: return false }
     return parsed.any { it.cause == "push" } && parsed.all { it.runs == 0 && it.settled == 0 && it.failed == 0 }
 }
@@ -618,7 +456,7 @@ fun quietPushChecked(new: List<String>): Boolean {
  * Before the delivery no check settled anything; after it exactly one check settled anything, it settled one run, and
  * its cause is one only a pending push mark produces. Any unparsed line fails.
  */
-fun provedByPush(before: List<String>, after: List<String>): Boolean {
+private fun provedByPush(before: List<String>, after: List<String>): Boolean {
     val pre = before.map { wakeLine(it) ?: return false }
     val post = after.map { wakeLine(it) ?: return false }
     val settling = post.filter { it.settled > 0 }

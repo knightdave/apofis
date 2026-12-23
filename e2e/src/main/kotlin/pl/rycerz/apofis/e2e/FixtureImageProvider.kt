@@ -16,8 +16,7 @@ import java.nio.ByteBuffer
 import java.util.zip.CRC32
 import java.util.zip.DeflaterOutputStream
 
-// The app's decode limits, copied from app/src/main/kotlin/pl/rycerz/apofis/images/Decode.kt:34-35 (ImageLimits);
-// tools/emulator/run-e2e-selftest.sh fails when the two copies differ.
+// The app's decode limits (ImageLimits in app/src/main/kotlin/pl/rycerz/apofis/images/Decode.kt).
 const val MAX_SOURCE_BYTES = 25L * 1024 * 1024
 const val MAX_PIXELS = 64_000_000L
 

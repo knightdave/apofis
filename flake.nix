@@ -35,7 +35,7 @@
     {
       devShells.${system} = {
         default = shell (compose { });
-        # Emulator host shell for tools/emulator/run-e2e.sh.
+        # Emulator host shell for tools/emulator/run.sh.
         emulator = shell (compose {
           platformVersions = [ "${v.compileSdk}.${v.compileSdkMinor}" e2eImageApi ];
           includeEmulator = true;
