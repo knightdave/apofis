@@ -327,7 +327,8 @@ class ChatViewModel(
         // One check now, again whenever the chat turns stale, and again after every completed session refresh (on return
         // to the foreground, from the drawer, after a run): a chat still stale after a failed fetch is fetched then.
         viewModelScope.launch {
-            combine(repo.refreshed, repo.session(sessionKey).map { it?.stale == true }.distinctUntilChanged()) { _, _ -> }
+            combine(repo.refreshed, repo.session(sessionKey).map { it?.stale == true }, ::Pair)
+                .distinctUntilChanged { (refresh, _), (now, stale) -> refresh == now && !stale }
                 .collect { onOpened() }
         }
         // While the app looks for what other programs wrote: only a chat still stale, whose last fetch failed, is fetched again.

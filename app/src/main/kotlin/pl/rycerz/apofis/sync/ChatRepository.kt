@@ -239,11 +239,11 @@ class ChatRepository(
         val listedKeys = (visible + hidden).mapTo(HashSet()) { it.key }
         // The list never returns archived chats. A read-only one stays as it is and is read when it is opened; every other one
         // known locally is read by id. So is a chat the DAO keeps for unsent work, since the list also omits hidden chats, and
-        // one whose last change got no answer. No cap: those are few.
+        // one whose last change is not stored. No cap: those are few.
         val (kept, unlisted) = cached.filter { it.existsOnServer && it.key !in listedKeys }.partition { it.archived && it.readOnly }
         visible += kept
         val retained = sessionDao.retainedKeys().toHashSet()
-        for (row in unlisted.filter { it.archived || it.key in retained || it.key in unanswered }) {
+        for (row in unlisted.filter { it.archived || it.key in retained || it.key in unsettled }) {
             if (!active()) return
             val dto = try {
                 api.getSession(row.currentId)
@@ -268,7 +268,7 @@ class ChatRepository(
             }
         }
         if (!active()) return
-        unanswered.clear()
+        unsettled.clear()
         // One transaction: [deleteNeverSent] inserts a replacement without the lock, and a key set read apart from the pruning
         // could drop the revision of a replacement the chat screen has drawn already. [onCached] only prunes in memory.
         db.withTransaction { if (active()) onCached(sessionDao.all().mapTo(HashSet()) { it.key }) }
@@ -308,8 +308,8 @@ class ChatRepository(
 
     private var newest = 0.0 // under the lock
 
-    /** Chats whose last change failed or got no answer: one that was archived by it is missing in the next list, and must not be dropped for that. */
-    private val unanswered = HashSet<String>() // under the lock
+    /** Chats whose last change was asked for and is not stored: one it archived is missing in the next list, and must not be dropped for that. */
+    private val unsettled = HashSet<String>() // under the lock
 
     /** The newest activity of an API chat a list had so far, chats gone since included: an older one that turns up now came back, it is not new. */
     private fun newestActivity(rows: List<SessionEntity>): Double =
@@ -753,14 +753,15 @@ class ChatRepository(
             ensureOpen()
             val session = sessionDao.get(sessionKey) ?: return
             if (session.existsOnServer) try {
+                unsettled += sessionKey
                 patch(session.currentId)
-            } catch (e: Exception) {
-                // No refresh would say that an archived read-only chat was deleted by another program.
-                if (e == ApiError.NotFound && session.readOnly) sessionDao.delete(sessionKey) else unanswered += sessionKey
+            } catch (e: ApiError.NotFound) {
+                if (session.readOnly) sessionDao.delete(sessionKey) // no refresh would say so of an archived one
                 throw e
             }
             ensureOpen()
             db.withTransaction { sessionDao.upsert(change(sessionDao.get(sessionKey) ?: return@withTransaction)) }
+            unsettled -= sessionKey
         }
     }
 

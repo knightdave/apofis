@@ -433,10 +433,13 @@ class ChatViewModelTest {
     /** No refresh asks the server about it, so only an opening can show what was written since. */
     @Test
     fun anArchivedReadOnlyChatIsFetchedAtEachOpening() = runTest {
-        addSession(onServer = true)
+        addSession(onServer = true, stale = true)
         db.sessionDao().upsert(db.sessionDao().get(KEY)!!.copy(readOnly = true, archived = true))
         routes[MESSAGES] = json("""{"session_id":"$KEY","data":[{"id":10,"role":"user","content":"hello","timestamp":$now}]}""")
-        vm().await { it.items.size == 1 }
+        val vm = vm()
+        vm.await { it.items.size == 1 }
+        until { db.sessionDao().get(KEY)?.stale == false && vm.opening?.isActive == false }
+        assertEquals("one fetch is enough", 1, fetches())
         routes[MESSAGES] = json(serverRows)
         vm().await { it.items.any { i -> i.key == "r11" } }
     }
