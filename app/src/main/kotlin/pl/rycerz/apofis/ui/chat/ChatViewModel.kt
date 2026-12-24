@@ -718,14 +718,10 @@ internal class LiveMerger(private val now: () -> Double = { System.currentTimeMi
             this.transcript = transcript
             runId = live.runId
             val start = transcript.indexOfLast { it is UserMessage && it.runId == live.runId }
-            if (start < 0) {
-                stored = transcript
-                liveKey = own // never a stored part's: all of them are shown too
-            } else {
-                val after = transcript.subList(start + 1, transcript.size)
-                stored = transcript.subList(0, start + 1) + after.filterIsInstance<UserMessage>()
-                if (began) liveKey = after.firstOrNull { it is AssistantReply }?.key ?: own // kept: a part stored later closes no opened card
-            }
+            val after = if (start < 0) emptyList() else transcript.subList(start + 1, transcript.size)
+            stored = if (start < 0) transcript else transcript.subList(0, start + 1) + after.filterIsInstance<UserMessage>()
+            // Kept, so a part stored later closes no opened card, unless an item shown beside it now has it.
+            if (began || stored.any { it.key == liveKey }) liveKey = after.firstOrNull { it is AssistantReply }?.key ?: own
         }
         if (live.connection == Connection.POLLING) return transcript to AssistantReply(own, emptyList(), "", since, live = true)
         return stored to AssistantReply(liveKey, live.steps, live.text, since, live = true)

@@ -142,8 +142,8 @@ private fun Steps(replyKey: String, steps: List<Step>, word: CardWord, tag: Stri
             expanded = !expanded
             page = NEWEST
         }
-        // Catching up, this card never gets steps: they are in the stored part above it.
-        WordRow(word, expanded, Modifier.testTag(tag), toggle.takeIf { word != CardWord.CATCHING_UP })
+        // Without steps only a working reply gets some here: catching up, they are in the stored part above.
+        WordRow(word, expanded, Modifier.testTag(tag), toggle.takeIf { word == CardWord.WORKING || steps.isNotEmpty() })
         if (expanded) {
             val shown = shownPage(steps.size, page)
             val start = shown * STEP_PAGE
