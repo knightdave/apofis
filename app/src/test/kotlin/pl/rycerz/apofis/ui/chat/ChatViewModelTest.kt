@@ -447,6 +447,19 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun aRunKeepsItsKeyAndNeverSharesOne() {
+        val merger = LiveMerger()
+        assertEquals("live-run", merger.merge(listOf(turn("u1")), liveReply("new")).second!!.key)
+        // A part stored meanwhile (the list is refreshed, the app comes back) closes no opened card.
+        assertEquals("live-run", merger.merge(listOf(turn("u1"), reply("r2", "stored part")), liveReply("new")).second!!.key)
+        // A run first seen with a stored part has that part's key, until its final rows are here before the run is gone.
+        val joined = LiveMerger()
+        assertEquals("r2", joined.merge(listOf(turn("u1"), reply("r2", "stored part")), liveReply("new")).second!!.key)
+        val (items, live) = joined.merge(listOf(user("u1"), reply("r2", "whole")), liveReply("new"))
+        assertEquals(listOf("u1", "r2", "live-run"), items.map { it.key } + live!!.key)
+    }
+
+    @Test
     fun pollingShowsStoredItemsAsTheyAre() {
         val transcript = listOf(user("u1"), turn("u3"), reply("r2", "one"), reply("r4", "two"))
         val (items, live) = LiveMerger().merge(transcript, liveReply("streamed", Connection.POLLING))

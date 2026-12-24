@@ -15,10 +15,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -41,6 +43,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import pl.rycerz.apofis.api.PendingControl
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.ChatItem
 import pl.rycerz.apofis.chat.ToolStep
@@ -230,6 +233,26 @@ class StreamingUiTest {
         running = false
         frame()
         assertEquals("the step finished", 0L, ticks())
+    }
+
+    @Test
+    fun theDotsGoOneTwoThreeOnlyWhileHermesWorks() {
+        var live by mutableStateOf<LiveReply?>(run("A", ""))
+        rule.setContent { Themed { Messages(liveItems(""), live) } }
+        frame(2)
+        /** How many pixels of the card are not its plain fill, at [n] moments 500 ms apart. */
+        fun ink(n: Int) = List(n) {
+            val card = rule.onNodeWithTag("step:live").captureToImage().toPixelMap()
+            val fill = card[card.width - 1, card.height / 2]
+            rule.mainClock.advanceTimeBy(500)
+            (0 until card.width).sumOf { x -> (0 until card.height).count { y -> card[x, y] != fill } }
+        }
+        val (one, two, three, again) = ink(4)
+        assertTrue("$one, $two, $three", one < two && two < three)
+        assertEquals(one, again)
+        live = live!!.copy(pending = PendingControl("approval", "ctl_1", 1, "ls", null))
+        frame(2)
+        assertEquals("waiting, nothing moves", 1, ink(2).toSet().size)
     }
 
     @Test

@@ -138,10 +138,12 @@ private fun Steps(replyKey: String, steps: List<Step>, word: CardWord, tag: Stri
             .animateContentSize(tween(Motion.TIMELINE_SIZE, easing = EaseOutCubic))
             .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
-        WordRow(word, expanded, Modifier.testTag(tag)) {
+        val toggle = {
             expanded = !expanded
             page = NEWEST
         }
+        // Catching up, this card never gets steps: they are in the stored part above it.
+        WordRow(word, expanded, Modifier.testTag(tag), toggle.takeIf { word != CardWord.CATCHING_UP })
         if (expanded) {
             val shown = shownPage(steps.size, page)
             val start = shown * STEP_PAGE
@@ -180,9 +182,9 @@ private fun PageRow(label: String, onClick: () -> Unit) {
 /** Whether the connector runs up to the step before and down to the step after. */
 private data class Rail(val above: Boolean, val below: Boolean)
 
-/** The row that is always there: the arrow, [word] and its dots. */
+/** The row that is always there: [word] and its dots, behind an arrow where a tap shows or hides something. */
 @Composable
-private fun WordRow(word: CardWord, expanded: Boolean, modifier: Modifier, onToggle: () -> Unit) {
+private fun WordRow(word: CardWord, expanded: Boolean, modifier: Modifier, onToggle: (() -> Unit)?) {
     val state = stringResource(if (expanded) R.string.state_expanded else R.string.state_collapsed)
     val rotation by animateFloatAsState(if (expanded) 180f else 0f, tween(Motion.CHEVRON, easing = EaseOutCubic), label = "expand")
     val strong = ApofisTheme.colors.timelineStrong
@@ -190,12 +192,11 @@ private fun WordRow(word: CardWord, expanded: Boolean, modifier: Modifier, onTog
         modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clickable(role = Role.Button, onClick = onToggle)
-            .semantics(mergeDescendants = true) { stateDescription = state },
+            .then(if (onToggle == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onToggle).semantics(mergeDescendants = true) { stateDescription = state }),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) {
-            Icon(painterResource(R.drawable.lucide_chevron_down), null, Modifier.size(16.dp).rotate(rotation), tint = strong)
+            if (onToggle != null) Icon(painterResource(R.drawable.lucide_chevron_down), null, Modifier.size(16.dp).rotate(rotation), tint = strong)
         }
         Box(Modifier.width(8.dp))
         Text(stringResource(word.text), Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyLarge, color = strong) // measured after the dots, which keep their width
@@ -203,15 +204,12 @@ private fun WordRow(word: CardWord, expanded: Boolean, modifier: Modifier, onTog
     }
 }
 
-/** How many of the three dots show [timeMs] into [Motion.WORKING_PERIOD]: one, two, three, each for a third of it. */
-internal fun dotsShown(timeMs: Long): Int = (timeMs * 3 / Motion.WORKING_PERIOD).toInt() + 1
-
-/** The dots behind a running word ([dotsShown]); all three, still, under reduced motion. Not read aloud: the word says it. */
+/** One, two, three dots, each for a third of [Motion.WORKING_PERIOD]; all three, still, under reduced motion. Not read aloud: the word says it. */
 @Composable
 private fun WorkingDots() {
     val still = ApofisTheme.reduceMotion
     val time = rememberTimeMs(Motion.WORKING_PERIOD)
-    val shown by remember(still, time) { derivedStateOf { if (still) 3 else dotsShown(time.value) } } // a redraw per dot, not per frame
+    val shown by remember(still, time) { derivedStateOf { if (still) 3 else (time.value * 3 / Motion.WORKING_PERIOD).toInt() + 1 } } // a redraw per dot, not per frame
     Row(Modifier.clearAndSetSemantics {}) {
         repeat(3) { i ->
             Text(".", Modifier.drawWithContent { if (i < shown) drawContent() }, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)

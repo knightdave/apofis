@@ -696,7 +696,7 @@ class ChatViewModel(
  * Puts the live reply into the transcript. The run's turn starts at the user message that started it (the one whose
  * [UserMessage.runId] is the run's). While streaming, stored replies and notices after that message are the stored
  * part of the same reply and are not shown; messages after it stay; one live item built only from [LiveReply] comes
- * after them, keyed like the first stored part so nothing moves when the run ends. Without a known turn start every
+ * after them, keyed like the part stored when the run was first seen, if any. Without a known turn start every
  * stored item stays. While polling, the stored items are shown exactly as they are, with a "catching up" item after
  * them. The stored items shown are the same list object while the transcript is unchanged.
  */
@@ -713,17 +713,18 @@ internal class LiveMerger(private val now: () -> Double = { System.currentTimeMi
         val own = "live-${live.runId}" // a new run, a new key: an opened card or a scrolled table never carries over
         // Only when the transcript or the run changes; a streamed token reads no stored item.
         if (transcript !== this.transcript || live.runId != runId) {
-            if (live.runId != runId) since = now()
+            val began = live.runId != runId
+            if (began) since = now()
             this.transcript = transcript
             runId = live.runId
             val start = transcript.indexOfLast { it is UserMessage && it.runId == live.runId }
             if (start < 0) {
                 stored = transcript
-                liveKey = own
+                liveKey = own // never a stored part's: all of them are shown too
             } else {
                 val after = transcript.subList(start + 1, transcript.size)
                 stored = transcript.subList(0, start + 1) + after.filterIsInstance<UserMessage>()
-                liveKey = after.firstOrNull { it is AssistantReply }?.key ?: own
+                if (began) liveKey = after.firstOrNull { it is AssistantReply }?.key ?: own // kept: a part stored later closes no opened card
             }
         }
         if (live.connection == Connection.POLLING) return transcript to AssistantReply(own, emptyList(), "", since, live = true)

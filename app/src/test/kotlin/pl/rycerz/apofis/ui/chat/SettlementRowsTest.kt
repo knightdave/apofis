@@ -57,7 +57,4 @@ class SettlementRowsTest {
         assertEquals("lost by the server", CardWord.STEPS, card("Text", step, status = "unknown"))
         assertNull("lost, and nothing to show", card(status = "unknown"))
     }
-
-    @Test
-    fun theDotsGoOneTwoThree() = assertEquals(listOf(1, 1, 2, 2, 3, 3), listOf(0L, 499L, 500L, 999L, 1000L, 1499L).map(::dotsShown))
 }

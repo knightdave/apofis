@@ -83,7 +83,7 @@ class ThemeTokensTest {
             floor("switch off outline on the card", scheme.outline, c.cardFill, 3.0)
             floor("switch on track on the card", scheme.primary, c.cardFill, 3.0)
             val peak = (0..1100).maxOf { dotWave(it.toLong(), 0).alpha }
-            floor("reply dots at their brightest", scheme.primary.copy(alpha = peak).compositeOver(page), page, 3.0)
+            floor("a card's dots at their brightest", scheme.primary.copy(alpha = peak).compositeOver(c.timelineFill), c.timelineFill, 3.0)
         }
         assertEquals(emptyList<String>(), failures)
     }
