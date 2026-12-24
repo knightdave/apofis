@@ -111,6 +111,7 @@ internal const val SEND_TAG = "composer.send"
 internal const val STOP_TAG = "composer.stop"
 internal const val FIELD_TAG = "composer.field"
 internal const val MODEL_TAG = "composer.model"
+internal const val SPEAK_TAG = "composer.speak"
 
 /** The card's outer margin above and below; the chat's bottom fade ends at the card's bottom edge (ChatScreen). */
 internal val COMPOSER_MARGIN = 8.dp
@@ -146,7 +147,8 @@ internal val LOW_BAND = 240.dp
 /**
  * The composer: a glass card with the strip of draft [images] (each with a remove control, [onRemoveImage], disabled
  * while [busy]) over the field, with Plus (the photo picker, [onAttach]; disabled unless [attachEnabled]) before it and
- * Expand over the actions after it (Stop before the primary button while steering, answering or sending after the reply).
+ * Expand over the actions after it (Stop before the primary button while steering, answering or sending after the reply,
+ * else the microphone, [onSpeak]; null: there is none). While the user speaks, [bar] stands in the field's place.
  *
  * With a [model] the card has two lines while the user is typing: the text above, and under it Plus, the model button
  * ([onModel]) and the actions, which keep their places in the card's lower corners. Typing is having the focus anywhere
@@ -157,8 +159,9 @@ internal val LOW_BAND = 240.dp
  * The text is the holder's [draft]; only user edits call [onDraftChange]. [onSend] asks the holder and returns whether
  * it took the draft; only then the composer collapses. The button, the IME action (only with [enterToSend]) and
  * hardware Enter (see [enterKey]) all go through it. [busy]: see [primaryEnabled]; the field also takes no edits then.
- * [focusRequester] focuses the field. [settled] ([rememberSettled]) is asked by the two actions that can appear under
- * a finger: the primary Stop, which stands where Send was, and every way of sending an answer.
+ * [focusRequester] focuses the field. [settled] ([rememberSettled]) is asked by the actions that can appear under a
+ * finger: Stop, which stands where Send or the microphone was, the microphone, which comes back where the bar's check was,
+ * and every way of sending an answer.
  *
  * Collapsed, the text shows 1 to 5 lines; [expanded], the composer takes all the height it is given. In a short window
  * the text's lines come before the card's padding and margins, then those before the strip. In a [low] one the text
@@ -189,6 +192,8 @@ internal fun Composer(
     onTyping: () -> Unit = {},
     low: Boolean = false,
     room: Dp = Dp.Infinity,
+    onSpeak: (() -> Unit)? = null,
+    bar: (@Composable () -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(20.dp)
     val scheme = MaterialTheme.colorScheme
@@ -236,10 +241,10 @@ internal fun Composer(
     val wantsExpand = !low && (expanded || manyLines)
     val expandWidth = if (wantsExpand) 48.dp else 0.dp
     val stopBeside = mode == ComposerMode.STEER || mode == ComposerMode.SEND_AFTER || mode == ComposerMode.ANSWER
-    val actions = if (stopBeside) 96.dp else 48.dp
+    val actions = if (stopBeside || onSpeak != null) 96.dp else 48.dp
 
     val row = if (wantsExpand && tools == 0.dp) 96.dp else 48.dp + tools // the least the field's row takes
-    val least = maxOf(text + tools, row) // and with the text's lines
+    val least = if (bar != null) 48.dp else maxOf(text + tools, row) // and with the text's lines
     // The card's padding first, then its margins: each only as far as the text leaves room.
     Box(modifier.fillMaxWidth().padding(horizontal = MARGIN_X).roomyPadding(COMPOSER_MARGIN, least + COMPOSER_MARGIN * 2)) {
         Box(Modifier.matchParentSize().frostedGlass(backdrop, shape, colors.glassFill, colors.glassBorder)) // the card
@@ -261,7 +266,7 @@ internal fun Composer(
                     }
                 }
             }
-            Box((if (open) Modifier.weight(1f) else Modifier).fillMaxWidth().heightIn(min = row)) {
+            if (bar != null) bar() else Box((if (open) Modifier.weight(1f) else Modifier).fillMaxWidth().heightIn(min = row)) {
                 // First, so that a hardware keyboard goes from left to right.
                 ApofisIconButton(onClick = onAttach, contentDescription = stringResource(R.string.chat_attach), modifier = Modifier.align(Alignment.BottomStart), enabled = attachEnabled, visualSize = 24.dp) {
                     Icon(painterResource(R.drawable.lucide_plus), null, Modifier.size(20.dp), tint = colors.muted)
@@ -288,7 +293,13 @@ internal fun Composer(
                     }
                 }
                 Row(Modifier.align(Alignment.BottomEnd)) {
-                    if (stopBeside) RoundButton(R.drawable.lucide_square, R.string.chat_stop, enabled = true, filled = false, tag = STOP_TAG, onClick = onStop)
+                    if (stopBeside) {
+                        RoundButton(R.drawable.lucide_square, R.string.chat_stop, enabled = true, filled = false, tag = STOP_TAG, modifier = Modifier.onlySettled(settled), onClick = onStop)
+                    } else if (onSpeak != null) {
+                        ApofisIconButton(onClick = onSpeak, contentDescription = stringResource(R.string.chat_speak), modifier = Modifier.testTag(SPEAK_TAG).onlySettled(settled), enabled = attachEnabled, visualSize = 24.dp) {
+                            Icon(painterResource(R.drawable.lucide_mic), null, Modifier.size(20.dp), tint = colors.muted)
+                        }
+                    }
                     PrimaryButton(mode, busy || mode == ComposerMode.ANSWER && draft.isBlank(), settled, submit, onStop = { if (settled()) onStop() })
                 }
                 if (secondLine && model != null) {
@@ -507,7 +518,7 @@ private fun PrimaryButton(mode: ComposerMode, busy: Boolean, settled: () -> Bool
 
 /** A 32 dp circle with an 18 dp glyph inside a 48 dp touch target; the glyph swaps with a scale and fade. */
 @Composable
-private fun RoundButton(@DrawableRes icon: Int, label: Int, enabled: Boolean, tag: String, modifier: Modifier = Modifier, filled: Boolean = true, onClick: () -> Unit) {
+internal fun RoundButton(@DrawableRes icon: Int, label: Int, enabled: Boolean, tag: String, modifier: Modifier = Modifier, filled: Boolean = true, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val fill = if (enabled && filled) scheme.primary else Color.Transparent
     // Disabled: the button fades the opaque glyph to 0.38, drawn over the 0.12 fill behind it (outside that fade).

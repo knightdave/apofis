@@ -61,16 +61,12 @@ private val pinnedCommit = Regex("[0-9a-f]{40}")
 internal fun PicturesSheet(
     status: AddonStatus,
     commit: String,
-    onCopy: (String) -> Unit,
     onCheck: () -> Unit,
     onDismiss: () -> Unit,
-    copyResult: CopyResult? = null,
 ) {
     ApofisSheet(onDismiss) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            val inset = Modifier.padding(horizontal = 14.dp)
-            val paragraph = inset.padding(bottom = 8.dp)
-            val live = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+            val paragraph = Modifier.padding(horizontal = 14.dp).padding(bottom = 8.dp)
             Text(
                 stringResource(R.string.settings_pictures),
                 paragraph.semantics { heading() },
@@ -81,34 +77,41 @@ internal fun PicturesSheet(
             val detail = status.detail?.let { stringResource(it) }
             Text(
                 if (detail == null) value else "$value\n$detail",
-                paragraph.then(live),
+                paragraph.semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (status == AddonStatus.NEEDED) {
-                if (pinnedCommit.matches(commit)) {
-                    val repo = Uri.parse(stringResource(R.string.settings_source_url)).path.orEmpty().trim('/')
-                    val command = "hermes plugins install $repo/server/apofis-media --ref $commit --enable"
-                    Text(
-                        command,
-                        inset.fillMaxWidth()
-                            .background(ApofisTheme.colors.codeFill, MaterialTheme.shapes.small)
-                            .padding(8.dp),
-                        style = ChatText.code,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    if (copyResult != null) {
-                        Text(stringResource(copyResult.note), inset.then(live), style = MaterialTheme.typography.bodyMedium)
-                    }
-                    SheetRow(R.drawable.lucide_copy, stringResource(R.string.chat_copy), onClick = { onCopy(command) })
-                } else {
-                    Text(stringResource(R.string.pictures_no_commit), paragraph, style = MaterialTheme.typography.bodyMedium)
-                }
-                Text(stringResource(R.string.pictures_key_warning), paragraph, style = MaterialTheme.typography.bodyMedium)
-            }
+            if (status == AddonStatus.NEEDED) AddonCommand(commit)
             SheetRow(R.drawable.lucide_server, stringResource(R.string.pictures_check_again), onClick = onCheck)
         }
     }
+}
+
+/** The command that installs the add-on of [commit], over the one that is there with [replace], and what it means; a build without a published commit has none. */
+@Composable
+internal fun AddonCommand(commit: String, replace: Boolean = false) {
+    val inset = Modifier.padding(horizontal = 14.dp)
+    val paragraph = inset.padding(bottom = 8.dp)
+    if (pinnedCommit.matches(commit)) {
+        val clipboard = LocalClipboard.current
+        val scope = rememberCoroutineScope()
+        val repo = Uri.parse(stringResource(R.string.settings_source_url)).path.orEmpty().trim('/')
+        val command = (if (replace) "hermes plugins remove apofis-media && " else "") + "hermes plugins install $repo/server/apofis-media --ref $commit --enable"
+        var copied by remember(command) { mutableStateOf<CopyResult?>(null) }
+        Text(
+            command,
+            inset.fillMaxWidth()
+                .background(ApofisTheme.colors.codeFill, MaterialTheme.shapes.small)
+                .padding(8.dp),
+            style = ChatText.code,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        copied?.let { Text(stringResource(it.note), inset.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium) }
+        SheetRow(R.drawable.lucide_copy, stringResource(R.string.chat_copy), onClick = { scope.launch { copied = copyText(clipboard, command) } })
+    } else {
+        Text(stringResource(R.string.pictures_no_commit), paragraph, style = MaterialTheme.typography.bodyMedium)
+    }
+    Text(stringResource(R.string.pictures_key_warning), paragraph, style = MaterialTheme.typography.bodyMedium)
 }
 
 @Composable
@@ -116,17 +119,5 @@ internal fun PicturesSetting(status: StateFlow<AddonStatus>, onCheck: () -> Unit
     val value by status.collectAsState()
     var open by rememberSaveable { mutableStateOf(false) }
     InfoRow(R.drawable.lucide_image, stringResource(R.string.settings_pictures), stringResource(value.label)) { open = true }
-    if (open) {
-        val clipboard = LocalClipboard.current
-        val scope = rememberCoroutineScope()
-        var copyResult by remember(value, commit) { mutableStateOf<CopyResult?>(null) }
-        PicturesSheet(
-            value,
-            commit,
-            onCopy = { command -> scope.launch { copyResult = copyText(clipboard, command) } },
-            onCheck = onCheck,
-            onDismiss = { open = false },
-            copyResult = copyResult,
-        )
-    }
+    if (open) PicturesSheet(value, commit, onCheck, onDismiss = { open = false })
 }

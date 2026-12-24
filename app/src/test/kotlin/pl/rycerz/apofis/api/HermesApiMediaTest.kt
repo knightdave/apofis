@@ -1,5 +1,6 @@
 package pl.rycerz.apofis.api
 
+import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
@@ -17,6 +18,7 @@ import pl.rycerz.apofis.images.REPLY_FORMATS
 import pl.rycerz.apofis.media.APP_PROTOCOL
 import pl.rycerz.apofis.media.AddonLimits
 import pl.rycerz.apofis.media.AddonStatus
+import pl.rycerz.apofis.media.ServerSpeech
 
 class HermesApiMediaTest {
     private lateinit var server: MockWebServer
@@ -60,7 +62,7 @@ class HermesApiMediaTest {
     fun aReadyAddonGivesItsLimitsWithinTheAppsOwn() = runTest {
         respond(200, pingBody(maxBytes = 52428800))
         val ping = HermesApi(server.url("/prefix/").toString(), "secret-key").mediaPing()
-        assertEquals(MediaPing(AddonStatus.READY, AddonLimits(10485760, setOf(ImageFormat.PNG, ImageFormat.JPEG))), ping)
+        assertEquals(AddonStatus.READY to AddonLimits(10485760, setOf(ImageFormat.PNG, ImageFormat.JPEG)), ping.status to ping.limits)
         val request = taken()
         assertEquals("GET /prefix/apofis-media/v1/ping", "${request.method} ${request.target}")
         assertEquals("Bearer secret-key", request.headers["Authorization"])
@@ -80,7 +82,43 @@ class HermesApiMediaTest {
         )
         for ((code, body, expected) in answers) {
             respond(code, body)
-            assertEquals("$code $body", MediaPing(expected, null), api.mediaPing())
+            assertEquals("$code $body", expected to null, api.mediaPing().let { it.status to it.limits })
+        }
+    }
+
+    @Test
+    fun thePingTellsWhetherTheServerTurnsSpeechIntoText() = runTest {
+        val with = { on: Boolean -> pingBody().dropLast(1) + ""","speech":$on}""" }
+        for ((code, body, expected) in listOf(
+            Triple(200, with(true), ServerSpeech.READY),
+            Triple(200, with(false), ServerSpeech.OFF),
+            Triple(200, pingBody(), ServerSpeech.ADDON_OLD),
+            Triple(200, pingBody(ready = false), ServerSpeech.NOT_WORKING),
+            Triple(404, "404: Not Found", ServerSpeech.ADDON_NEEDED),
+            Triple(500, "", null), // no answer about it
+        )) {
+            respond(code, body)
+            assertEquals("$code $body", expected, api.mediaPing().speech)
+        }
+    }
+
+    @Test
+    fun aRecordingIsSentAsItIsAndAnsweredWithItsWords() = runTest {
+        val recording = File.createTempFile("speech", ".ogg").apply {
+            writeText("OggS")
+            deleteOnExit()
+        }
+        respond(200, """{"text":"Usu\u0144 to."}""")
+        assertEquals("Usuń to.", api.transcribe(recording))
+        val request = taken()
+        assertEquals("POST /apofis-media/v1/transcribe audio/ogg OggS", "${request.method} ${request.target} ${request.headers["Content-Type"]} ${request.body!!.utf8()}")
+        for ((code, body, expected) in listOf(
+            Triple(404, "404: Not Found", ApiError.NotFound),
+            Triple(501, """{"error":{"code":"speech_off"}}""", ApiError.Http(501, "speech_off")),
+            Triple(200, "<html>login</html>", ApiError.Protocol),
+        )) {
+            respond(code, body)
+            assertEquals(expected, runCatching { api.transcribe(recording) }.exceptionOrNull())
         }
     }
 

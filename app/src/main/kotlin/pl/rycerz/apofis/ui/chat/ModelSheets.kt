@@ -191,7 +191,7 @@ private fun ChatModel.isModelOf(choice: ChatModel) = model == choice.model && pr
 
 /** A page's title between the control that leaves it and the same room at the end. */
 @Composable
-private fun PageBar(title: Int, @DrawableRes icon: Int, leave: Int, onLeave: () -> Unit) {
+internal fun PageBar(title: Int, @DrawableRes icon: Int, leave: Int, onLeave: () -> Unit) {
     Box(Modifier.fillMaxWidth().padding(bottom = 8.dp), contentAlignment = Alignment.Center) {
         ApofisIconButton(onLeave, stringResource(leave), Modifier.align(Alignment.CenterStart)) {
             Icon(painterResource(icon), null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
@@ -225,7 +225,7 @@ private fun ProviderHeading(p: ProviderModels) {
  * a way on, with its present [value] and a chevron. One selection feedback per tap.
  */
 @Composable
-private fun Choice(
+internal fun Choice(
     index: Int,
     count: Int,
     label: String,
@@ -233,6 +233,7 @@ private fun Choice(
     selected: Boolean? = null,
     enabled: Boolean = true,
     value: String? = null,
+    noteLines: Int = 1,
     onClick: () -> Unit,
 ) {
     val haptics = ApofisTheme.haptics
@@ -262,7 +263,7 @@ private fun Choice(
                     note,
                     style = MaterialTheme.typography.labelMedium,
                     color = if (selected == true) primary else ApofisTheme.colors.muted,
-                    maxLines = 1,
+                    maxLines = noteLines,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

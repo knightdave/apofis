@@ -1,15 +1,12 @@
 package pl.rycerz.apofis.ui.settings
 
 import android.app.Application
+import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.Clipboard
-import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
@@ -102,7 +99,7 @@ class PicturesRowTest {
     @Test
     fun noCommitNoCommand() {
         var pin by mutableStateOf("")
-        rule.setContent { Theme { PicturesSheet(NEEDED, pin, onCopy = {}, onCheck = {}, onDismiss = {}) } }
+        rule.setContent { Theme { PicturesSheet(NEEDED, pin, onCheck = {}, onDismiss = {}) } }
         for (invalid in listOf("", commit.dropLast(1))) {
             rule.runOnIdle { pin = invalid }
             rule.onNode(hasText("hermes plugins install", substring = true) and inSheet).assertDoesNotExist()
@@ -113,23 +110,10 @@ class PicturesRowTest {
 
     @Test
     fun copyPutsTheCommandOnTheClipboard() {
-        val writes = mutableListOf<String>()
-        val clipboard = object : Clipboard {
-            override suspend fun getClipEntry(): ClipEntry? = null
-            override suspend fun setClipEntry(clipEntry: ClipEntry?) {
-                writes += checkNotNull(clipEntry).clipData.getItemAt(0).text.toString()
-            }
-            @Suppress("OVERRIDE_DEPRECATION")
-            override val nativeClipboard get() = error("Use the Compose clipboard API")
-        }
-        rule.setContent {
-            Theme {
-                CompositionLocalProvider(LocalClipboard provides clipboard) { PicturesSetting(MutableStateFlow(NEEDED), onCheck = {}, commit = commit) }
-            }
-        }
+        rule.setContent { Theme { PicturesSetting(MutableStateFlow(NEEDED), onCheck = {}, commit = commit) } }
         row().performClick()
         action(R.string.chat_copy).performScrollTo().performClick()
-        rule.runOnIdle { assertEquals(listOf(command), writes) }
+        rule.runOnIdle { assertEquals(command, context.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text) }
         sheetText(text(R.string.copy_done)).assertIsDisplayed()
     }
 

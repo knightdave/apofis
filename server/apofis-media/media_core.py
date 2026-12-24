@@ -1,12 +1,15 @@
-"""Pure logic of the apofis-media plugin: the request body, the fence and the bounded read, and the fixed
-error bodies. Standard library only. It never logs and never puts input or exception text into an answer.
+"""Pure logic of the apofis-media plugin: the request body, the fence and the bounded read, a recording and
+its words, and the fixed error bodies. Standard library only. It never logs and never puts input or exception
+text into an answer.
 """
 import json
 import os
 import stat
+import tempfile
 
 PROTOCOL = 1
 MAX_BYTES = 10485760
+MAX_AUDIO = 2097152  # the app stops at three minutes, about 0.5 MB
 TYPES = ("png", "jpeg", "gif", "webp")
 
 BODY_LIMIT = 8192
@@ -21,6 +24,9 @@ _ERRORS = {
     "file_unavailable": (404, "The file is not available."),
     "too_large": (413, "The file is too large."),
     "not_a_picture": (415, "The file is not a supported picture."),
+    "not_a_recording": (415, "The body is not an Ogg recording."),
+    "speech_off": (501, "Speech to text is off on this server."),
+    "speech_failed": (502, "The recording could not be turned into text."),
     "internal": (500, "The plugin hit an internal error."),
     "hermes_incompatible": (503, "This Hermes version does not fit the plugin."),
 }
@@ -36,14 +42,20 @@ def error(code):
     return status, json.dumps({"error": {"code": code, "message": message}}, separators=(",", ":")).encode("utf-8")
 
 
-async def parse_body(read):
-    """The path of a file request {"path": "<absolute path>"}. Reads at most BODY_LIMIT + 1 bytes."""
-    raw = b""
-    while len(raw) <= BODY_LIMIT:
-        chunk = await read(BODY_LIMIT + 1 - len(raw))
+async def read_body(read, limit):
+    """The body of a request, at most limit + 1 bytes of it."""
+    raw = bytearray()
+    while len(raw) <= limit:
+        chunk = await read(limit + 1 - len(raw))
         if not chunk:
             break
         raw += chunk
+    return bytes(raw)
+
+
+async def parse_body(read):
+    """The path of a file request {"path": "<absolute path>"}. Reads at most BODY_LIMIT + 1 bytes."""
+    raw = await read_body(read, BODY_LIMIT)
     try:
         obj = json.loads(raw.decode("utf-8")) if len(raw) <= BODY_LIMIT else None
     except (ValueError, RecursionError):
@@ -91,3 +103,27 @@ def serve(path, home, validate, cap):
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp", data
     raise Refused("not_a_picture")
+
+
+def speech_on(media):
+    """Whether Hermes can turn speech into text, by its own settings; media is its plugin service (ctx.media)."""
+    settings = media.settings()
+    return bool(settings.transcription_enabled) and settings.transcription_provider != "none"
+
+
+def transcribe(data, media):
+    """The words of an Ogg recording through Hermes's own speech to text, empty when it heard none. The recording
+    is on the disk only meanwhile, readable by this account alone."""
+    if len(data) > MAX_AUDIO:
+        raise Refused("too_large")
+    if not data.startswith(b"OggS"):
+        raise Refused("not_a_recording")
+    with tempfile.NamedTemporaryFile(prefix="apofis-speech-", suffix=".ogg") as f:
+        f.write(data)
+        f.flush()
+        try:
+            return media.transcribe(f.name).text
+        except ValueError as e:
+            if "empty transcript" in str(e):  # how the online providers report silence
+                return ""
+            raise Refused("speech_failed" if speech_on(media) else "speech_off") from None

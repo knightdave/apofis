@@ -206,7 +206,7 @@ private fun WordRow(word: CardWord, expanded: Boolean, modifier: Modifier, onTog
 
 /** One, two, three dots, each for a third of [Motion.WORKING_PERIOD]; all three, still, under reduced motion. Not read aloud: the word says it. */
 @Composable
-private fun WorkingDots() {
+internal fun WorkingDots() {
     val still = ApofisTheme.reduceMotion
     val time = rememberTimeMs(Motion.WORKING_PERIOD)
     val shown by remember(still, time) { derivedStateOf { if (still) 3 else (time.value * 3 / Motion.WORKING_PERIOD).toInt() + 1 } } // a redraw per dot, not per frame

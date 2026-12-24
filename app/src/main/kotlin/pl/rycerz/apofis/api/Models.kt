@@ -184,4 +184,9 @@ internal data class PingOffer(
     val ready: Boolean = false,
     @SerialName("max_bytes") val maxBytes: Long = 0,
     val types: List<String> = emptyList(),
+    val speech: Boolean? = null, // null: an add-on from before it could turn speech into text
 )
+
+/** The add-on's answer to a recording. */
+@Serializable
+internal data class Spoken(val text: String)

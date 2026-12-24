@@ -68,6 +68,7 @@ import pl.rycerz.apofis.ui.connect.LOCAL_NETWORK_PERMISSION
 import pl.rycerz.apofis.ui.settings.SettingsScreen
 import pl.rycerz.apofis.ui.settings.NotificationsSetting
 import pl.rycerz.apofis.ui.settings.PicturesSetting
+import pl.rycerz.apofis.ui.settings.SpeechSetting
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.compose.runtime.mutableIntStateOf
 import pl.rycerz.apofis.notify.rememberAskNotificationsOnce
@@ -155,6 +156,12 @@ fun AppNav(container: AppContainer) {
                 versionName = version,
                 notifications = { NotificationsSetting({ container.push }, { container.testPush }, container.notifyPrefs, container.scope) },
                 pictures = conn?.agentFiles?.let { files -> { key(files) { PicturesSetting(files.status, files::check) } } },
+                speech = conn?.agentFiles?.let { files ->
+                    {
+                        val ways by remember(files) { container.speech.ways(files.speech) }.collectAsState(container.speech.waysNow(files.speech.value))
+                        SpeechSetting(ways, container.speech::choose, files::check)
+                    }
+                },
                 onConnection = { chosen = Screen.RECONNECT },
                 onLicenses = { chosen = Screen.LICENSES },
                 onBack = { chosen = Screen.CHAT },

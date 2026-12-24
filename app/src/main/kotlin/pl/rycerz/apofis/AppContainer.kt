@@ -47,6 +47,8 @@ import pl.rycerz.apofis.api.RUN_INSTRUCTIONS_READY
 import pl.rycerz.apofis.chat.Composer
 import pl.rycerz.apofis.chat.ComposerNote
 import pl.rycerz.apofis.chat.NoteKind
+import pl.rycerz.apofis.chat.Parsed
+import pl.rycerz.apofis.chat.parseCommand
 import pl.rycerz.apofis.db.AppDatabase
 import pl.rycerz.apofis.db.openAppDatabase
 import pl.rycerz.apofis.images.Encoded
@@ -77,6 +79,7 @@ import pl.rycerz.apofis.share.Share
 import pl.rycerz.apofis.share.SHARE_NOTE_ORDER
 import pl.rycerz.apofis.share.ShareIntent
 import pl.rycerz.apofis.share.readShare
+import pl.rycerz.apofis.speech.Speech
 import pl.rycerz.apofis.sync.ChatRepository
 import pl.rycerz.apofis.sync.News
 import pl.rycerz.apofis.sync.RunStarter
@@ -115,6 +118,8 @@ class Connected internal constructor(
     @Volatile internal var fresh: Boolean = false,
     /** Tells what other programs did in this server's chats ([look]). */
     private val news: News? = null,
+    /** The microphone: the container's one, shared by its connections. */
+    val speech: Speech? = null,
 ) {
     private val liveApi = api
 
@@ -419,9 +424,33 @@ class AppContainer(
      */
     internal val composer = Composer(CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.Default + logOnly))
 
-    /** Temp files of decodes a killed process left, then the first image collection; joined by tests. */
+    /** Speech for the cached chats' drafts, asked of the connection current when the recording is ready. */
+    internal val speech = Speech(
+        app, composer, preferences, CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.Main.immediate + logOnly),
+        transcribe = { recording ->
+            val conn = load() ?: throw ApiError.Network(IOException("not connected"))
+            try {
+                conn.api.transcribe(recording)
+            } catch (e: ApiError.NotFound) {
+                conn.agentFiles?.check() // the add-on may be gone: the settings then say so
+                throw e
+            }
+        },
+        send = ::sendDraft,
+    )
+
+    /** Sends the draft of a chat that is not on the screen, as a tap on Send there would. A command, or a draft that waits behind a question, stays. */
+    private fun sendDraft(key: String, run: String?) {
+        val conn = connection.value?.takeIf { it.isOpen } ?: return
+        val field = composer.current(key)
+        if (field.answer != null || parseCommand(field.draft) != Parsed.Message) return
+        composer.send(key) { text, images -> conn.repo.send(key, text, images, steerRun = run) { stored() } }
+    }
+
+    /** Temp files a killed process left, then the first image collection; joined by tests. */
     internal val startup: Job = scope.launch {
         clearDecodeTemps(app.cacheDir)
+        speech.clearFiles()
         collectImages()
     }
 
@@ -571,6 +600,7 @@ class AppContainer(
     /** App is visible: follow active runs, then send what is queued. Failures are logged, never thrown. */
     fun onStart(): Job {
         visible++
+        scope.launch { speech.look() }
         return resumeSoon()
     }
 
@@ -697,7 +727,7 @@ class AppContainer(
         return Connected(c, api, db, repo, queue, follower, open, runScope, composer, generation, imageStore, {
             startup.join() // the start-up sweep of decode temps finishes before the first conversion makes one
             convertImage(it)
-        }, fresh = fresh, news = News(api, db, notifier, generation, active = open::get)).also { connected = it }
+        }, fresh = fresh, news = News(api, db, notifier, generation, active = open::get), speech = speech).also { connected = it }
     }
 }
 

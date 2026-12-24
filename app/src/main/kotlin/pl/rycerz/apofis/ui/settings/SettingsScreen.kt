@@ -83,6 +83,7 @@ fun SettingsScreen(
     versionName: String,
     notifications: @Composable () -> Unit,
     pictures: (@Composable () -> Unit)? = null,
+    speech: (@Composable () -> Unit)? = null,
     onConnection: () -> Unit,
     onLicenses: () -> Unit,
     onBack: () -> Unit,
@@ -116,6 +117,7 @@ fun SettingsScreen(
                 SwitchRow(R.drawable.lucide_corner_down_left, R.string.settings_enter_to_send, R.string.settings_enter_to_send_summary, prefs.enterToSend.collectAsState().value, prefs::setEnterToSend)
                 SwitchRow(R.drawable.lucide_vibrate, R.string.settings_haptics, R.string.settings_haptics_summary, prefs.haptics.collectAsState().value, prefs::setHaptics)
             }
+            if (speech != null) Section(R.string.settings_speech) { speech() }
             Section(R.string.settings_notifications) { notifications() }
             if (pictures != null) Section(R.string.settings_pictures) { pictures() }
             Section(R.string.settings_about) {

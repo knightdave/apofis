@@ -325,4 +325,36 @@
     <string name="pictures_error">Serwer nie odpowiedział, odrzucił klucz albo dał odpowiedź, której Apofis nie rozumie. Sprawdź połączenie i spróbuj ponownie.</string>
     <string name="pictures_no_commit">Ta wersja nie wskazuje opublikowanego commita, więc nie pokazuje polecenia instalacji. Użyj wersji z wydania albo zajrzyj do README dodatku.</string>
     <string name="pictures_check_again">Sprawdź ponownie</string>
+
+    <string name="chat_speak">Powiedz wiadomość</string>
+    <string name="speech_drop">Odrzuć nagranie</string>
+    <string name="speech_check">Wstaw słowa do pola</string>
+    <string name="speech_listening">Nagrywanie</string>
+    <string name="speech_stopped">Nagrywanie zatrzymane</string>
+    <string name="speech_hint">Mów teraz</string>
+    <string name="speech_working">Zamiana na tekst</string>
+    <string name="speech_no_connection">Brak połączenia</string>
+    <string name="speech_not_offered">Niedostępne na Twoim serwerze</string>
+    <string name="speech_not_read">Nie udało się zamienić na tekst</string>
+    <string name="speech_nothing">Nic nie usłyszano</string>
+    <string name="speech_failed">Usługa mowy w telefonie przestała działać</string>
+    <string name="speech_not_set_up">Usługa mowy w telefonie nie jest gotowa. Otwórz ją i sprawdź jej ustawienia.</string>
+    <string name="mic_busy">Mikrofon jest zajęty</string>
+    <string name="mic_denied">Apofis nie może używać mikrofonu. Zezwól na to w ustawieniach tej aplikacji w Androidzie.</string>
+    <string name="settings_speech">Mowa</string>
+    <string name="speech_title">Zamiana mowy na tekst</string>
+    <string name="speech_hermes_note">Twój serwer zamienia ją na tekst</string>
+    <string name="speech_phone">Ten telefon</string>
+    <string name="speech_phone_named">Ten telefon, %1$s</string>
+    <string name="speech_phone_note">Słowa widać, gdy mówisz</string>
+    <string name="speech_phone_note_named">%1$s pokazuje słowa, gdy mówisz</string>
+    <string name="speech_phone_none">Brak usługi mowy w tym telefonie</string>
+    <string name="speech_not_chosen">Jeszcze nie wybrano</string>
+    <string name="speech_none">Niedostępne</string>
+    <string name="speech_about">Ten telefon używa usługi mowy wybranej w Androidzie.</string>
+    <string name="speech_server_unknown">Twój serwer jeszcze nie odpowiedział</string>
+    <string name="speech_server_off">Zamiana mowy na tekst jest wyłączona na Twoim serwerze</string>
+    <string name="speech_addon_old">Potrzebny nowszy dodatek na Twoim serwerze</string>
+    <string name="speech_addon_needed">Potrzebny dodatek na Twoim serwerze</string>
+    <string name="speech_addon_not_working">Dodatek nie działa z tym Hermesem lub z tą aplikacją</string>
 </resources>

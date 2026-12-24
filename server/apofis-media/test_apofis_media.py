@@ -10,9 +10,11 @@ import json
 import logging
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -21,6 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 NAME = "hermes_plugins.apofis_media"
 PING = "/apofis-media/v1/ping"
 FILE = "/apofis-media/v1/file"
+SPEECH = "/apofis-media/v1/transcribe"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
 KEY = "k" * 40
 
@@ -67,6 +70,24 @@ def load():
     return mod
 
 
+class Media:
+    """Hermes's ctx.media: what it was asked, and what it answers."""
+
+    def __init__(self, answer="Hello there.", enabled=True, provider="parakeet"):
+        self.answer, self.heard = answer, []
+        self.now = types.SimpleNamespace(transcription_enabled=enabled, transcription_provider=provider)
+
+    def settings(self):
+        return self.now
+
+    def transcribe(self, path):
+        with open(path, "rb") as f:
+            self.heard.append((path, stat.S_IMODE(os.stat(path).st_mode), f.read()))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return types.SimpleNamespace(text=self.answer)
+
+
 class Request:
     def __init__(self, path=None, body=None, key=KEY):
         self.body = json.dumps({"path": path}).encode() if body is None else body
@@ -91,7 +112,7 @@ class Base(unittest.TestCase):
         self.addCleanup(lambda: [sys.modules.pop(k, None) for k in set(sys.modules) - set(saved)])
         self.wire()
 
-    def wire(self, validate=validate_media_delivery_path, app=None, adapter=None):
+    def wire(self, validate=validate_media_delivery_path, app=None, adapter=None, media=None):
         sys.modules.update(fake_modules(validate, lambda: self.home))
         self.mod = load()
         self.core = self.mod.media_core
@@ -100,7 +121,8 @@ class Base(unittest.TestCase):
         def check(request):
             if request.headers.get("Authorization") != "Bearer " + KEY:
                 return Response(status=401, body=b"gateway_auth_failed")
-        self.mod.factory(self.app, adapter or types.SimpleNamespace(_check_auth=check))
+        self.ctx = types.SimpleNamespace(media=media) if media else types.SimpleNamespace()
+        self.mod.factory(self.ctx, self.app, adapter or types.SimpleNamespace(_check_auth=check))
 
     def put(self, name, data=PNG, top=None):
         path = os.path.join(top or self.home, name)
@@ -223,8 +245,9 @@ class FenceTest(Base):
 
 class RoutesTest(Base):
     def test_no_key_or_a_wrong_one_reads_nothing(self):
+        self.wire(media=Media())
         for key in (None, "w" * 40):
-            for route in (PING, FILE):
+            for route in (PING, FILE, SPEECH):
                 with self.subTest(key=key, route=route):
                     request = Request(self.put("cache/images/a.png"), key=key)
                     r = self.ask(route, request)
@@ -234,11 +257,16 @@ class RoutesTest(Base):
 
     def test_ping_and_registration(self):
         got = []
-        self.mod.register(types.SimpleNamespace(register_platform_handler=lambda *a: got.append(a)))
-        self.assertEqual(got, [("api_server", self.mod.factory)])
-        self.assertEqual({path: method for path, (method, _) in self.app.routes.items()}, {PING: "GET", FILE: "POST"})
+        ctx = types.SimpleNamespace(register_platform_handler=lambda *a: got.append(a), media=Media())
+        self.mod.register(ctx)
+        [(platform, factory)] = got
+        self.app = Application()
+        factory(self.app, types.SimpleNamespace(_check_auth=lambda request: None))  # as Hermes calls it
+        self.assertEqual(platform, "api_server")
+        self.assertEqual({path: method for path, (method, _) in self.app.routes.items()},
+                         {PING: "GET", FILE: "POST", SPEECH: "POST"})
         self.assertEqual(self.ask(PING, Request()).body, b'{"name":"apofis-media","protocol":1,"ready":true,'
-                         b'"max_bytes":10485760,"types":["png","jpeg","gif","webp"]}')
+                         b'"max_bytes":10485760,"types":["png","jpeg","gif","webp"],"speech":true}')
 
     def test_not_ready(self):
         with self.assertLogs(NAME, logging.WARNING) as logs:
@@ -286,6 +314,66 @@ class RoutesTest(Base):
             return started
         self.assertEqual(asyncio.run(main()), 2)
         self.assertEqual(seen, ["second"] * 3)
+
+
+class SpeechTest(Base):
+    OGG = b"OggS" + b"\x01" * 300
+
+    def say(self, media, body=OGG):
+        self.wire(media=media)
+        return self.ask(SPEECH, Request(body=body))
+
+    def test_a_recording_gives_its_words_and_leaves_no_file(self):
+        media = Media("Usuń stare pliki.")
+        r = self.say(media)
+        self.assertEqual((r.status, r.content_type, r.headers), (200, "application/json", {"Cache-Control": "no-store"}))
+        self.assertEqual(json.loads(r.body), {"text": "Usuń stare pliki."})
+        [(path, mode, data)] = media.heard
+        self.assertEqual((mode, data, path.endswith(".ogg"), os.path.exists(path)), (0o600, self.OGG, True, False))
+
+    def test_silence_is_no_failure(self):
+        for media in (Media(""), Media(ValueError("OpenAI returned empty transcript"))):
+            self.assertEqual(json.loads(self.say(media).body), {"text": ""})
+
+    def test_what_is_refused(self):
+        broken = ValueError("STT failed at /srv/secret")
+        for media, body, status, code in ((Media(), b"RIFF0000WAVE", 415, "not_a_recording"), (Media(), b"", 415, "not_a_recording"),
+                                          (Media(), b"OggS".ljust(self.core.MAX_AUDIO + 1, b"0"), 413, "too_large"),
+                                          (Media(broken), self.OGG, 502, "speech_failed"),
+                                          (Media(broken, enabled=False), self.OGG, 501, "speech_off"),
+                                          (Media(PermissionError("other profile")), self.OGG, 500, "internal")):
+            with self.subTest(code):
+                r = self.say(media, body)
+                self.assertRefused(r, status, code)
+                self.assertNotIn(b"secret", r.body)
+                self.assertEqual(len(media.heard), 0 if status in (413, 415) else 1)
+
+    def test_the_ping_says_whether_speech_is_on(self):
+        class Broken(Media):
+            def settings(self):
+                raise RuntimeError("no config")
+        for media, on in ((Media(), True), (Media(enabled=False), False), (Media(provider="none"), False), (Broken(), False), (None, False)):
+            self.wire(media=media)
+            self.assertIs(json.loads(self.ask(PING, Request()).body)["speech"], on)
+        self.assertNotIn(SPEECH, self.app.routes)  # a Hermes without the service
+
+    def test_one_recording_at_a_time(self):
+        running, most = [0], [0]
+
+        class Slow(Media):
+            def transcribe(self, path):
+                running[0] += 1
+                most[0] = max(most[0], running[0])
+                time.sleep(0.05)
+                running[0] -= 1
+                return super().transcribe(path)
+        media = Slow()
+        self.wire(media=media)
+
+        async def main():
+            return await asyncio.gather(*(self.app.routes[SPEECH][1](Request(body=self.OGG)) for _ in range(3)))
+        self.assertEqual([r.status for r in asyncio.run(main())], [200] * 3)
+        self.assertEqual((most[0], len(media.heard)), (1, 3))
 
 
 if __name__ == "__main__":

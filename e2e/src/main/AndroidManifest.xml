@@ -17,6 +17,14 @@
                 <action android:name="org.unifiedpush.android.distributor.UNREGISTER" />
             </intent-filter>
         </receiver>
+        <!-- A speech service (FakeSpeech.kt), chosen in Android's settings only by the test that speaks. -->
+        <service
+            android:name=".FakeSpeech"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+            </intent-filter>
+        </service>
         <!-- The share fixtures (FixtureImageProvider.kt): not exported, read by the app only through the URI grant of
              the share intent. Only this test APK has it; no app manifest names it. -->
         <provider

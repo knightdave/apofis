@@ -1,9 +1,11 @@
-"""The apofis-media plugin for Hermes: two routes on the API server's aiohttp application, under the API
+"""The apofis-media plugin for Hermes: three routes on the API server's aiohttp application, under the API
 server key. GET /apofis-media/v1/ping says whether the plugin is ready; POST /apofis-media/v1/file answers
-one picture from this profile's cache/generated/images/ or cache/images/ folder. The pure logic lives in
-media_core. aiohttp and Hermes are imported inside functions, so loading the package imports neither.
+one picture from this profile's cache/generated/images/ or cache/images/ folder; POST
+/apofis-media/v1/transcribe answers the words of a recording. The pure logic lives in media_core. aiohttp and
+Hermes are imported inside functions, so loading the package imports neither.
 """
 import asyncio
+import functools
 import inspect
 import json
 import logging
@@ -15,6 +17,7 @@ log = logging.getLogger("hermes_plugins.apofis_media")
 
 PING = "/apofis-media/v1/ping"
 FILE = "/apofis-media/v1/file"
+SPEECH = "/apofis-media/v1/transcribe"
 WORKERS = 2
 NO_STORE = {"Cache-Control": "no-store"}
 JSON = "application/json"
@@ -30,19 +33,19 @@ def register(ctx):
     if not callable(add):
         _not_ready("no_platform_handler")
         return
-    add("api_server", factory)
+    add("api_server", functools.partial(factory, ctx))
 
 
-def factory(native, adapter):
+def factory(ctx, native, adapter):
     """Add the routes to one API server application. Always returns normally: Hermes records a raising
     factory as wired and never calls it again."""
     try:
-        _wire(native, adapter)
+        _wire(ctx, native, adapter)
     except Exception:
         _not_ready("hermes_incompatible")
 
 
-def _wire(native, adapter):
+def _wire(ctx, native, adapter):
     # First: a frozen router (a plugin load after the API server started) takes no route at all.
     if getattr(native, "frozen", False) is True:
         return _not_ready("restart_needed")
@@ -69,6 +72,9 @@ def _wire(native, adapter):
         native.router.add_route("POST", FILE, routes.file)
     except Exception:
         return _not_ready("hermes_incompatible")
+    routes.media = getattr(ctx, "media", None)  # Hermes's speech service for plugins
+    if routes.media is not None:
+        native.router.add_route("POST", SPEECH, routes.transcribe)
     routes.ready = True
     log.info("apofis-media: ready")
 
@@ -81,7 +87,8 @@ class _Routes:
         self.adapter, self.web = adapter, web
         self.ready = False
         self.sem = asyncio.Semaphore(WORKERS)
-        self.validate = self.home = None
+        self.speaking = asyncio.Semaphore(1)  # a local model takes gigabytes: one recording at a time
+        self.validate = self.home = self.media = None
 
     def _answer(self, body, content_type, status=200):
         # One complete body, so exactly one Content-Length: never streamed, chunked or compressed.
@@ -112,7 +119,7 @@ class _Routes:
                 return refused
             body = {"name": "apofis-media", "protocol": media_core.PROTOCOL, "ready": self.ready}
             if body["ready"]:
-                body.update(max_bytes=media_core.MAX_BYTES, types=list(media_core.TYPES))
+                body.update(max_bytes=media_core.MAX_BYTES, types=list(media_core.TYPES), speech=await self._speech())
             else:
                 body["reason"] = "hermes_incompatible"
             return self._answer(json.dumps(body, separators=(",", ":")).encode("utf-8"), JSON)
@@ -142,3 +149,25 @@ class _Routes:
         except media_core.Refused as e:
             return self._error(e.args[0])
         return self._answer(data, content_type)
+
+    async def _speech(self):
+        if self.media is None:
+            return False
+        try:
+            return await asyncio.to_thread(media_core.speech_on, self.media)
+        except Exception:
+            return False
+
+    async def transcribe(self, request):
+        try:
+            refused = self._auth(request)  # before the body is read
+            if refused is not None:
+                return refused
+            data = await media_core.read_body(request.content.read, media_core.MAX_AUDIO)
+            async with self.speaking:
+                text = await asyncio.to_thread(media_core.transcribe, data, self.media)
+            return self._answer(json.dumps({"text": text}).encode("utf-8"), JSON)
+        except media_core.Refused as e:
+            return self._error(e.args[0])
+        except Exception:
+            return self._error("internal")
