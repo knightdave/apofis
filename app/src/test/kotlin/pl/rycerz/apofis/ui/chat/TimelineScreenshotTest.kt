@@ -9,7 +9,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import org.junit.Rule
 import org.junit.Test
@@ -49,12 +48,12 @@ class TimelineScreenshotTest {
         FIXED_NOW,
     )
 
-    private fun card(name: String, act: () -> Unit = {}) = rule.shot(name, act = act) {
-        Column(Modifier.width(360.dp).background(MaterialTheme.colorScheme.surface)) { TimelineCard(reply, "step:r2", onStep = {}) }
+    private fun card(name: String, word: CardWord = CardWord.WORKING, act: () -> Unit = {}) = rule.shot(name, act = act) {
+        Column(Modifier.width(360.dp).background(MaterialTheme.colorScheme.surface)) { TimelineCard(reply, "step:r2", word, onStep = {}) }
     }
 
     private fun expand() {
-        rule.onNodeWithText("Show 3 more steps").performClick()
+        rule.onNodeWithTag("step:r2").performClick()
     }
 
     @Test
@@ -64,7 +63,7 @@ class TimelineScreenshotTest {
     fun timeline_expanded() = card("timeline_expanded") { expand() }
 
     @Test
-    fun timeline_reasoning_open() = card("timeline_reasoning_open") {
+    fun timeline_reasoning_open() = card("timeline_reasoning_open", CardWord.STEPS) {
         expand()
         rule.waitForIdle()
         rule.onNodeWithTag("step:r2:0").performClick()

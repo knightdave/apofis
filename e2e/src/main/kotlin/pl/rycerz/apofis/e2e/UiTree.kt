@@ -88,7 +88,7 @@ class UiTree(val nodes: List<UiNode>) {
     /** The reply right after the user message [text], when its text contains [marker]. */
     fun replyWith(text: String, marker: String): String? = replyAfter(text)?.takeIf { marker in replyText(it) }
 
-    /** The terminal tool steps of reply [key] (tag `step:<key>:<i>:terminal`) in [state] showing exactly [command] as one of their own texts. */
+    /** The terminal tool steps the open card of reply [key] shows (tag `step:<key>:<i>:terminal`) in [state] showing exactly [command] as one of their own texts. */
     fun steps(key: String, state: String, command: String): List<UiNode> = nodes.filter { n ->
         val id = n.resId ?: return@filter false
         Regex("step:${Regex.escape(key)}:\\d+:terminal").matches(id) && n.state == state && command in texts(n)

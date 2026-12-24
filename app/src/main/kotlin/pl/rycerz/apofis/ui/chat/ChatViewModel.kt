@@ -704,12 +704,13 @@ internal class LiveMerger(private val now: () -> Double = { System.currentTimeMi
     private var transcript: List<ChatItem>? = null
     private var runId: String? = null
     private var stored: List<ChatItem> = emptyList() // the stored items shown while streaming
-    private var liveKey = "live"
+    private var liveKey = ""
     private var since = 0.0
 
     /** The stored items to show, and the live reply that follows them (null without a run). */
     fun merge(transcript: List<ChatItem>, live: LiveReply?): Pair<List<ChatItem>, AssistantReply?> {
         if (live == null) return transcript to null
+        val own = "live-${live.runId}" // a new run, a new key: an opened card or a scrolled table never carries over
         // Only when the transcript or the run changes; a streamed token reads no stored item.
         if (transcript !== this.transcript || live.runId != runId) {
             if (live.runId != runId) since = now()
@@ -718,14 +719,14 @@ internal class LiveMerger(private val now: () -> Double = { System.currentTimeMi
             val start = transcript.indexOfLast { it is UserMessage && it.runId == live.runId }
             if (start < 0) {
                 stored = transcript
-                liveKey = "live"
+                liveKey = own
             } else {
                 val after = transcript.subList(start + 1, transcript.size)
                 stored = transcript.subList(0, start + 1) + after.filterIsInstance<UserMessage>()
-                liveKey = after.firstOrNull { it is AssistantReply }?.key ?: "live"
+                liveKey = after.firstOrNull { it is AssistantReply }?.key ?: own
             }
         }
-        if (live.connection == Connection.POLLING) return transcript to AssistantReply("live", emptyList(), "", since, live = true)
+        if (live.connection == Connection.POLLING) return transcript to AssistantReply(own, emptyList(), "", since, live = true)
         return stored to AssistantReply(liveKey, live.steps, live.text, since, live = true)
     }
 }

@@ -33,7 +33,7 @@ internal data class StepSubject(val replyKey: String, val index: Int, val callId
  * The step [subject] names, found in its own reply only, and whether that reply is the live one. With a call id: the
  * one step of the reply with that id. Without: the step at its index, if it also has no call id and the same tool
  * name. Null otherwise, and the sheet closes. A live reply keeps its key at run end when the stored reply was already
- * known; a reply still keyed "live" has no stored key to map to, so its sheet closes then.
+ * known; a reply still keyed by its run has no stored key to map to, so its sheet closes then.
  */
 internal fun findStep(items: List<ChatItem>, live: AssistantReply?, subject: StepSubject): Pair<ToolStep, Boolean>? {
     val reply = live?.takeIf { it.key == subject.replyKey }

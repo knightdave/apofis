@@ -15,7 +15,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.test.swipeDown
@@ -203,9 +202,9 @@ class FollowTest {
         frames(10)
         set(state(live(""), base + send))
         frames(10)
-        val dots = rule.onNode(hasContentDescription("Hermes is replying"), useUnmergedTree = true).fetchSemanticsNode()
+        val card = rule.onNode(hasTestTag("step:live-run_1")).fetchSemanticsNode()
         val composerTop = rule.onNode(hasTestTag("chat.bottom"), useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
-        assertTrue(dots.positionInRoot.y + dots.size.height <= composerTop)
+        assertTrue(card.positionInRoot.y + card.size.height <= composerTop)
     }
 
     @Test

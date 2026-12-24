@@ -1,6 +1,7 @@
 package pl.rycerz.apofis.e2e
 
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.json.JSONObject
 import org.junit.After
@@ -202,14 +203,22 @@ class SurvivalE2eTest {
     private fun queued(prompt: String): Boolean = app.snapshot().let { t -> t.user(prompt)?.let { app.str("chat_queued") in t.texts(it.node) } == true }
 
     /**
-     * Waits until the reply right after this scenario's user message shows a running step whose own text is exactly
-     * this scenario's command.
+     * Opens the card of the reply right after this scenario's user message and waits until it shows a running step whose
+     * own text is exactly this scenario's command.
      */
-    private fun awaitToolStep(prompt: String, command: String) =
+    private fun awaitToolStep(prompt: String, command: String) {
+        var card: AccessibilityNodeInfo? = null
+        app.waitFor("the card of this turn's reply", toolStep, meanwhile = app::failOnApproval) {
+            val key = app.snapshot().replyAfter(prompt)
+            app.nodes { key != null && it.viewIdResourceName == "step:$key" }.singleOrNull().also { card = it } != null
+        }
+        app.clickNode("the card of this turn's reply", card!!)
         app.waitFor("the running terminal step for \"$command\" in this turn's reply", toolStep, meanwhile = app::failOnApproval) {
             val t = app.snapshot()
             t.replyAfter(prompt)?.let { t.steps(it, app.str("chat_tool_running"), command).isNotEmpty() } == true
-        }.also { app.log("tool step running: $command") }
+        }
+        app.log("tool step running: $command")
+    }
 
     private fun awaitReply(marker: String, prompt: String, timeoutMs: Long = reply) {
         app.waitFor("a finished reply containing $marker", timeoutMs, meanwhile = app::failOnApproval) {

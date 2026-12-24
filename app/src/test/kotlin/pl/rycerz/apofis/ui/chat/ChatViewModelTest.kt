@@ -154,7 +154,7 @@ class ChatViewModelTest {
 
         val done = vm.await { it.live == null && it.items.any { i -> i.key == "r11" } }
         assertEquals("r11", done.items.last().key)
-        assertTrue(done.items.none { it.key == "live" })
+        assertTrue(done.items.none { it.key.startsWith("live") })
     }
 
     @Test
@@ -443,7 +443,7 @@ class ChatViewModelTest {
         // Without a turn of this run, an older answer is never taken over.
         val other = listOf(turn("u1", run = "older"), reply("r2", "old answer"), user("pq"))
         val (kept, added) = LiveMerger().merge(other, liveReply("new"))
-        assertEquals(listOf("u1", "r2", "pq", "live"), kept.map { it.key } + added!!.key)
+        assertEquals(listOf("u1", "r2", "pq", "live-run"), kept.map { it.key } + added!!.key)
     }
 
     @Test

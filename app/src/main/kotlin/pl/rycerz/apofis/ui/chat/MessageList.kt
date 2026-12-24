@@ -108,7 +108,7 @@ internal data class DateRow(override val key: String, val day: LocalDate) : Row
 internal data class UserRow(val message: UserMessage) : Row {
     override val key get() = message.key
 }
-internal data class StepsRow(val reply: AssistantReply) : Row {
+internal data class StepsRow(val reply: AssistantReply, val word: CardWord = CardWord.STEPS) : Row {
     override val key get() = reply.key
 }
 
@@ -168,10 +168,13 @@ internal class ChatRows(private val zone: ZoneId) {
         return out
     }
 
-    /** The rows under the last [rows] call's: the live reply [item], its text shown so far being [text]. */
-    fun liveRows(item: AssistantReply, text: String): List<Row> = ArrayList<Row>().also { out ->
+    /**
+     * The rows under the last [rows] call's: the live reply [item], its text shown so far being [text], its card saying
+     * [word]. The card is there from the first moment; without steps it gives its place to the text.
+     */
+    fun liveRows(item: AssistantReply, text: String, word: CardWord): List<Row> = ArrayList<Row>().also { out ->
         separate(item, lastDay, out)
-        if (item.steps.isNotEmpty()) out += StepsRow(item)
+        if (item.steps.isNotEmpty() || (text.isEmpty() && word != CardWord.STEPS)) out += StepsRow(item, word)
         out += live.update(item.key, text)
         out += FooterRow(item)
     }
@@ -246,7 +249,7 @@ internal fun MessageList(
     val anyUnsettled = remember(items) { unsettled(items) }
     SideEffect { onApplied() }
     val stored = remember(builder, items) { builder.rows(items) }
-    val streamed = if (liveItem == null) emptyList() else builder.liveRows(liveItem, liveText ?: liveItem.text)
+    val streamed = if (liveItem == null) emptyList() else builder.liveRows(liveItem, liveText ?: liveItem.text, cardWord(live))
     // No reply has actions while a run is live or unsettled.
     val active = live != null || anyUnsettled
     val draw: @Composable (Row) -> Unit = { row ->
@@ -255,7 +258,7 @@ internal fun MessageList(
                 when (row) {
                     is DateRow -> DateSeparator(row.day, today)
                     is UserRow -> UserBubble(row.message, onRetry = actions::onRetry, onCancel = onCancel)
-                    is StepsRow -> TimelineCard(row.reply, tag = "step:${row.reply.key}", onStep = { i ->
+                    is StepsRow -> TimelineCard(row.reply, tag = "step:${row.reply.key}", word = row.word, onStep = { i ->
                         // Read at tap time: a step that has since changed kind or gone opens nothing.
                         (row.reply.steps.getOrNull(i) as? ToolStep)?.let { onStep(StepSubject(row.reply.key, i, it.callId.ifEmpty { null }, it.name)) }
                     })
@@ -269,11 +272,7 @@ internal fun MessageList(
                         }
                     }
                     is AttachmentRow -> AttachmentView(row.reply, row.attachment)
-                    is FooterRow -> ReplyFooter(
-                        row.reply, live.takeIf { row.reply.live }, notes, answering, actions,
-                        copy = !active,
-                        shownText = if (row.reply.live && liveText != null) liveText else row.reply.text,
-                    )
+                    is FooterRow -> ReplyFooter(row.reply, live.takeIf { row.reply.live }, notes, answering, actions, copy = !active)
                     is NoticeRow -> NoticeLine(row.notice.text)
                     GoneRow -> Notice(R.string.chat_answer_gone)
                 }
@@ -291,7 +290,7 @@ internal fun MessageList(
     }
 }
 
-/** Whether lazy item key [key] is a row of reply [reply]: its steps, a text row or its footer. */
+/** Whether lazy item key [key] is a row of reply [reply]: its card, a text row or its footer. */
 private fun isRowOf(key: Any, reply: String): Boolean =
     key is String && (key == reply || key == "$reply/end" || key.startsWith("$reply/b"))
 
@@ -326,7 +325,7 @@ internal fun RunEndAnnouncer(runId: String?, modifier: Modifier = Modifier) {
     )
 }
 
-/** The end-to-end tests' id of a row: the item kind and its opaque key (steps are tagged inside [TimelineCard]). */
+/** The end-to-end tests' id of a row: the item kind and its opaque key (the card and its steps are tagged inside [TimelineCard]). */
 private fun rowTag(row: Row): Modifier = when (row) {
     is UserRow -> Modifier.testTag("user:${row.key}")
     is TextRow -> Modifier.testTag("reply:${row.key}")

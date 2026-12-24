@@ -17,6 +17,7 @@ import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.settings.ThemeMode
 import pl.rycerz.apofis.ui.FIXED_NOW
+import pl.rycerz.apofis.ui.chat.CardWord
 import pl.rycerz.apofis.ui.chat.ChatRows
 import pl.rycerz.apofis.ui.chat.TextBlock
 import pl.rycerz.apofis.ui.chat.TextRow
@@ -32,7 +33,7 @@ class CodeScreenshotTest {
 
     private fun code(name: String, text: String, mode: ThemeMode = ThemeMode.LIGHT, live: Boolean = false) {
         val reply = AssistantReply("r1", emptyList(), text, FIXED_NOW, live = live)
-        val rows = ChatRows(ZoneOffset.UTC).run { if (live) liveRows(reply, text) else rows(listOf(reply)) }.filterIsInstance<TextRow>()
+        val rows = ChatRows(ZoneOffset.UTC).run { if (live) liveRows(reply, text, CardWord.WORKING) else rows(listOf(reply)) }.filterIsInstance<TextRow>()
         rule.shot(name, mode) {
             Column(Modifier.width(360.dp).background(MaterialTheme.colorScheme.surface)) {
                 for (row in rows) TextBlock(row)

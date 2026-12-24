@@ -1,5 +1,6 @@
 package pl.rycerz.apofis.ui.chat
 
+import androidx.annotation.StringRes
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -20,6 +21,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -34,14 +36,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,10 +53,13 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.sp
 import pl.rycerz.apofis.R
+import pl.rycerz.apofis.api.TERMINAL_STATUSES
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.ReasoningStep
 import pl.rycerz.apofis.chat.Step
 import pl.rycerz.apofis.chat.ToolStep
+import pl.rycerz.apofis.run.Connection
+import pl.rycerz.apofis.run.LiveReply
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 import pl.rycerz.apofis.ui.theme.ChatText
 import pl.rycerz.apofis.ui.theme.EaseOutCubic
@@ -77,58 +83,53 @@ internal const val TEXT_PAGE_CHARS = 1500
 /** ...and at most this many line breaks. */
 internal const val TEXT_PAGE_LINES = 24
 
-/**
- * The steps a card shows: [shown] with their indices in the reply, after [hidden] earlier ones and before [later] ones
- * (only on an expanded card paged back from the newest steps).
- */
-internal data class VisibleSteps(val hidden: Int, val shown: List<IndexedValue<Step>>, val later: Int = 0)
-
-/** [visibleSteps]'s page while following the newest steps (until the reader moves to another page). */
-internal const val NEWEST = -1
-
-/**
- * More than two steps and not [expanded]: the last two, the rest hidden. Expanded: page [page] of fixed chunks of
- * [STEP_PAGE] counted from the oldest step (page k is steps k*40 until (k+1)*40); the last page is the short, growing
- * one, shown for [NEWEST]. The index is clamped into range on every read. Reads and builds only the shown entries.
- */
-internal fun visibleSteps(steps: List<Step>, expanded: Boolean, page: Int = NEWEST): VisibleSteps {
-    val size = steps.size
-    if (!expanded) {
-        val start = if (size <= 2) 0 else size - 2
-        return VisibleSteps(start, List(size - start) { IndexedValue(start + it, steps[start + it]) })
-    }
-    val k = shownPage(size, page)
-    val start = k * STEP_PAGE
-    val end = minOf(size, start + STEP_PAGE)
-    return VisibleSteps(start, List(end - start) { IndexedValue(start + it, steps[start + it]) }, size - end)
+/** What a reply's card says, and whether dots run behind it. */
+internal enum class CardWord(@StringRes val text: Int, val dots: Boolean) {
+    WORKING(R.string.chat_status_working, true),
+    CATCHING_UP(R.string.chat_catching_up, true),
+    WAITING(R.string.steps_waiting, false), // for the user's answer, or for the server to start the run
+    STEPS(R.string.steps_title, false), // nothing runs: a finished reply, or a run that is over or lost
 }
 
+/** The word for the reply of run [live]; null: a stored reply. */
+internal fun cardWord(live: LiveReply?): CardWord = when {
+    live == null || live.status == "unknown" || live.status in TERMINAL_STATUSES -> CardWord.STEPS
+    live.pending != null || live.status == "queued" -> CardWord.WAITING
+    live.connection == Connection.POLLING -> CardWord.CATCHING_UP
+    else -> CardWord.WORKING
+}
+
+/** The page of an open card that follows the newest steps (until the reader moves to another page). */
+private const val NEWEST = -1
+
+/**
+ * The page to show of [size] steps, in chunks of [STEP_PAGE] counted from the oldest: [page], or the last, growing one
+ * for [NEWEST] and for a page that is not there.
+ */
 private fun shownPage(size: Int, page: Int): Int {
     val last = if (size == 0) 0 else (size - 1) / STEP_PAGE
     return if (page < 0 || page > last) last else page
 }
 
 /**
- * The reply's reasoning and tool steps on a tinted card with a rail. More than two steps fold to the last two below a
- * "Show N more steps" row; expanded, a long run is paged ([STEP_PAGE]). Tool step i is tagged "[tag]:i:<tool name>", a
- * reasoning step "[tag]:i" (indices in [AssistantReply.steps], also while folded). [onStep] gets a tapped tool step's
- * index; reasoning opens in place. Expanded, page and open states are saved by reply key, so the stored reply that
- * replaces a live one keeps them.
+ * The reply's card: one row with [word], tagged [tag]. A tap on it shows the reasoning and tool steps below it, on a
+ * rail and paged when there are many ([STEP_PAGE]); another tap hides them. Tool step i is tagged "[tag]:i:<tool name>",
+ * a reasoning step "[tag]:i" (indices in [AssistantReply.steps]). [onStep] gets a tapped tool step's index; reasoning
+ * opens in place. Expanded, page and open states are saved by reply key, so a stored reply that takes over a live one's
+ * key keeps them.
  */
 @Composable
-internal fun TimelineCard(reply: AssistantReply, tag: String, onStep: (Int) -> Unit) {
+internal fun TimelineCard(reply: AssistantReply, tag: String, word: CardWord = CardWord.STEPS, onStep: (Int) -> Unit) {
     val click by rememberUpdatedState(onStep)
     val open = remember { { i: Int -> click(i) } } // stable, so streamed text recomposes no step row
-    Steps(reply.key, reply.steps, tag, open, reply.live)
+    Steps(reply.key, reply.steps, word, tag, open, reply.live)
 }
 
 @Composable
-private fun Steps(replyKey: String, steps: List<Step>, tag: String, onStep: (Int) -> Unit, live: Boolean) {
+private fun Steps(replyKey: String, steps: List<Step>, word: CardWord, tag: String, onStep: (Int) -> Unit, live: Boolean) {
     var expanded by rememberSaveable(replyKey) { mutableStateOf(false) }
     var page by rememberSaveable(replyKey) { mutableIntStateOf(NEWEST) } // the one saved paging state
     var opened by rememberSaveable(replyKey) { mutableStateOf(emptyList<Int>()) }
-    val visible = visibleSteps(steps, expanded, page)
-    val shown = shownPage(steps.size, page)
     Column(
         Modifier
             .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -137,28 +138,31 @@ private fun Steps(replyKey: String, steps: List<Step>, tag: String, onStep: (Int
             .animateContentSize(tween(Motion.TIMELINE_SIZE, easing = EaseOutCubic))
             .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
-        if (steps.size > 2) {
-            ExpandRow(expanded, steps.size - 2) {
-                expanded = !expanded
-                page = NEWEST
-            }
+        WordRow(word, expanded, Modifier.testTag(tag)) {
+            expanded = !expanded
+            page = NEWEST
         }
-        // From the page shown (the index clamped on read): one tap always moves exactly one page.
-        if (expanded && visible.hidden > 0) PageRow(stringResource(R.string.steps_earlier, visible.hidden)) { page = shown - 1 }
-        val last = visible.shown.lastIndex
-        visible.shown.forEachIndexed { position, (i, step) ->
-            // Keyed by what the row shows: another call at the same index is a new row, so a press on the old one ends.
-            key(i, step is ReasoningStep, (step as? ToolStep)?.callId, (step as? ToolStep)?.takeIf { it.callId.isEmpty() }?.name) {
-                val rail = Rail(above = position > 0, below = position < last)
-                when (step) {
-                    is ToolStep -> ToolRow(step, rail, Modifier.testTag("$tag:$i:${step.name}"), live) { onStep(i) }
-                    is ReasoningStep -> ReasoningRow(step, rail, i, i in opened, Modifier.testTag("$tag:$i")) {
-                        opened = if (i in opened) opened - i else opened + i
+        if (expanded) {
+            val shown = shownPage(steps.size, page)
+            val start = shown * STEP_PAGE
+            val end = minOf(steps.size, start + STEP_PAGE)
+            // From the page shown (the index clamped on read): one tap always moves exactly one page.
+            if (start > 0) PageRow(stringResource(R.string.steps_earlier)) { page = shown - 1 }
+            for (i in start until end) {
+                val step = steps[i]
+                // Keyed by what the row shows: another call at the same index is a new row, so a press on the old one ends.
+                key(i, step is ReasoningStep, (step as? ToolStep)?.callId, (step as? ToolStep)?.takeIf { it.callId.isEmpty() }?.name) {
+                    val rail = Rail(above = i > start, below = i < end - 1)
+                    when (step) {
+                        is ToolStep -> ToolRow(step, rail, Modifier.testTag("$tag:$i:${step.name}"), live) { onStep(i) }
+                        is ReasoningStep -> ReasoningRow(step, rail, i, i in opened, Modifier.testTag("$tag:$i")) {
+                            opened = if (i in opened) opened - i else opened + i
+                        }
                     }
                 }
             }
+            if (end < steps.size) PageRow(stringResource(R.string.steps_later)) { page = shown + 1 }
         }
-        if (expanded && visible.later > 0) PageRow(stringResource(R.string.steps_later, visible.later)) { page = shown + 1 }
     }
 }
 
@@ -176,13 +180,14 @@ private fun PageRow(label: String, onClick: () -> Unit) {
 /** Whether the connector runs up to the step before and down to the step after. */
 private data class Rail(val above: Boolean, val below: Boolean)
 
+/** The row that is always there: the arrow, [word] and its dots. */
 @Composable
-private fun ExpandRow(expanded: Boolean, more: Int, onToggle: () -> Unit) {
+private fun WordRow(word: CardWord, expanded: Boolean, modifier: Modifier, onToggle: () -> Unit) {
     val state = stringResource(if (expanded) R.string.state_expanded else R.string.state_collapsed)
     val rotation by animateFloatAsState(if (expanded) 180f else 0f, tween(Motion.CHEVRON, easing = EaseOutCubic), label = "expand")
     val strong = ApofisTheme.colors.timelineStrong
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .clickable(role = Role.Button, onClick = onToggle)
@@ -193,11 +198,24 @@ private fun ExpandRow(expanded: Boolean, more: Int, onToggle: () -> Unit) {
             Icon(painterResource(R.drawable.lucide_chevron_down), null, Modifier.size(16.dp).rotate(rotation), tint = strong)
         }
         Box(Modifier.width(8.dp))
-        Text(
-            if (expanded) stringResource(R.string.steps_fewer) else pluralStringResource(R.plurals.steps_more, more, more),
-            style = MaterialTheme.typography.labelLarge,
-            color = strong,
-        )
+        Text(stringResource(word.text), Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyLarge, color = strong) // measured after the dots, which keep their width
+        if (word.dots) WorkingDots()
+    }
+}
+
+/** How many of the three dots show [timeMs] into [Motion.WORKING_PERIOD]: one, two, three, each for a third of it. */
+internal fun dotsShown(timeMs: Long): Int = (timeMs * 3 / Motion.WORKING_PERIOD).toInt() + 1
+
+/** The dots behind a running word ([dotsShown]); all three, still, under reduced motion. Not read aloud: the word says it. */
+@Composable
+private fun WorkingDots() {
+    val still = ApofisTheme.reduceMotion
+    val time = rememberTimeMs(Motion.WORKING_PERIOD)
+    val shown by remember(still, time) { derivedStateOf { if (still) 3 else dotsShown(time.value) } } // a redraw per dot, not per frame
+    Row(Modifier.clearAndSetSemantics {}) {
+        repeat(3) { i ->
+            Text(".", Modifier.drawWithContent { if (i < shown) drawContent() }, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
+        }
     }
 }
 
@@ -313,9 +331,9 @@ private fun StepRow(
 }
 
 /**
- * Three 3 dp dots in [MaterialTheme.colorScheme.primary]: a running tool step, in the [dotWave] of the reply's dots
- * while [animate] (the step belongs to the live run). Otherwise, and under reduced motion, all three are solid and
- * do not move: a stored call without a result in an idle chat stays still.
+ * Three 3 dp dots in [MaterialTheme.colorScheme.primary]: a running tool step, in a wave ([dotWave]) while [animate]
+ * (the step belongs to the live run). Otherwise, and under reduced motion, all three are solid and do not move: a
+ * stored call without a result in an idle chat stays still.
  */
 @Composable
 internal fun MiniDots(modifier: Modifier = Modifier, animate: Boolean = true) {
