@@ -325,10 +325,45 @@
     <string name="pictures_about">Pictures the agent makes stay on your server. A small Hermes add-on lets Apofis fetch them with your API key and show them in the chat. It shows only pictures saved in cache/generated/images or cache/images of your Hermes home. Without it, pictures show as file tiles. Pictures already saved on this phone stay available.</string>
     <string name="pictures_ready">The add-on reports that it is ready.</string>
     <string name="pictures_install">Run this command on the server. Then restart the Hermes gateway once, for example: hermes gateway restart</string>
-    <string name="pictures_key_warning">After the install, anyone with this API key can fetch pictures from these two folders, also received pictures and ones never shown in a chat. Read the add-on README first.</string>
+    <string name="pictures_key_warning">After the install, anyone with this API key can fetch pictures from cache/generated/images and cache/images of your Hermes home, also received pictures and ones never shown in a chat. Read the add-on README first.</string>
     <string name="pictures_not_working">The add-on is installed but does not work with this Hermes version. See the add-on README.</string>
     <string name="pictures_app_old">The add-on on the server is newer than this app. Update Apofis.</string>
     <string name="pictures_error">The server did not answer, refused the key, or gave an answer Apofis does not understand. Check the connection, then try again.</string>
     <string name="pictures_no_commit">This build names no published commit, so it shows no install command. Use a release build, or see the add-on README.</string>
     <string name="pictures_check_again">Check again</string>
+
+    <string name="chat_speak">Speak a message</string>
+    <string name="speech_drop">Throw the recording away</string>
+    <string name="speech_check">Put the words into the field</string>
+    <string name="speech_listening">Recording</string>
+    <string name="speech_stopped">Recording stopped</string>
+    <string name="speech_time" translatable="false">%1$d:%2$02d</string>
+    <string name="speech_hint">Speak now</string>
+    <string name="speech_working">Transcribing</string>
+    <string name="speech_no_connection">No connection</string>
+    <string name="speech_not_offered">Not available on your server</string>
+    <string name="speech_not_read">Could not be turned into text</string>
+    <string name="speech_again">Try again</string>
+    <string name="speech_nothing">Nothing was heard</string>
+    <string name="speech_failed">The phone\'s speech service stopped working</string>
+    <string name="speech_not_set_up">The phone\'s speech service is not ready. Open it and check its setup.</string>
+    <string name="mic_busy">The microphone is in use</string>
+    <string name="mic_denied">Apofis may not use the microphone. Allow it in Android\'s settings for this app.</string>
+    <string name="settings_speech">Speech</string>
+    <string name="speech_title">Speech to text</string>
+    <string name="speech_hermes" translatable="false">Hermes</string>
+    <string name="speech_hermes_note">Your server turns it into text</string>
+    <string name="speech_phone">This phone</string>
+    <string name="speech_phone_named">This phone, %1$s</string>
+    <string name="speech_phone_note">The words show while you speak</string>
+    <string name="speech_phone_note_named">%1$s shows the words while you speak</string>
+    <string name="speech_phone_none">No speech service on this phone</string>
+    <string name="speech_not_chosen">Not chosen yet</string>
+    <string name="speech_none">Not available</string>
+    <string name="speech_about">This phone uses the speech service you chose in Android.</string>
+    <string name="speech_server_unknown">Your server has not answered yet</string>
+    <string name="speech_server_off">Speech to text is off on your server</string>
+    <string name="speech_addon_old">Needs a newer add-on on your server</string>
+    <string name="speech_addon_needed">Needs the add-on on your server</string>
+    <string name="speech_addon_not_working">The add-on does not work with this Hermes or this app</string>
 </resources>

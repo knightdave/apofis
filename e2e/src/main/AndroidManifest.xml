@@ -2,6 +2,8 @@
 <!-- The tests read the server's record through the Hermes API (plain HTTP over adb reverse). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android demands it of a speech service (FakeSpeech.kt) as of the app that uses it. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Package visibility: the tests read the app's string resources and send it UnifiedPush broadcasts. -->
     <queries>
         <package android:name="pl.rycerz.apofis" />
@@ -17,6 +19,14 @@
                 <action android:name="org.unifiedpush.android.distributor.UNREGISTER" />
             </intent-filter>
         </receiver>
+        <!-- A speech service (FakeSpeech.kt), chosen in Android's settings only by the test that speaks. -->
+        <service
+            android:name=".FakeSpeech"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+            </intent-filter>
+        </service>
         <!-- The share fixtures (FixtureImageProvider.kt): not exported, read by the app only through the URI grant of
              the share intent. Only this test APK has it; no app manifest names it. -->
         <provider

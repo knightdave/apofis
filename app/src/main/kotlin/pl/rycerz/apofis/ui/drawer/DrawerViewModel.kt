@@ -489,6 +489,7 @@ class DrawerViewModel(
     private suspend fun openBlank(): String =
         repo.reuseOrCreate(::taken).also {
             check(connection.isOpen) { "closed" }
+            composer.setNote(it, null) // a reused one may still show what went wrong in it before
             selectedFlow.value = it
         }
 

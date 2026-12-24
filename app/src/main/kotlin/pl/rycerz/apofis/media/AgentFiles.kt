@@ -48,6 +48,9 @@ class AgentFiles(
     private val now: () -> Long = SystemClock::elapsedRealtime,
 ) {
     val status = MutableStateFlow(AddonStatus.CHECKING)
+
+    /** As the add-on last said; an answer that never came changes nothing. */
+    val speech = MutableStateFlow(ServerSpeech.UNKNOWN)
     @Volatile private var limits: AddonLimits? = null
     @Volatile private var settledAt = 0L
     @Volatile private var pinging = false
@@ -71,6 +74,7 @@ class AgentFiles(
         scope.launch {
             val answer = api.mediaPing()
             limits = answer.limits
+            answer.speech?.let { speech.value = it }
             settledAt = now()
             pinging = false
             status.value = answer.status

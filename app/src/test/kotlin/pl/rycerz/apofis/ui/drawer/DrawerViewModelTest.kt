@@ -18,6 +18,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.launch
 import pl.rycerz.apofis.chat.Composer
+import pl.rycerz.apofis.chat.NoteKind
+import pl.rycerz.apofis.chat.ComposerNote
 import pl.rycerz.apofis.api.fixture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -305,6 +307,9 @@ class DrawerViewModelTest {
         val vm = vm()
         val first = vm.selected.await { it != null }!! // no chats: a new local one is opened
         assertEquals(first, vm.onNewChat())
+        connected.composer.setNote(first, ComposerNote(NoteKind.SPEECH_NOTHING))
+        assertEquals("a note alone holds nothing", first, vm.onNewChat())
+        assertNull("the old note", connected.composer.current(first).note)
 
         connected.composer.edit(first, "half a thought")
         val second = vm.onNewChat()

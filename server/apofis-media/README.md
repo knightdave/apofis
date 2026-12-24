@@ -1,19 +1,22 @@
 # apofis-media
 
-A Hermes plugin that lets the Apofis app show the pictures the agent saves and names in a reply. Without it the app shows such a picture as a file tile with "Copy file path".
+A Hermes plugin that lets the Apofis app show the pictures the agent saves and names in a reply, and lets Hermes turn a message you speak into text. Without it the app shows such a picture as a file tile with "Copy file path", and only a speech service on the phone can turn speech into text.
 
 ## What it does
 
-It adds two routes to the Hermes API server, under the API key the app already uses:
+It adds three routes to the Hermes API server, under the API key the app already uses:
 
-- `GET /apofis-media/v1/ping` says whether the plugin is ready, with its protocol version and limits.
+- `GET /apofis-media/v1/ping` says whether the plugin is ready, with its protocol version and limits, and whether speech to text is on.
 - `POST /apofis-media/v1/file` takes `{"path": "<absolute path>"}` and answers the bytes of that picture.
+- `POST /apofis-media/v1/transcribe` takes a recording (Ogg) as its body and answers `{"text": "<its words>"}`, empty when it heard none.
 
 ## What installing it means
 
 > Installing this add-on lets anyone with this server's API key fetch files by path from this profile's `cache/generated/images/` and `cache/images/` folders, even files never mentioned in a chat. The second folder can contain received pictures. The read happens on the gateway host, even with a Docker terminal. It needs no model turn or tool approval and adds no chat transcript entry. Hermes must allow the path. The add-on returns at most 10 MiB from a regular file with a supported picture name and a PNG, JPEG, GIF or WebP signature. It does not sanitize the bytes, prove who made the file, or return a snapshot from the time of the reply. Files elsewhere are not served. Treat the key as an owner credential and keep private pictures out of these delivery folders if other clients hold that key.
 
 A link or hard link that resolves into one of these folders is served like any file there. A folder that is itself a link serves nothing.
+
+A recording goes through Hermes's own speech to text, with the provider and settings of `stt` in your `config.yaml`, as a voice message from any other program would. If that provider is an online one, the recording goes there. It lies in the temporary folder of the gateway host only while it is turned into text, readable by the gateway's account alone.
 
 ## Requirements
 
@@ -25,7 +28,7 @@ A link or hard link that resolves into one of these folders is served like any f
 
 On the gateway host, as the account the gateway runs as and with the gateway's `HERMES_HOME`:
 
-1. In the app, open Settings, Pictures. When it says "Add-on needed", copy the command it shows. It has this form, with the commit of the app's release:
+1. In the app, open Settings, Pictures. When it says "Add-on needed", copy the command it shows (Speech to text shows it too, also for an update). It has this form, with the commit of the app's release:
 
    ```sh
    hermes plugins install knightdave/apofis/server/apofis-media --ref <commit> --enable
@@ -43,32 +46,34 @@ On the gateway host, as the account the gateway runs as and with the gateway's `
 
 ## Check
 
-In the app, Settings, Pictures, tap Check again: it says Ready. Then check that both routes refuse a request without the key (use your API server's port):
+In the app, Settings, Pictures, tap Check again: it says Ready. In Speech to text, Hermes can be chosen. Then check that the routes refuse a request without the key (use your API server's port):
 
 ```sh
 B=http://127.0.0.1:8642/apofis-media/v1
 curl -s -o /dev/null -w '%{http_code}\n' "$B/ping"
 curl -s -o /dev/null -w '%{http_code}\n' -H 'Content-Type: application/json' -d '{"path":"/x.png"}' "$B/file"
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Content-Type: audio/ogg' -d 'x' "$B/transcribe"
 ```
 
 Each prints `401`. A `404` means the route is not there: the plugin is not installed, or the gateway was not restarted. If the app does not say Ready, look for the last `apofis-media:` line in `logs/gateway.log`.
 
 ## Update and remove
 
-An installed add-on keeps working with newer releases of the app while the app says Ready. To update it, remove it and install again as above:
+An installed add-on keeps working with newer releases of the app while the app says Ready. To update it, remove it and install again as above, then restart the gateway:
 
 ```sh
 hermes plugins remove apofis-media
 ```
 
-To remove it for good, run the same command and then `hermes gateway restart`. The app then shows pictures that are not on the phone yet as file tiles again; fetched pictures stay on the phone.
+To remove it for good, run the same command and then `hermes gateway restart`. The app then shows pictures that are not on the phone yet as file tiles again; fetched pictures stay on the phone. Version 1.1.0 added speech to text.
 
 ## Limits
 
 - PNG, JPEG, GIF and WebP, by name and by signature, at most 10 MiB each.
 - A request body of at most 8 KiB and a path of at most 1024 characters.
 - Two files are read at a time; further requests wait.
-- The plugin logs only `apofis-media: ready` or `apofis-media: not ready (<reason>)`, never a path or a key. Hermes itself may log a requested path, for example with a Docker terminal.
+- A recording of at most 2 MiB (the app stops at three minutes, about 0.5 MB), one at a time: a local speech model can take gigabytes of memory.
+- The plugin logs only `apofis-media: ready` or `apofis-media: not ready (<reason>)`, never a path, a key or a word that was spoken. Hermes itself may log a requested path, for example with a Docker terminal, and that it transcribed a file.
 - No answer repeats anything from the request.
 
 ## Development

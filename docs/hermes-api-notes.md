@@ -391,10 +391,10 @@ private server running 1.0.6.
 - **Which chats wake the phone.** The session of the event itself must be a visible `api_server` session
   with no reserved id prefix.
 
-## Picture add-on
+## Picture and speech add-on
 
-`server/apofis-media` adds `GET /apofis-media/v1/ping` and `POST /apofis-media/v1/file` to the API server, under the
-same key. What it serves and its limits are in [its README](../server/apofis-media/README.md), the request checks and the
+`server/apofis-media` adds `GET /apofis-media/v1/ping`, `POST /apofis-media/v1/file` and `POST /apofis-media/v1/transcribe`
+to the API server, under the same key. What it serves and its limits are in [its README](../server/apofis-media/README.md), the request checks and the
 error codes in `media_core.py` there. Read from source; a live server has also loaded it and reported ready. The routes exist only
 after it is installed and enabled and the gateway was restarted once. They are top-level routes with no `/p/<profile>`
 twin, and a proxy must forward `/apofis-media/`.
@@ -407,3 +407,10 @@ framework's plain 404. A `/p/<profile>/apofis-media/...` path goes to Hermes's p
 `app/src/main/kotlin/pl/rycerz/apofis/media/AddonStatus.kt`; the plugin declares `PROTOCOL = 1` in
 `server/apofis-media/media_core.py`. A change the app cannot ignore, such as a route, a field's meaning or the fence,
 raises the protocol. Added fields keep it because the app ignores unknown fields.
+
+Speech: the API server itself has no route for it. `/v1/runs` refuses audio, and `/api/audio/transcribe` belongs to the web
+dashboard, a server with its own login. Inside Hermes the plugin service `ctx.media` (documented in its plugin guide)
+has `settings().transcription_enabled` and `transcribe(path)`, which use the `stt` settings of the profile. It raises
+`ValueError` for every failure, and often for silence too: "empty transcript" from an online provider, "produced no stdout"
+or the command's own words from a `type: command` one; only the built-in local one gives an empty text. The add-on takes
+them all for an empty text. The ping's `speech` is `true` or `false`; an add-on without that field cannot do it yet.

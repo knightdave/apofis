@@ -4,11 +4,14 @@ import android.Manifest
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Looper
+import android.speech.SpeechRecognizer
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.testing.WorkManagerTestInitHelper
+import java.time.Duration
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -24,10 +27,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSpeechRecognizer
 import pl.rycerz.apofis.db.AppDatabase
 import pl.rycerz.apofis.db.SessionEntity
 import pl.rycerz.apofis.notify.Notice
 import pl.rycerz.apofis.notify.chatUri
+import pl.rycerz.apofis.speech.SpeechPhase
+import pl.rycerz.apofis.speech.SpeechWay
 
 private const val CHAT = "apofis-b"
 
@@ -99,6 +105,28 @@ class IntentGateTest {
         )) {
             assertFalse(intent.toString(), gate(intent, fresh = true, app.packageName))
         }
+    }
+
+    @Test
+    fun leavingTheAppEndsARecordingAndTurningThePhoneDoesNot() {
+        activity = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val idle = { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1)) }
+        app.container.speech.start(CHAT, SpeechWay.PHONE)
+        idle()
+        val service = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+        service.triggerOnPartialResults(Bundle().apply { putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf("Clean the disk")) })
+        activity!!.configurationChange(Configuration(app.resources.configuration).apply { orientation = Configuration.ORIENTATION_LANDSCAPE })
+        idle()
+        service.triggerOnEndOfSegmentedSession() // the service ends by itself: listening goes on
+        idle()
+        assertEquals(SpeechPhase.LISTENING, app.container.composer.current(CHAT).speech?.phase)
+        activity!!.pause().stop()
+        idle()
+        service.triggerOnEndOfSegmentedSession()
+        idle()
+        assertEquals(SpeechPhase.STOPPED, app.container.composer.current(CHAT).speech?.phase)
+        activity!!.destroy()
+        activity = null
     }
 
     @Test

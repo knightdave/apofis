@@ -1,5 +1,6 @@
 package pl.rycerz.apofis.api
 
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -25,6 +26,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import pl.rycerz.apofis.images.ImageFormat
@@ -34,6 +36,7 @@ import pl.rycerz.apofis.images.sniff
 import pl.rycerz.apofis.media.APP_PROTOCOL
 import pl.rycerz.apofis.media.AddonLimits
 import pl.rycerz.apofis.media.AddonStatus
+import pl.rycerz.apofis.media.ServerSpeech
 
 /**
  * Client for the Hermes Agent API server. [baseUrl] may carry a path prefix.
@@ -188,7 +191,7 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
     suspend fun mediaPing(): MediaPing = try {
         exchange(request(url("apofis-media/v1/ping")).build(), checked = false) { response ->
             when {
-                response.code == 404 || response.code == 405 -> MediaPing(AddonStatus.NEEDED, null)
+                response.code == 404 || response.code == 405 -> MediaPing(AddonStatus.NEEDED, null, ServerSpeech.ADDON_NEEDED)
                 response.code != 200 -> MediaPing(AddonStatus.ERROR, null)
                 else -> pingOf(response.bytesAtMost(BODY_MAX))
             }
@@ -222,6 +225,15 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
                 )
             }
         }
+
+    /**
+     * The words of [recording] (Ogg), empty when none were heard. The add-on turns it into text with the server's own
+     * settings, one recording at a time, so the answer may take a while. A missing route is [ApiError.NotFound].
+     */
+    suspend fun transcribe(recording: File): String {
+        val request = request(url("apofis-media/v1/transcribe")).post(recording.asRequestBody(OGG)).build()
+        return exchange(request, seconds = SPEECH_SECONDS) { decode<Spoken>(it) }.text
+    }
 
     private suspend fun control(url: HttpUrl, body: JsonObjectBuilder.() -> Unit) {
         exchange(post(url, jsonBody(body))) { }
@@ -263,12 +275,17 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
         val text = body.decodeToString()
         val head = json.decodeFromString<PingHead>(text)
         if (head.name != "apofis-media") return MediaPing(AddonStatus.ERROR, null)
-        if (head.protocol > APP_PROTOCOL) return MediaPing(AddonStatus.APP_OLD, null)
+        if (head.protocol > APP_PROTOCOL) return MediaPing(AddonStatus.APP_OLD, null, ServerSpeech.NOT_WORKING)
         val offer = json.decodeFromString<PingOffer>(text)
+        val speech = when (offer.speech) {
+            null -> ServerSpeech.ADDON_OLD
+            true -> ServerSpeech.READY
+            false -> ServerSpeech.OFF
+        }
         return when {
-            head.protocol != APP_PROTOCOL.toLong() || !offer.ready -> MediaPing(AddonStatus.NOT_READY, null)
+            head.protocol != APP_PROTOCOL.toLong() || !offer.ready -> MediaPing(AddonStatus.NOT_READY, null, ServerSpeech.NOT_WORKING)
             offer.maxBytes <= 0 -> MediaPing(AddonStatus.ERROR, null)
-            else -> MediaPing(AddonStatus.READY, AddonLimits(minOf(offer.maxBytes, MAX_PICTURE).toInt(), offer.types.mapNotNull(PICTURE_SUFFIXES::get).toSet()))
+            else -> MediaPing(AddonStatus.READY, AddonLimits(minOf(offer.maxBytes, MAX_PICTURE).toInt(), offer.types.mapNotNull(PICTURE_SUFFIXES::get).toSet()), speech)
         }
     }
 
@@ -293,9 +310,9 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
      * status, not only 2xx.
      */
     private suspend fun <T> exchange(request: Request, stream: Boolean = false, checked: Boolean = true, seconds: Long? = null, onSuccess: suspend (Response) -> T): T = coroutineScope {
-        val call = client.newCall(request)
+        val own = if (seconds == null) client else client.newBuilder().readTimeout(seconds, TimeUnit.SECONDS).callTimeout(seconds, TimeUnit.SECONDS).build()
+        val call = own.newCall(request)
         if (stream) call.timeout().clearTimeout() // an event stream lasts as long as its run
-        if (seconds != null) call.timeout().timeout(seconds, TimeUnit.SECONDS)
         val work = async(Dispatchers.IO) {
             try {
                 call.execute().use { response ->
@@ -341,6 +358,10 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
         }
 
         private val JSON = "application/json".toMediaType()
+        private val OGG = "audio/ogg".toMediaType()
+
+        /** Three minutes of speech on a slow server, behind another recording. */
+        private const val SPEECH_SECONDS = 300L
         private val codeFormat = Regex("[a-z0-9_]{1,64}")
 
         /** Ping bodies and error bodies are read to this many bytes plus one. */
@@ -363,6 +384,7 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
     }
 }
 
-data class MediaPing(val status: AddonStatus, val limits: AddonLimits?)
+/** [speech]: null when there was no answer that tells it. */
+data class MediaPing(val status: AddonStatus, val limits: AddonLimits?, val speech: ServerSpeech? = null)
 
 class MediaFile(val bytes: ByteArray, val format: ImageFormat)

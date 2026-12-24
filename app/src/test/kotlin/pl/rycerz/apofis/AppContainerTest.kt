@@ -2,11 +2,13 @@ package pl.rycerz.apofis
 
 import android.app.Application
 import android.content.Context
+import android.os.Looper
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
+import java.io.File
 import java.security.GeneralSecurityException
 import java.security.MessageDigest
 import java.util.Collections
@@ -42,6 +44,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import pl.rycerz.apofis.api.fixture
 import pl.rycerz.apofis.chat.Composer
 import pl.rycerz.apofis.db.ActiveRunEntity
@@ -51,6 +54,7 @@ import pl.rycerz.apofis.db.PendingSendEntity
 import pl.rycerz.apofis.db.SessionEntity
 import pl.rycerz.apofis.settings.CredentialStore
 import pl.rycerz.apofis.settings.Credentials
+import pl.rycerz.apofis.speech.SpeechWay
 import pl.rycerz.apofis.sync.RetryResult
 import pl.rycerz.apofis.sync.SendWorker
 import pl.rycerz.apofis.sync.withRepositoryLock
@@ -200,6 +204,36 @@ class AppContainerTest {
         assertEquals(emptyList<String>(), db.agentFileDao().digests())
         assertNull(container.imageStore.file(stored))
         assertNull(container.imageStore.file(MessageDigest.getInstance("SHA-256").digest(CHART).joinToString("") { "%02x".format(it) }))
+    }
+
+    /** Nobody watches the chat any more: the container itself asks the server for the words and sends them. */
+    @Test
+    fun aMessageSpokenInAChatThatWasLeftIsSent() = runTest {
+        val server = server { request ->
+            when (request.url.encodedPath) {
+                "/apofis-media/v1/transcribe" -> json("""{"text":"Clean the disk."}""")
+                "/v1/runs" -> json(fixture("run_start.json"), 202)
+                else -> json("", 404)
+            }
+        }
+        container.connect(server.credentials())
+        addSession(CHAT)
+        suspend fun speak(draft: String) {
+            container.composer.edit(CHAT, draft)
+            container.speech.start(CHAT, SpeechWay.HERMES)
+            // The test's recorder writes no file.
+            File(app.cacheDir, "speech/${container.composer.current(CHAT).speech?.id}.ogg").apply { parentFile?.mkdirs() }.writeText("OggS")
+            container.speech.done(CHAT, send = true, run = null)
+            eventually("the words") {
+                shadowOf(Looper.getMainLooper()).idle()
+                container.composer.current(CHAT).let { it.speech == null && !it.sending }
+            }
+        }
+        speak("")
+        assertEquals("Clean the disk.", db.pendingSendDao().rows(CHAT).single().text)
+        speak("/title")
+        assertEquals("a command waits for the user", "/title Clean the disk.", container.composer.current(CHAT).draft)
+        assertEquals(1, db.pendingSendDao().rows(CHAT).size)
     }
 
     @Test

@@ -189,6 +189,7 @@ class ImageSendTest {
                     LocalActivityResultRegistryOwner provides registryOwner,
                     LocalImageStore provides store,
                     LocalThumbCache provides cache,
+                    LocalAnswerClock provides { rule.mainClock.currentTime },
                 ) {
                     list = rememberLazyListState(index)
                     key(ui.sessionKey) { ChatScreen(ui, actions, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY, listState = list) }
@@ -302,6 +303,7 @@ class ImageSendTest {
         val live = LiveReply("run_1", "running", "Working", emptyList(), null, Connection.LIVE)
         host(state(ready(1), ComposerMode.SEND_AFTER, live = live))
         assertEquals(1, count(hasTestTag(SEND_TAG) and hasContentDescription("Send after the current reply")))
+        frames(30) // it takes no tap at the moment it appears
         tap(hasTestTag(STOP_TAG))
         assertEquals(listOf("run_1"), recorder.stops)
         assertEquals(0, recorder.sends)

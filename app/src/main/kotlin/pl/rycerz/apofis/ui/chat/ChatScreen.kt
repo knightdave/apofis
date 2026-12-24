@@ -95,6 +95,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.key
+import androidx.compose.ui.keepScreenOn
 import pl.rycerz.apofis.chat.SendState
 import androidx.compose.runtime.saveable.rememberSaveable
 import pl.rycerz.apofis.chat.Command
@@ -111,6 +112,9 @@ import pl.rycerz.apofis.chat.UnsentText
 import pl.rycerz.apofis.chat.UserMessage
 import java.time.LocalDate
 import java.time.ZoneId
+import pl.rycerz.apofis.speech.SpeechPhase
+import pl.rycerz.apofis.speech.SpeechState
+import pl.rycerz.apofis.ui.settings.SpeechSheet
 import pl.rycerz.apofis.ui.theme.wash
 import pl.rycerz.apofis.ui.image.ImageViewer
 import pl.rycerz.apofis.ui.image.LocalImageOpen
@@ -398,6 +402,7 @@ fun ChatScreen(
     }
     when (val sheet = state.sheet) {
         is ChoiceSheet.Model -> ModelSheet(sheet, state.choice, actions::pickModel, { actions.pickReasoning(it, close = false) }, actions::openModelSheet, actions::closeSheet)
+        ChoiceSheet.Speech -> SpeechSheet(state.ways, actions::pickSpeechWay, actions::closeSheet)
         ChoiceSheet.Reasoning -> ReasoningSheet(state.choice, state.models, { actions.pickReasoning(it) }, actions::closeSheet)
         null -> {}
     }
@@ -425,11 +430,22 @@ private fun ChatBottom(
     val runId = state.live?.runId
     val model = remember(state.choice, state.models) { modelLabel(state.choice, state.models) }
     val scanned = remember(state.draft) { scanPalette(state.draft) } // once per draft, never per streamed update
-    val matches = if (expanded || state.sending || loadFailed) emptyList() else scanned
+    // The bar stays until a spoken message is stored, so its words do not flash up in the field on their way out.
+    val held = remember { arrayOfNulls<Pair<SpeechState, String>>(1) } // not state: the bar drawn last
+    if (state.speech != null) held[0] = state.speech to state.draft else if (!state.sending || state.answer != null) held[0] = null
+    val spoken = held[0]
+    val matches = if (expanded || state.sending || loadFailed || spoken != null) emptyList() else scanned
     val fieldFocus = remember { FocusRequester() } // a row run or filled from a keyboard leaves; the field takes focus
-    // Stop takes the place of Send, and Answer comes with its question: both count from when they appeared.
+    val speak = rememberSpeak(actions)
+    var toField by remember { mutableStateOf(false) } // the spoken words are to be typed on: the field gets the focus once they are there
+    LaunchedEffect(state.speech == null) {
+        if (state.speech != null || !toField) return@LaunchedEffect
+        toField = false
+        if (state.composerNote == null) fieldFocus.requestFocus()
+    }
+    // Stop takes the place of Send or the microphone, and Answer comes with its question: they count from when they appeared.
     val asked = state.answer?.takeIf { mode == ComposerMode.ANSWER }?.question
-    val settled = rememberSettled(mode == ComposerMode.STOP, runId, asked)
+    val settled = rememberSettled(mode == ComposerMode.STOP, runId, asked, spoken == null)
     var focused by remember { mutableStateOf(false) }
     val status = WindowInsets.statusBars
     // In a short band the palette gives way first, then what the composer can spare, then the transcript's 64 dp: those
@@ -536,6 +552,31 @@ private fun ChatBottom(
             onTyping = actions::loadModels,
             low = band < LOW_BAND,
             room = room,
+            onSpeak = if (!state.ways.any) null else {
+                {
+                    onExpandedChange(false)
+                    speak()
+                }
+            },
+            bar = spoken?.let { (speech, draft) ->
+                {
+                    SpeechBar(
+                        speech, draft, actions.speechWave,
+                        onDrop = {
+                            toField = false
+                            actions.onSpeechDrop()
+                        },
+                        onDone = { send ->
+                            toField = !send
+                            if (send) onSent(true) // the message follows once its words are there
+                            actions.onSpeechDone(send, runId)
+                        },
+                        onRetry = actions::onSpeechRetry,
+                        // Not while it waits for the user.
+                        modifier = if (speech.phase == SpeechPhase.LISTENING || speech.phase == SpeechPhase.WORKING) Modifier.keepScreenOn() else Modifier,
+                    )
+                }
+            },
         )
     }
 }
@@ -560,6 +601,11 @@ private fun ComposerNoteLine(note: ComposerNote) = NoteLine(
         NoteKind.FAST_ON -> R.string.fast_on
         NoteKind.FAST_OFF -> R.string.fast_off
         NoteKind.TEMPORARY_NOT_DELETED -> R.string.chat_temporary_not_deleted
+        NoteKind.SPEECH_NOTHING -> R.string.speech_nothing
+        NoteKind.SPEECH_FAILED -> R.string.speech_failed
+        NoteKind.SPEECH_NOT_SET_UP -> R.string.speech_not_set_up
+        NoteKind.MIC_BUSY -> R.string.mic_busy
+        NoteKind.MIC_DENIED -> R.string.mic_denied
     },
     arg = note.arg,
 )
@@ -620,7 +666,7 @@ private fun ConfirmDialog(title: Int, text: Int, quote: String, confirm: Int, di
 }
 
 @Composable
-private fun WashTextButton(label: Int, onClick: () -> Unit, enabled: Boolean = true) {
+internal fun WashTextButton(label: Int, onClick: () -> Unit, enabled: Boolean = true) {
     val source = remember { MutableInteractionSource() }
     TextButton(onClick = onClick, Modifier.wash(source, ButtonDefaults.textShape), enabled = enabled, interactionSource = source) { Text(stringResource(label)) }
 }

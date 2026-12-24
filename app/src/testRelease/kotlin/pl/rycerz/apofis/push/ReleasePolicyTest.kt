@@ -57,12 +57,12 @@ class ReleasePolicyTest {
             assertFalse(absent, absent in manifest)
         }
         // The shipping release manifest (the unit-test one adds the test libraries' permissions) asks for exactly these: the
-        // network (ACCESS_LOCAL_NETWORK for servers at home, on Android 17), notifications, what WorkManager needs to send
-        // queued messages, and AndroidX's own receiver permission.
+        // network (ACCESS_LOCAL_NETWORK for servers at home, on Android 17), notifications, the microphone for spoken messages,
+        // what WorkManager needs to send queued messages, and AndroidX's own receiver permission.
         val shipping = File("build/intermediates/merged_manifests/release/processReleaseManifest/AndroidManifest.xml").readText()
         val permissions = Regex("""<uses-permission[^>]*android:name="([^"]+)"""").findAll(shipping).map { it.groupValues[1] }.toSet()
         assertEquals(
-            setOf("android.permission.INTERNET", "android.permission.ACCESS_LOCAL_NETWORK", "android.permission.POST_NOTIFICATIONS",
+            setOf("android.permission.INTERNET", "android.permission.ACCESS_LOCAL_NETWORK", "android.permission.POST_NOTIFICATIONS", "android.permission.RECORD_AUDIO",
                 "android.permission.WAKE_LOCK", "android.permission.ACCESS_NETWORK_STATE", "android.permission.RECEIVE_BOOT_COMPLETED",
                 "pl.rycerz.apofis.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"),
             permissions,

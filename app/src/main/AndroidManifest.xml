@@ -8,12 +8,18 @@
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- Android 13+: needed to show the "reply finished" and "needs your answer" notifications; asked once, at the first send. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Speaking a message; asked for at the first tap on the microphone. Nothing listens while the app is not on the screen. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- No foreground service by design: the app must never call setForeground or use long-running workers. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" tools:node="remove" />
 
-    <!-- The only distributor the app uses (PushRegistrar picks it by package, no chooser). -->
     <queries>
+        <!-- The only distributor the app uses (PushRegistrar picks it by package, no chooser). -->
         <package android:name="io.heckel.ntfy" />
+        <!-- Whether the phone has a speech service, and the name of the one chosen in Android. -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
     </queries>
 
     <application

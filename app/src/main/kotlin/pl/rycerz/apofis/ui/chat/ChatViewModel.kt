@@ -59,6 +59,11 @@ import pl.rycerz.apofis.run.LiveReply
 import pl.rycerz.apofis.sync.CancelResult
 import pl.rycerz.apofis.sync.RetryResult
 import pl.rycerz.apofis.sync.cleanTitle
+import pl.rycerz.apofis.media.ServerSpeech
+import pl.rycerz.apofis.speech.Speech
+import pl.rycerz.apofis.speech.SpeechState
+import pl.rycerz.apofis.speech.SpeechWay
+import pl.rycerz.apofis.speech.SpeechWays
 import pl.rycerz.apofis.sync.cutTo
 
 data class ChatUiState(
@@ -88,6 +93,8 @@ data class ChatUiState(
     val images: List<DraftImage> = emptyList(), // the draft's photos, in pick order
     val answer: Answer? = null, // the clarify answer the field shows instead of the draft (see [ComposerMode.ANSWER])
     val readOnly: Boolean = false, // the server takes no message here: there is no message field
+    val speech: SpeechState? = null, // what the user speaks for the draft, in the field's place
+    val ways: SpeechWays = SpeechWays(), // who can turn speech into text; no microphone without any
 )
 
 /** The thinking levels offered: null is the server's default, "none" is Off; the ones every kind of model knows. */
@@ -102,6 +109,7 @@ sealed interface ChoiceSheet {
      */
     data class Model(val options: ModelOptions? = null, val failed: Boolean = false, val used: List<ChatModel> = emptyList(), val id: Any = Any()) : ChoiceSheet
     data object Reasoning : ChoiceSheet
+    data object Speech : ChoiceSheet
 }
 
 /** A request Hermes waits on, by id and execution generation: a new generation is a different request. */
@@ -184,6 +192,19 @@ interface ChatActions {
     /** Plus with ten photos attached: the limit note instead of a picker. */
     fun onImagesLimit() {}
 
+    /** The microphone, once the app may use it: records for the draft, or asks who is to turn speech into text. */
+    fun onSpeak() {}
+    fun onSpeakDenied() {}
+    fun pickSpeechWay(way: SpeechWay) {}
+
+    /** The user has spoken: the words go into the draft and, with [send], out as a tap on Send would ([steerRun] as there). */
+    fun onSpeechDone(send: Boolean, steerRun: String?) {}
+    fun onSpeechRetry() {}
+    fun onSpeechDrop() {}
+
+    /** The voice heard now, see [Speech.wave]. */
+    val speechWave: StateFlow<List<Float>>? get() = null
+
     /** The chat's picture coordinator, provided to the attachment rows. */
     val attachments: Attachments? get() = null
 }
@@ -199,7 +220,9 @@ private data class Local(
     val firstLoad: Boolean = false,
 )
 
-private data class Env(val title: String, val online: Boolean, val rejected: Boolean, val choice: ChatModel, val models: ModelOptions?, val readOnly: Boolean)
+private data class Env(
+    val title: String, val online: Boolean, val rejected: Boolean, val choice: ChatModel, val models: ModelOptions?, val readOnly: Boolean, val ways: SpeechWays = SpeechWays(),
+)
 
 /** One chat. [online] is the device's connectivity (see [onlineFlow]); it defaults to always online for tests. [readOnly]: what is known before the row is read. */
 class ChatViewModel(
@@ -223,17 +246,24 @@ class ChatViewModel(
     private val local = MutableStateFlow(Local())
     private val host = connected.credentials.baseUrl.toHttpUrlOrNull()?.host.orEmpty()
     private val merger = LiveMerger()
+    private val speech = connected.speech
+    private val spoken: (String?) -> Unit = { run -> onSendClick(run, asked = null) } // the words are in the draft: a question that came meanwhile gets no answer of them
 
     private val content = combine(repo.transcript(sessionKey), follower.live(sessionKey)) { t, l -> merger.merge(t, l) to l }
 
-    private val env = combine(repo.session(sessionKey), online.distinctUntilChanged(), follower.credentialsRejected, connected.models) { s, o, r, m ->
-        Env(s?.title.orEmpty(), o, r, s?.choice() ?: ChatModel(), m, s?.readOnly ?: readOnly)
+    private val ways = speech?.ways(connected.agentFiles?.speech ?: flowOf(ServerSpeech.UNKNOWN)) ?: flowOf(SpeechWays())
+
+    private val env = combine(repo.session(sessionKey), online.distinctUntilChanged(), follower.credentialsRejected, connected.models, ways) { s, o, r, m, w ->
+        Env(s?.title.orEmpty(), o, r, s?.choice() ?: ChatModel(), m, s?.readOnly ?: readOnly, w)
     }
 
     val state: StateFlow<ChatUiState> = combine(content, composer.state(sessionKey), env, local, ::chatState).stateIn(
         viewModelScope,
         SharingStarted.Eagerly,
-        chatState(null, composer.current(sessionKey), Env("", online = true, rejected = false, ChatModel(), models = null, readOnly), Local()),
+        chatState(
+            null, composer.current(sessionKey),
+            Env("", online = true, rejected = false, ChatModel(), models = null, readOnly, speech?.waysNow(connected.agentFiles?.speech?.value ?: ServerSpeech.UNKNOWN) ?: SpeechWays()), Local(),
+        ),
     )
 
     /** [content]: the transcript with the live reply, and that run; null before the first read. */
@@ -268,7 +298,7 @@ class ChatViewModel(
                 d.isBlank() -> ComposerMode.STOP
                 else -> ComposerMode.STEER // a draft of text and only failed photos: the failed ones leave with it
             },
-            draft = a?.text ?: d,
+            draft = if (c.speech != null) d else a?.text ?: d, // what is spoken goes to the draft, also while a question waits
             host = host,
             live = live,
             liveItem = liveItem,
@@ -287,6 +317,8 @@ class ChatViewModel(
             images = if (a != null) emptyList() else c.images,
             answer = a,
             readOnly = e.readOnly,
+            speech = c.speech,
+            ways = e.ways,
         )
     }
 
@@ -295,6 +327,7 @@ class ChatViewModel(
     private val opens = Channel<Unit>(Channel.CONFLATED) // one load at a time, and one more when asked meanwhile
 
     init {
+        speech?.shown(sessionKey, spoken)
         viewModelScope.launch { for (open in opens) report(::load) }
         // One check now, again whenever the chat turns stale, and again after every completed session refresh (on return
         // to the foreground, from the drawer, after a run): a chat still stale after a failed fetch is fetched then.
@@ -313,6 +346,42 @@ class ChatViewModel(
             val sending = composer.state(sessionKey).map { it.sending }.distinctUntilChanged()
             combine(asked, sending, ::Pair).collect { composer.showQuestion(sessionKey, follower.live(sessionKey).value.question()) { connected.isOpen } }
         }
+    }
+
+    override fun onCleared() {
+        speech?.left(sessionKey, spoken)
+    }
+
+    override val speechWave get() = speech?.wave
+
+    override fun onSpeak() {
+        val way = state.value.ways.next
+        if (way != null) {
+            speech?.start(sessionKey, way)
+        } else {
+            connected.agentFiles?.check() // the add-on may have been installed since
+            local.update { it.copy(sheet = ChoiceSheet.Speech) }
+        }
+    }
+
+    override fun onSpeakDenied() = composer.setNote(sessionKey, ComposerNote(NoteKind.MIC_DENIED))
+
+    override fun pickSpeechWay(way: SpeechWay) {
+        closeSheet()
+        speech?.choose(way)
+        speech?.start(sessionKey, way)
+    }
+
+    override fun onSpeechDone(send: Boolean, steerRun: String?) {
+        speech?.done(sessionKey, send, steerRun)
+    }
+
+    override fun onSpeechRetry() {
+        speech?.retry(sessionKey)
+    }
+
+    override fun onSpeechDrop() {
+        speech?.drop(sessionKey)
     }
 
     private fun LiveReply?.question(): Question? =

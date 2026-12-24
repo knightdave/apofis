@@ -6,6 +6,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.ensureActive
@@ -14,6 +15,8 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import pl.rycerz.apofis.images.ImageLimits
 import pl.rycerz.apofis.run.AnswerResult
+import pl.rycerz.apofis.speech.SpeechState
+import pl.rycerz.apofis.speech.SpeechWay
 import pl.rycerz.apofis.sync.SendTooLarge
 
 /**
@@ -21,7 +24,8 @@ import pl.rycerz.apofis.sync.SendTooLarge
  * with [images], its photos in pick order. While [sending], what the field shows is being stored or posted and takes no
  * edit. [unsent] is text a send could not store, or an answer whose question went, shown apart until the user puts it
  * back or discards it. [note] is the newest note of this chat. [answered]: the question whose answer was taken or
- * refused; it gets no new answer while the live run still reports it.
+ * refused; it gets no new answer while the live run still reports it. [speech]: what the user speaks for the draft; it
+ * takes the field's place until its text is there.
  */
 data class ComposerState(
     val draft: String = "",
@@ -31,6 +35,7 @@ data class ComposerState(
     val note: ComposerNote? = null,
     val answer: Answer? = null,
     val answered: Question? = null,
+    val speech: SpeechState? = null,
 )
 
 /** A clarify question of a run, by its ids: a new execution generation is a different question. */
@@ -57,7 +62,7 @@ data class ComposerNote(val kind: NoteKind, val arg: String? = null)
 enum class NoteKind {
     REMOVED_MAY_HAVE_SENT, CANCEL_TOO_LATE, IMAGE_FAILED, IMAGES_LIMIT, IMAGES_TOO_LARGE, SHARE_TOO_MANY, SHARE_IMAGES_FAILED,
     SHARE_TEXT_CUT, CMD_UNKNOWN, CMD_NO_TEXT, CMD_NOTHING_RUNNING, CMD_NEEDS_TEXT, CMD_STEER_NO_IMAGES, CMD_TITLE_REFUSED, FAST_ON,
-    FAST_OFF, TEMPORARY_NOT_DELETED,
+    FAST_OFF, TEMPORARY_NOT_DELETED, SPEECH_NOTHING, SPEECH_FAILED, SPEECH_NOT_SET_UP, MIC_BUSY, MIC_DENIED,
 }
 
 /** Given to a send's store: [stored] says the text is durably accepted, so the field may empty now. */
@@ -79,10 +84,12 @@ class Composer(private val scope: CoroutineScope) {
 
     fun current(sessionKey: String): ComposerState = chats.value[sessionKey] ?: ComposerState()
 
-    /** Chats that hold something: New chat never reuses one, the drawer never leaves one out. */
-    val protectedKeys: Flow<Set<String>> = chats.map { it.keys }.distinctUntilChanged()
+    /** Chats that hold something, more than a note: New chat never reuses one, the drawer never leaves one out. */
+    val protectedKeys: Flow<Set<String>> = chats.map { all -> all.filterValues { it.holds() }.keys }.distinctUntilChanged()
 
-    fun isProtected(sessionKey: String): Boolean = sessionKey in chats.value
+    fun isProtected(sessionKey: String): Boolean = current(sessionKey).holds()
+
+    private fun ComposerState.holds() = copy(note = null) != ComposerState()
 
     /** A user edit of the field, made on the text [was]: dropped when the field holds another text by now. */
     fun edit(sessionKey: String, was: String, text: String) = change(sessionKey) { s ->
@@ -158,7 +165,7 @@ class Composer(private val scope: CoroutineScope) {
             val photos = if (s.answer == null) s.images else emptyList()
             val ready = photos.count { it.digest != null }
             when {
-                s.sending || photos.any { it.processing } -> s
+                s.sending || s.speech != null || photos.any { it.processing } -> s
                 // More photos than one message may carry (put back onto a draft): refused until some are removed.
                 ready > ImageLimits.MAX_IMAGES -> s.copy(note = ComposerNote(NoteKind.IMAGES_LIMIT))
                 (s.answer?.text ?: s.draft).isBlank() && ready == 0 -> s
@@ -235,6 +242,46 @@ class Composer(private val scope: CoroutineScope) {
     fun removeImage(sessionKey: String, id: Long) =
         change(sessionKey) { s -> if (s.sending) s else s.copy(images = s.images.filterNot { it.id == id }) }
 
+    /** Speech begins in the chat; its id, or null while the chat is sending or has speech already. */
+    fun startSpeech(sessionKey: String, way: SpeechWay): Long? {
+        var id: Long? = null
+        change(sessionKey) { s ->
+            id = if (s.sending || s.speech != null) null else ids.incrementAndGet()
+            id?.let { s.copy(speech = SpeechState(it, way), note = null) } ?: s
+        }
+        return id
+    }
+
+    /** Changes the speech [id], under whichever chat holds it; speech that is over is left alone. */
+    fun setSpeech(id: Long, f: (SpeechState) -> SpeechState) {
+        changeSpeech(id) { s, speech -> s.copy(speech = f(speech)) }
+    }
+
+    /** The speech [id] is over: [text] goes behind the draft, [note] says what went wrong. The chat that held it, or null. */
+    fun endSpeech(id: Long, text: String = "", note: NoteKind? = null): String? =
+        changeSpeech(id) { s, _ -> s.copy(speech = null, draft = joinWords(s.draft, text), note = note?.let(::ComposerNote) ?: s.note) }
+
+    /** Whether the speech [id] is still on its way: not once its text is in the draft, it was thrown away or its chat is gone. */
+    fun hasSpeech(id: Long): Flow<Boolean> = chats.map { all -> all.values.any { it.speech?.id == id } }.distinctUntilChanged()
+
+    /**
+     * Waits until no photo beside the speech [id] is still being prepared: a message waits for its photos. False when one
+     * of [unseen] failed, those that were still being prepared when the user sent it.
+     */
+    suspend fun awaitPhotos(id: Long, unseen: Set<Long>): Boolean {
+        fun photos(all: Map<String, ComposerState>) = all.values.firstOrNull { it.speech?.id == id }?.images.orEmpty()
+        return photos(chats.first { all -> photos(all).none { it.processing } }).none { it.failed && it.id in unseen }
+    }
+
+    private fun changeSpeech(id: Long, f: (ComposerState, SpeechState) -> ComposerState): String? {
+        var key: String? = null
+        chats.update { all ->
+            val (k, held) = all.entries.firstOrNull { it.value.speech?.id == id }.also { key = it?.key } ?: return@update all
+            all.with(k) { s -> f(s, checkNotNull(held.speech)) }
+        }
+        return key
+    }
+
     fun setNote(sessionKey: String, note: ComposerNote?) = change(sessionKey) { it.copy(note = note) }
 
     /** Every digest the composer still needs: ready draft photos and unsent photos of every chat. */
@@ -292,3 +339,7 @@ class Composer(private val scope: CoroutineScope) {
         return if (next == ComposerState()) this - sessionKey else this + (sessionKey to next)
     }
 }
+
+/** [more] behind [words], a space between them unless one is empty or white space is there already. */
+internal fun joinWords(words: String, more: String): String =
+    if (words.isEmpty() || more.isEmpty() || words.last().isWhitespace()) words + more else "$words $more"

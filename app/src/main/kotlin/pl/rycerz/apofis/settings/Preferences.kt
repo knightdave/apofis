@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import pl.rycerz.apofis.speech.SpeechWay
 import kotlin.math.roundToInt
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
@@ -28,6 +29,7 @@ class Preferences(context: Context) {
     private val vibrate = MutableStateFlow(prefs.getBoolean(HAPTICS, true))
     private val enter = MutableStateFlow(prefs.getBoolean(ENTER_TO_SEND, false))
     private val frosted = MutableStateFlow(prefs.getBoolean(BLUR, false))
+    private val speech = MutableStateFlow(prefs.getString(SPEECH_WAY, null)?.let { s -> SpeechWay.entries.firstOrNull { it.name == s } })
     private val fontScale = MutableStateFlow(chatFontScaleStep(prefs.getFloat(CHAT_FONT_SCALE, 1f)))
 
     // StateFlows so the first frame already has the stored theme.
@@ -38,12 +40,14 @@ class Preferences(context: Context) {
     val enterToSend: StateFlow<Boolean> = enter // Return sends instead of starting a new line
     val blur: StateFlow<Boolean> = frosted // frosted glass behind the composer and the scroll button
     val chatFontScale: StateFlow<Float> = fontScale // the message list's text size
+    val speechWay: StateFlow<SpeechWay?> = speech // who turns speech into text; null until the user chose
 
     fun setThemeMode(value: ThemeMode) = write(mode, value) { putString(THEME_MODE, value.name) }
     fun setDynamicColor(value: Boolean) = write(dynamic, value) { putBoolean(DYNAMIC_COLOR, value) }
     fun setPureBlack(value: Boolean) = write(black, value) { putBoolean(PURE_BLACK, value) }
     fun setHaptics(value: Boolean) = write(vibrate, value) { putBoolean(HAPTICS, value) }
     fun setEnterToSend(value: Boolean) = write(enter, value) { putBoolean(ENTER_TO_SEND, value) }
+    fun setSpeechWay(value: SpeechWay) = write(speech, value) { putString(SPEECH_WAY, value.name) }
     fun setBlur(value: Boolean) = write(frosted, value) { putBoolean(BLUR, value) }
     fun setChatFontScale(value: Float) = chatFontScaleStep(value).let { write(fontScale, it) { putFloat(CHAT_FONT_SCALE, it) } }
 
@@ -66,6 +70,7 @@ class Preferences(context: Context) {
         const val ENTER_TO_SEND = "enter_to_send"
         const val BLUR = "blur"
         const val CHAT_FONT_SCALE = "chat_font_scale"
+        const val SPEECH_WAY = "speech_way"
         const val LAST_CHAT = "last_chat"
     }
 }

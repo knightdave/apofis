@@ -41,7 +41,10 @@ class MainActivity : ComponentActivity() {
             LifecycleEventObserver { _, event ->
                 when (event) {
                     Lifecycle.Event.ON_START -> container.onStart()
-                    Lifecycle.Event.ON_STOP -> container.onStop()
+                    Lifecycle.Event.ON_STOP -> {
+                        if (!isChangingConfigurations) container.speech.stopListening() // no recording unseen; a turned phone goes on
+                        container.onStop()
+                    }
                     else -> Unit
                 }
             },

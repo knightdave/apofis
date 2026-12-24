@@ -21,7 +21,7 @@ done
 W=$PWD/build/emulator # logs, screenshots, the server's home and the AVD; kept until the next run
 export ANDROID_AVD_HOME=$W/avd
 rm -rf "$W"
-mkdir -p "$W"/{avd,home,tmp,cwd,hermes/agent-hooks}
+mkdir -p "$W"/{avd,home,tmp,cwd,hermes/agent-hooks,hermes/plugins}
 
 pids=()
 start() { setsid "$@" </dev/null & pids+=($!); } # each in its own process group, so its children go with it
@@ -40,11 +40,18 @@ echo "building"
 ./gradlew --console=plain :app:assembleDebug :e2e:assembleDebug >"$W/build.log" 2>&1 || { tail -40 "$W/build.log"; die "the build ($W/build.log)"; }
 trap cleanup EXIT
 
-# The server: its own home, database and random key, a scripted model, the real push hook against a fake ntfy, and
-# outside connections sent to a closed port.
+# The server: its own home, database and random key, a scripted model, the real add-on, the real push hook against a fake
+# ntfy, and outside connections sent to a closed port.
 key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 printf 'API_SERVER_KEY=%s\nAPI_SERVER_HOST=127.0.0.1\nAPI_SERVER_PORT=%s\n' "$key" "$HERMES_PORT" >"$W/hermes/.env"
 cp server/apofis-push/apofis_push.py "$W/hermes/agent-hooks/"
+cp -r server/apofis-media "$W/hermes/plugins/"
+# Hears the same words in every recording, but only in an Ogg file with sound in it.
+cat >"$W/stt.sh" <<'EOF'
+#!/bin/sh
+[ "$(head -c 4 "$1")" = OggS ] && [ "$(wc -c <"$1")" -gt 1000 ] && printf 'Reply with exactly: apofis-e2e-9' >"$2"
+EOF
+chmod +x "$W/stt.sh"
 hook="$PY -I $W/hermes/agent-hooks/apofis_push.py hook --allow-http-origin http://127.0.0.1:$NTFY_PORT"
 cat >"$W/hermes/config.yaml" <<EOF
 model: {default: stand-in-a, provider: standin}
@@ -63,6 +70,12 @@ providers:
 platform_toolsets:
   api_server: [terminal]
 terminal: {backend: local, cwd: $W/cwd}
+plugins: {enabled: [apofis-media]}
+stt:
+  enabled: true
+  provider: standin
+  providers:
+    standin: {type: command, command: "$W/stt.sh {input_path} {output_path}", format: txt}
 hooks:
 EOF
 approvals=()

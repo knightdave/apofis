@@ -72,5 +72,14 @@ class AnswerGuardTest {
         tick(400)
         rule.onNode(hasTestTag(STOP_TAG)).performClick()
         assertEquals(listOf("run_1"), stops)
+        // Beside Send it stands where the microphone was, or the check that ended a recording.
+        ui = ui.copy(composer = ComposerMode.STEER, draft = "Also this")
+        tick()
+        tick(100)
+        rule.onNode(hasTestTag(STOP_TAG)).performClick()
+        assertEquals(1, stops.size)
+        tick(400)
+        rule.onNode(hasTestTag(STOP_TAG)).performClick()
+        assertEquals(2, stops.size)
     }
 }
