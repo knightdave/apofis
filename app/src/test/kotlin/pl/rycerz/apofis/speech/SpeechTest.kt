@@ -155,12 +155,12 @@ class SpeechTest {
     fun thePhonesServiceIsNamedAsTheUserKnowsIt() = runBlocking {
         val packages = shadowOf(app.packageManager)
         assertNull(speech.ways(flowOf(ServerSpeech.UNKNOWN)).first().phone)
-        val service = ComponentName("org.example.parakeetype", "org.example.parakeetype.Service")
+        val service = ComponentName("org.example.dictation", "org.example.dictation.Service")
         packages.installPackage(PackageInfo().apply {
             packageName = service.packageName
             applicationInfo = ApplicationInfo().apply {
                 packageName = service.packageName
-                nonLocalizedLabel = "Parakeetype"
+                nonLocalizedLabel = "Dictation"
             }
         })
         packages.addServiceIfNotPresent(service)
@@ -169,7 +169,7 @@ class SpeechTest {
         assertEquals("a service, but none chosen", "", speech.ways(flowOf(ServerSpeech.UNKNOWN)).first().phone)
         Settings.Secure.putString(app.contentResolver, "voice_recognition_service", service.flattenToShortString())
         speech.look()
-        assertEquals("Parakeetype", speech.ways(flowOf(ServerSpeech.UNKNOWN)).first().phone)
+        assertEquals("Dictation", speech.ways(flowOf(ServerSpeech.UNKNOWN)).first().phone)
     }
 
     @Test
@@ -195,6 +195,7 @@ class SpeechTest {
         idle()
         tell { triggerOnEndOfSegmentedSession() }
         assertEquals(null to NoteKind.SPEECH_NOTHING, state to composer.current(K).note?.kind)
+        assertFalse("an empty chat with this note is still an empty chat", composer.isProtected(K))
         start()
         tell { triggerOnPartialResults(words("so far")) }
         tell { triggerOnError(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) }
@@ -225,6 +226,16 @@ class SpeechTest {
         composer.setImage(photo, "digest")
         idle()
         assertEquals(listOf("shown null What is this?"), sent)
+        // One that fails meanwhile is the user's to decide about: nothing goes out without it unseen.
+        composer.edit(K, "What is this?", "")
+        val broken = composer.addImages(K, 1).single()
+        start()
+        speech.done(K, send = true, run = null)
+        tell { triggerOnResults(words("And this?")) }
+        composer.setImage(broken, null)
+        idle()
+        assertEquals(1, sent.size)
+        assertEquals("And this?" to NoteKind.IMAGE_FAILED, composer.current(K).let { it.draft to it.note?.kind })
     }
 
     @Test
@@ -262,7 +273,7 @@ class SpeechTest {
 
     @Test
     fun aChosenWayIsNeverReplaced() {
-        val both = SpeechWays("Parakeetype", ServerSpeech.READY)
+        val both = SpeechWays("Dictation", ServerSpeech.READY)
         assertNull("both: the user chooses", both.next)
         assertEquals(SpeechWay.PHONE, both.copy(chosen = SpeechWay.PHONE).next)
         assertEquals(SpeechWay.PHONE, both.copy(server = ServerSpeech.OFF).next)

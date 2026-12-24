@@ -37,6 +37,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowSystemClock
 import pl.rycerz.apofis.LocalChat
+import pl.rycerz.apofis.chat.Answer
+import pl.rycerz.apofis.chat.Question
 import pl.rycerz.apofis.chat.UserMessage
 import pl.rycerz.apofis.hostChat
 import pl.rycerz.apofis.media.ServerSpeech
@@ -75,7 +77,7 @@ class SpeechBarTest {
         override fun onSpeechRetry() = did.plusAssign("retry")
         override fun onSpeechDone(send: Boolean, steerRun: String?) = did.plusAssign(if (send) "send" else "check")
     }
-    private var ui by mutableStateOf(ChatUiState("k", "Chat", StatusLine.IDLE, emptyList(), ComposerMode.SEND_DISABLED, "", ways = SpeechWays("Parakeetype", ServerSpeech.READY)))
+    private var ui by mutableStateOf(ChatUiState("k", "Chat", StatusLine.IDLE, emptyList(), ComposerMode.SEND_DISABLED, "", ways = SpeechWays("Dictation", ServerSpeech.READY)))
 
     private fun show() {
         rule.setContent {
@@ -125,6 +127,8 @@ class SpeechBarTest {
         rule.onNodeWithText("No connection").assertExists()
         rule.onNodeWithText("Try again").performClick()
         assertEquals("retry", did.last())
+        put(ui.copy(speech = null, sending = true, answer = Answer(Question("run_1", "q", 1), "")))
+        assertFalse("thrown away while an answer is on its way", there(drop))
     }
 
     @Test

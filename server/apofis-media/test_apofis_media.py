@@ -73,7 +73,7 @@ def load():
 class Media:
     """Hermes's ctx.media: what it was asked, and what it answers."""
 
-    def __init__(self, answer="Hello there.", enabled=True, provider="parakeet"):
+    def __init__(self, answer="Hello there.", enabled=True, provider="own"):
         self.answer, self.heard = answer, []
         self.now = types.SimpleNamespace(transcription_enabled=enabled, transcription_provider=provider)
 

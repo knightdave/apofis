@@ -32,7 +32,7 @@ import pl.rycerz.apofis.ui.theme.ApofisTheme
 class SpeechRowTest {
     @get:Rule val rule = createComposeRule()
 
-    private var ways by mutableStateOf(SpeechWays("Parakeetype", ServerSpeech.READY))
+    private var ways by mutableStateOf(SpeechWays("Dictation", ServerSpeech.READY))
     private val inSheet = hasAnyAncestor(isDialog())
     private val row = hasText("Speech to text") and hasClickAction() and !inSheet
 
@@ -50,9 +50,9 @@ class SpeechRowTest {
             }
         }
         rule.onNode(row).assert(hasText("Not chosen yet")).performClick()
-        option("This phone").assert(hasText("Parakeetype shows the words while you speak")).performClick()
+        option("This phone").assert(hasText("Dictation shows the words while you speak")).performClick()
         rule.waitForIdle()
-        rule.onNode(row).assert(hasText("This phone, Parakeetype")).performClick()
+        rule.onNode(row).assert(hasText("This phone, Dictation")).performClick()
         option("This phone").assertIsSelected()
         option("Hermes").performClick()
         rule.waitForIdle()

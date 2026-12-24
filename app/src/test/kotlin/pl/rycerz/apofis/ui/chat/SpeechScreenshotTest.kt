@@ -58,6 +58,6 @@ class SpeechScreenshotTest {
 
     @Test
     fun speech_sheet() = rule.windowShot("speech_sheet", hasText("Speech to text")) {
-        SpeechSheet(SpeechWays("Parakeetype", ServerSpeech.READY, SpeechWay.PHONE), {}, {})
+        SpeechSheet(SpeechWays("Dictation", ServerSpeech.READY, SpeechWay.PHONE), {}, {})
     }
 }

@@ -84,10 +84,12 @@ class Composer(private val scope: CoroutineScope) {
 
     fun current(sessionKey: String): ComposerState = chats.value[sessionKey] ?: ComposerState()
 
-    /** Chats that hold something: New chat never reuses one, the drawer never leaves one out. */
-    val protectedKeys: Flow<Set<String>> = chats.map { it.keys }.distinctUntilChanged()
+    /** Chats that hold something, more than a note: New chat never reuses one, the drawer never leaves one out. */
+    val protectedKeys: Flow<Set<String>> = chats.map { all -> all.filterValues { it.holds() }.keys }.distinctUntilChanged()
 
-    fun isProtected(sessionKey: String): Boolean = sessionKey in chats.value
+    fun isProtected(sessionKey: String): Boolean = current(sessionKey).holds()
+
+    private fun ComposerState.holds() = copy(note = null) != ComposerState()
 
     /** A user edit of the field, made on the text [was]: dropped when the field holds another text by now. */
     fun edit(sessionKey: String, was: String, text: String) = change(sessionKey) { s ->
@@ -262,9 +264,14 @@ class Composer(private val scope: CoroutineScope) {
     /** Whether the speech [id] is still on its way: not once its text is in the draft, it was thrown away or its chat is gone. */
     fun hasSpeech(id: Long): Flow<Boolean> = chats.map { all -> all.values.any { it.speech?.id == id } }.distinctUntilChanged()
 
-    /** Until no photo beside the speech [id] is still being prepared: a message waits for its photos. */
-    suspend fun awaitPhotos(id: Long) {
-        chats.first { all -> all.values.none { s -> s.speech?.id == id && s.images.any { it.processing } } }
+    /**
+     * Waits until no photo beside the speech [id] is still being prepared: a message waits for its photos. False when one
+     * of them failed meanwhile, which the user has not seen yet.
+     */
+    suspend fun awaitPhotos(id: Long): Boolean {
+        fun photos(all: Map<String, ComposerState>) = all.values.firstOrNull { it.speech?.id == id }?.images.orEmpty()
+        val waited = photos(chats.value).filter { it.processing }.map { it.id }
+        return photos(chats.first { all -> photos(all).none { it.processing } }).none { it.failed && it.id in waited }
     }
 
     private fun changeSpeech(id: Long, f: (ComposerState, SpeechState) -> ComposerState): String? {

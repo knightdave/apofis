@@ -411,5 +411,6 @@ raises the protocol. Added fields keep it because the app ignores unknown fields
 Speech: the API server itself has no route for it. `/v1/runs` refuses audio, and `/api/audio/transcribe` belongs to the web
 dashboard, a server with its own login. Inside Hermes the plugin service `ctx.media` (documented in its plugin guide)
 has `settings().transcription_enabled` and `transcribe(path)`, which use the `stt` settings of the profile. It raises
-`ValueError` for every failure, and for silence too: "empty transcript" from an online provider, "produced no stdout" or the
-command's own words from a `type: command` one; the add-on takes those for an empty text. The ping's `speech` is `true` or `false`; an add-on without that field cannot do it yet.
+`ValueError` for every failure, and often for silence too: "empty transcript" from an online provider, "produced no stdout"
+or the command's own words from a `type: command` one; only the built-in local one gives an empty text. The add-on takes
+them all for an empty text. The ping's `speech` is `true` or `false`; an add-on without that field cannot do it yet.

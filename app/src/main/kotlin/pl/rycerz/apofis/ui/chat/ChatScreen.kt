@@ -432,7 +432,7 @@ private fun ChatBottom(
     val scanned = remember(state.draft) { scanPalette(state.draft) } // once per draft, never per streamed update
     // The bar stays until a spoken message is stored, so its words do not flash up in the field on their way out.
     val held = remember { arrayOfNulls<Pair<SpeechState, String>>(1) } // not state: the bar drawn last
-    if (state.speech != null) held[0] = state.speech to state.draft else if (!state.sending) held[0] = null
+    if (state.speech != null) held[0] = state.speech to state.draft else if (!state.sending || state.answer != null) held[0] = null
     val spoken = held[0]
     val matches = if (expanded || state.sending || loadFailed || spoken != null) emptyList() else scanned
     val fieldFocus = remember { FocusRequester() } // a row run or filled from a keyboard leaves; the field takes focus

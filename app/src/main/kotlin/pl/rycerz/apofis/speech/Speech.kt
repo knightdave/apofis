@@ -202,9 +202,9 @@ class Speech(
                 continue
             }
             val said = text.trim()
-            if (wish.send && said.isNotEmpty()) composer.awaitPhotos(take.id)
+            val out = wish.send && said.isNotEmpty() && composer.awaitPhotos(take.id)
             val key = composer.endSpeech(take.id, said, NoteKind.SPEECH_NOTHING.takeIf { said.isEmpty() })
-            if (key != null && wish.send && said.isNotEmpty()) senders[key]?.invoke(wish.run) ?: send(key, wish.run)
+            if (key != null && out) senders[key]?.invoke(wish.run) ?: send(key, wish.run)
             return
         }
     }
