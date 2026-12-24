@@ -266,12 +266,11 @@ class Composer(private val scope: CoroutineScope) {
 
     /**
      * Waits until no photo beside the speech [id] is still being prepared: a message waits for its photos. False when one
-     * of them failed meanwhile, which the user has not seen yet.
+     * of [unseen] failed, those that were still being prepared when the user sent it.
      */
-    suspend fun awaitPhotos(id: Long): Boolean {
+    suspend fun awaitPhotos(id: Long, unseen: Set<Long>): Boolean {
         fun photos(all: Map<String, ComposerState>) = all.values.firstOrNull { it.speech?.id == id }?.images.orEmpty()
-        val waited = photos(chats.value).filter { it.processing }.map { it.id }
-        return photos(chats.first { all -> photos(all).none { it.processing } }).none { it.failed && it.id in waited }
+        return photos(chats.first { all -> photos(all).none { it.processing } }).none { it.failed && it.id in unseen }
     }
 
     private fun changeSpeech(id: Long, f: (ComposerState, SpeechState) -> ComposerState): String? {

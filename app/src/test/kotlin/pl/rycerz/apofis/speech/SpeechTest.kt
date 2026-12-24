@@ -226,16 +226,19 @@ class SpeechTest {
         composer.setImage(photo, "digest")
         idle()
         assertEquals(listOf("shown null What is this?"), sent)
-        // One that fails meanwhile is the user's to decide about: nothing goes out without it unseen.
-        composer.edit(K, "What is this?", "")
-        val broken = composer.addImages(K, 1).single()
-        start()
-        speech.done(K, send = true, run = null)
-        tell { triggerOnResults(words("And this?")) }
-        composer.setImage(broken, null)
-        idle()
-        assertEquals(1, sent.size)
-        assertEquals("And this?" to NoteKind.IMAGE_FAILED, composer.current(K).let { it.draft to it.note?.kind })
+        // One that fails meanwhile, before the words are there or after: nothing goes out without it unseen.
+        for (first in listOf(true, false)) {
+            composer.edit(K, composer.current(K).draft, "")
+            val broken = composer.addImages(K, 1).single()
+            start()
+            speech.done(K, send = true, run = null)
+            if (first) composer.setImage(broken, null)
+            tell { triggerOnResults(words("And this?")) }
+            composer.setImage(broken, null)
+            idle()
+            assertEquals(1, sent.size)
+            assertEquals("And this?" to NoteKind.IMAGE_FAILED, composer.current(K).let { it.draft to it.note?.kind })
+        }
     }
 
     @Test

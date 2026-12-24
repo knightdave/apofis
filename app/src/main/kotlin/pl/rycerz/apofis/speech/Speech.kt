@@ -87,8 +87,11 @@ class Speech(
         var last: Wish? = null // for another try
     }
 
-    /** What the user wants done with the words: into the draft and, with [send], out (to the running reply [run], if any). */
-    private data class Wish(val send: Boolean, val run: String?)
+    /**
+     * What the user wants done with the words: into the draft and, with [send], out (to the running reply [run], if any).
+     * [photos]: the draft's that were still being prepared then.
+     */
+    private data class Wish(val send: Boolean, val run: String?, val photos: Set<Long>)
 
     private val takes = HashMap<Long, Take>()
     private val senders = HashMap<String, (String?) -> Unit>() // the chats on the screen
@@ -157,7 +160,7 @@ class Speech(
     /** The words are to go into the draft and, with [send], out; [run]: the reply that was running then. */
     fun done(sessionKey: String, send: Boolean, run: String?) {
         val take = takeOf(sessionKey) ?: return
-        if (!take.wish.complete(Wish(send, run))) return
+        if (!take.wish.complete(Wish(send, run, unready(sessionKey)))) return
         composer.setSpeech(take.id) { it.copy(phase = SpeechPhase.WORKING) }
         take.stop.complete(Unit)
     }
@@ -165,8 +168,10 @@ class Speech(
     /** The same again after a failure. */
     fun retry(sessionKey: String) {
         val take = takeOf(sessionKey) ?: return
-        take.last?.let(take.wish::complete)
+        take.last?.let { take.wish.complete(it.copy(photos = unready(sessionKey))) }
     }
+
+    private fun unready(sessionKey: String) = composer.current(sessionKey).images.filter { it.processing }.mapTo(HashSet()) { it.id }
 
     /** Throws the recording away, or stops turning it into text. */
     fun drop(sessionKey: String) {
@@ -202,7 +207,7 @@ class Speech(
                 continue
             }
             val said = text.trim()
-            val out = wish.send && said.isNotEmpty() && composer.awaitPhotos(take.id)
+            val out = wish.send && said.isNotEmpty() && composer.awaitPhotos(take.id, wish.photos)
             val key = composer.endSpeech(take.id, said, NoteKind.SPEECH_NOTHING.takeIf { said.isEmpty() })
             if (key != null && out) senders[key]?.invoke(wish.run) ?: send(key, wish.run)
             return
