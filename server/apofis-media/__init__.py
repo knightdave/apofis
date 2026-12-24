@@ -72,7 +72,10 @@ def _wire(ctx, native, adapter):
         native.router.add_route("POST", FILE, routes.file)
     except Exception:
         return _not_ready("hermes_incompatible")
-    routes.media = getattr(ctx, "media", None)  # Hermes's speech service for plugins
+    try:
+        routes.media = ctx.media  # Hermes's speech service for plugins
+    except Exception:
+        pass  # another Hermes: pictures work without it
     if routes.media is not None:
         native.router.add_route("POST", SPEECH, routes.transcribe)
     routes.ready = True

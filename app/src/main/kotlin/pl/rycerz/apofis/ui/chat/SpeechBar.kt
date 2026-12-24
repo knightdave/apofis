@@ -38,7 +38,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -93,7 +92,7 @@ internal fun SpeechBar(
         } else if (speech.way == SpeechWay.PHONE && speech.phase == SpeechPhase.LISTENING) {
             Text(stringResource(R.string.speech_hint), inset, style = style, color = muted) // the words will come here
         }
-        Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
             BarButton(R.drawable.lucide_x, R.string.speech_drop, onDrop)
             when (speech.phase) {
                 SpeechPhase.LISTENING, SpeechPhase.STOPPED -> {
@@ -129,10 +128,8 @@ private fun RowScope.Failed(problem: SpeechProblem?, onRetry: () -> Unit) {
         Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.error,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
     )
-    WashTextButton(R.string.chat_load_retry, onRetry)
+    WashTextButton(R.string.speech_again, onRetry)
 }
 
 @Composable

@@ -74,6 +74,7 @@ internal suspend fun dictate(context: Context, stop: Deferred<Unit>, level: (Flo
     val events = Channel<Heard>(Channel.UNLIMITED)
     val recognizer = SpeechRecognizer.createSpeechRecognizer(context) // never the on-device one: that passes by the service the user chose
     var said = ""
+    var partly = "" // the utterance that is being worked out: once the user has seen it, it counts
     var failed = 0 // sessions in a row that ended at once
     var stopping = false
     var since = SystemClock.elapsedRealtime()
@@ -93,15 +94,20 @@ internal suspend fun dictate(context: Context, stop: Deferred<Unit>, level: (Flo
                     recognizer.stopListening()
                 }
                 is Heard.Level -> level((event.db + 2) / 12) // from -2 to 10 by custom
-                is Heard.Partly -> words(joinWords(said, event.text))
+                is Heard.Partly -> {
+                    partly = event.text
+                    words(joinWords(said, partly))
+                }
                 is Heard.Said -> {
-                    said = joinWords(said, event.text)
+                    said = joinWords(said, event.text.ifEmpty { partly })
+                    partly = ""
                     words(said)
                     ended = event.last
                 }
                 is Heard.Ended -> {
                     noteOf(event.error)?.let { return it }
-                    words(said) // an utterance that was only partly worked out was no speech after all
+                    said = joinWords(said, partly)
+                    partly = ""
                     ended = true
                 }
             }

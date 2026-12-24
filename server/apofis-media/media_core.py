@@ -4,6 +4,7 @@ text into an answer.
 """
 import json
 import os
+import re
 import stat
 import tempfile
 
@@ -16,6 +17,8 @@ BODY_LIMIT = 8192
 PATH_MAX = 1024
 SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 ROOTS = (("cache", "generated", "images"), ("cache", "images"))
+# How Hermes tells of a recording without words: an online provider, a command without output, a command that says so.
+SILENCE = re.compile(r"empty transcript|produced no stdout|no speech (was )?(recogni[sz]ed|detected|found)", re.IGNORECASE)
 SIGNATURES = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"),
               (b"GIF87a", "image/gif"), (b"GIF89a", "image/gif"))
 
@@ -124,6 +127,6 @@ def transcribe(data, media):
         try:
             return media.transcribe(f.name).text
         except ValueError as e:
-            if "empty transcript" in str(e):  # how the online providers report silence
+            if SILENCE.search(str(e)):
                 return ""
             raise Refused("speech_failed" if speech_on(media) else "speech_off") from None

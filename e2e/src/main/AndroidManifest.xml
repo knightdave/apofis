@@ -2,6 +2,8 @@
 <!-- The tests read the server's record through the Hermes API (plain HTTP over adb reverse). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android demands it of a speech service (FakeSpeech.kt) as of the app that uses it. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Package visibility: the tests read the app's string resources and send it UnifiedPush broadcasts. -->
     <queries>
         <package android:name="pl.rycerz.apofis" />

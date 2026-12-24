@@ -177,6 +177,7 @@ class SpeechTest {
         start()
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(179))
         assertEquals(SpeechPhase.LISTENING to 179, state?.phase to state?.seconds)
+        tell { triggerOnPartialResults(words("and so on")) }
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
         tell { triggerOnEndOfSegmentedSession() }
         assertEquals(SpeechPhase.STOPPED to 180, state?.phase to state?.seconds)
@@ -190,11 +191,40 @@ class SpeechTest {
         assertEquals(NoteKind.SPEECH_NOTHING, composer.current(K).note?.kind)
         start()
         assertNull("another try clears the note", composer.current(K).note)
+        speech.left(K, onScreen) // back in the chat the user reads why nothing waits there
+        idle()
+        tell { triggerOnEndOfSegmentedSession() }
+        assertEquals(null to NoteKind.SPEECH_NOTHING, state to composer.current(K).note?.kind)
+        start()
         tell { triggerOnPartialResults(words("so far")) }
         tell { triggerOnError(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) }
         assertEquals(NoteKind.SPEECH_NOT_SET_UP to "so far", composer.current(K).let { it.note?.kind to it.draft }) // what was heard is not lost
         assertNull(state)
         assertEquals(emptyList<String>(), sent)
+    }
+
+    @Test
+    fun wordsTheUserHasSeenAreNotTakenBack() {
+        for (end in listOf<ShadowSpeechRecognizer.() -> Unit>({ triggerOnEndOfSegmentedSession() }, { triggerOnError(SpeechRecognizer.ERROR_NO_MATCH) }, { triggerOnResults(words("")) })) {
+            start()
+            tell { triggerOnPartialResults(words("Clean the disk")) }
+            speech.done(K, send = false, run = null)
+            tell(end)
+            assertEquals("Clean the disk", composer.current(K).draft)
+            composer.edit(K, "Clean the disk", "")
+        }
+    }
+
+    @Test
+    fun aMessageWaitsForThePhotosBesideIt() {
+        val photo = composer.addImages(K, 1).single()
+        start()
+        speech.done(K, send = true, run = null)
+        tell { triggerOnResults(words("What is this?")) }
+        assertEquals(emptyList<String>() to SpeechPhase.WORKING, sent to state?.phase)
+        composer.setImage(photo, "digest")
+        idle()
+        assertEquals(listOf("shown null What is this?"), sent)
     }
 
     @Test

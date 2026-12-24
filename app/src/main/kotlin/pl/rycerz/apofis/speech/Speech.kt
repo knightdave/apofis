@@ -178,10 +178,11 @@ class Speech(
     /** One recording from its first sound to its text in the draft. */
     private suspend fun follow(take: Take, file: File) {
         var words = ""
-        val note = listen(take, file) { heard ->
+        val failed = listen(take, file) { heard ->
             words = heard
             composer.setSpeech(take.id) { it.copy(heard = heard) }
         }
+        val note = failed ?: NoteKind.SPEECH_NOTHING.takeIf { take.way == SpeechWay.PHONE && words.isBlank() } // there is nothing to wait with
         if (note != null) {
             composer.endSpeech(take.id, words, note) // what was heard before the failure stays
             return
@@ -201,6 +202,7 @@ class Speech(
                 continue
             }
             val said = text.trim()
+            if (wish.send && said.isNotEmpty()) composer.awaitPhotos(take.id)
             val key = composer.endSpeech(take.id, said, NoteKind.SPEECH_NOTHING.takeIf { said.isEmpty() })
             if (key != null && wish.send && said.isNotEmpty()) senders[key]?.invoke(wish.run) ?: send(key, wish.run)
             return

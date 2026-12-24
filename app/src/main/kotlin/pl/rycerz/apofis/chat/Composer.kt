@@ -6,6 +6,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.ensureActive
@@ -260,6 +261,11 @@ class Composer(private val scope: CoroutineScope) {
 
     /** Whether the speech [id] is still on its way: not once its text is in the draft, it was thrown away or its chat is gone. */
     fun hasSpeech(id: Long): Flow<Boolean> = chats.map { all -> all.values.any { it.speech?.id == id } }.distinctUntilChanged()
+
+    /** Until no photo beside the speech [id] is still being prepared: a message waits for its photos. */
+    suspend fun awaitPhotos(id: Long) {
+        chats.first { all -> all.values.none { s -> s.speech?.id == id && s.images.any { it.processing } } }
+    }
 
     private fun changeSpeech(id: Long, f: (ComposerState, SpeechState) -> ComposerState): String? {
         var key: String? = null

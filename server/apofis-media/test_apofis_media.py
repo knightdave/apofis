@@ -332,8 +332,11 @@ class SpeechTest(Base):
         self.assertEqual((mode, data, path.endswith(".ogg"), os.path.exists(path)), (0o600, self.OGG, True, False))
 
     def test_silence_is_no_failure(self):
-        for media in (Media(""), Media(ValueError("OpenAI returned empty transcript"))):
-            self.assertEqual(json.loads(self.say(media).body), {"text": ""})
+        for said in ("", ValueError("OpenAI returned empty transcript"),
+                     ValueError("Command STT provider wrote no output file at /tmp/x and produced no stdout"),
+                     ValueError("STT command provider 'own' exited with code 2: stderr: usage: own.py [-h] in out\n"
+                                "own.py: error: No speech recognized")):
+            self.assertEqual(json.loads(self.say(Media(said)).body), {"text": ""})
 
     def test_what_is_refused(self):
         broken = ValueError("STT failed at /srv/secret")
@@ -356,6 +359,15 @@ class SpeechTest(Base):
             self.wire(media=media)
             self.assertIs(json.loads(self.ask(PING, Request()).body)["speech"], on)
         self.assertNotIn(SPEECH, self.app.routes)  # a Hermes without the service
+
+        class Changed:
+            @property
+            def media(self):
+                raise ImportError("moved")
+        self.app = Application()
+        self.mod.factory(Changed(), self.app, types.SimpleNamespace(_check_auth=lambda request: None))
+        body = json.loads(self.ask(PING, Request()).body)
+        self.assertEqual((body["ready"], body["speech"]), (True, False))  # pictures go on
 
     def test_one_recording_at_a_time(self):
         running, most = [0], [0]

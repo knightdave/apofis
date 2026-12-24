@@ -23,7 +23,7 @@ class SpeechE2eTest {
     @Before
     fun start() {
         app.shell("settings put secure $SERVICE pl.rycerz.apofis.e2e/.FakeSpeech")
-        app.freshStart(beforeLaunch = { app.shell("pm grant $APP android.permission.RECORD_AUDIO") })
+        app.freshStart(beforeLaunch = { for (pkg in listOf(APP, "pl.rycerz.apofis.e2e")) app.shell("pm grant $pkg android.permission.RECORD_AUDIO") })
         app.connect(app.directUrl)
         app.click(app.str("chat_speak"))
         // The service is named as Android names it; the test's app has no name of its own.
@@ -51,7 +51,8 @@ class SpeechE2eTest {
     @Test
     fun theServerTurnsTheRecordingIntoText() {
         app.click(app.str("speech_hermes"))
-        app.waitFor("two seconds of the recording", 15_000) { app.hasDesc("${app.str("speech_listening")}, 0:02") }
+        val twoSeconds = Regex("${app.str("speech_listening")}, 0:(0[2-9]|[1-5][0-9])")
+        app.waitFor("two seconds of the recording", 15_000) { app.nodes { n -> n.contentDescription?.let(twoSeconds::matches) == true }.isNotEmpty() }
         app.screenshot("speech-hermes")
         app.clickTag("composer.send", app.str("chat_send"))
         app.waitFor("the message and the reply", 60_000) { app.has(FakeSpeech.SAID) && app.has("apofis-e2e-9") }

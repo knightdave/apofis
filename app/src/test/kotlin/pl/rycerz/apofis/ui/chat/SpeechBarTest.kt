@@ -171,7 +171,13 @@ class SpeechBarTest {
         rule.onNodeWithTag(FIELD_TAG).assertTextEquals("Clean the disk.").assertIsFocused()
         tap(mic)
         rule.waitUntil(10_000) { there(check) }
+        val store = chat.holdStore()
         tap(send)
+        rule.waitUntil(10_000) { vm.state.value.sending }
+        rule.waitForIdle()
+        assertTrue("the words do not flash up in the field", there(hasText("Transcribing")) && !there(hasTestTag(FIELD_TAG)))
+        store.complete(Unit)
+        rule.waitUntil(10_000) { there(hasTestTag(FIELD_TAG)) }
         rule.waitUntil(10_000) { vm.state.value.items.any { it is UserMessage } }
         assertEquals("Clean the disk. Clean the disk.", vm.state.value.items.filterIsInstance<UserMessage>().single().text)
         rule.waitUntil(10_000) { vm.state.value.draft.isEmpty() }

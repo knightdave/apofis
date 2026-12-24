@@ -325,7 +325,7 @@
     <string name="pictures_about">Pictures the agent makes stay on your server. A small Hermes add-on lets Apofis fetch them with your API key and show them in the chat. It shows only pictures saved in cache/generated/images or cache/images of your Hermes home. Without it, pictures show as file tiles. Pictures already saved on this phone stay available.</string>
     <string name="pictures_ready">The add-on reports that it is ready.</string>
     <string name="pictures_install">Run this command on the server. Then restart the Hermes gateway once, for example: hermes gateway restart</string>
-    <string name="pictures_key_warning">After the install, anyone with this API key can fetch pictures from these two folders, also received pictures and ones never shown in a chat. Read the add-on README first.</string>
+    <string name="pictures_key_warning">After the install, anyone with this API key can fetch pictures from cache/generated/images and cache/images of your Hermes home, also received pictures and ones never shown in a chat. Read the add-on README first.</string>
     <string name="pictures_not_working">The add-on is installed but does not work with this Hermes version. See the add-on README.</string>
     <string name="pictures_app_old">The add-on on the server is newer than this app. Update Apofis.</string>
     <string name="pictures_error">The server did not answer, refused the key, or gave an answer Apofis does not understand. Check the connection, then try again.</string>
@@ -343,6 +343,7 @@
     <string name="speech_no_connection">No connection</string>
     <string name="speech_not_offered">Not available on your server</string>
     <string name="speech_not_read">Could not be turned into text</string>
+    <string name="speech_again">Try again</string>
     <string name="speech_nothing">Nothing was heard</string>
     <string name="speech_failed">The phone\'s speech service stopped working</string>
     <string name="speech_not_set_up">The phone\'s speech service is not ready. Open it and check its setup.</string>

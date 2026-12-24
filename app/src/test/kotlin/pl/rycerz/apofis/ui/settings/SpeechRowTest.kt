@@ -58,6 +58,8 @@ class SpeechRowTest {
         rule.waitForIdle()
         rule.onNode(row).assert(hasText("Hermes"))
         assertEquals(listOf(SpeechWay.PHONE, SpeechWay.HERMES), picked)
+        rule.runOnIdle { ways = ways.copy(server = ServerSpeech.OFF) }
+        rule.onNode(row).assert(hasText("Speech to text is off on your server")) // chosen, but not there now
         rule.runOnIdle { ways = SpeechWays() }
         rule.onNode(row).assert(hasText("Not available"))
     }
@@ -76,8 +78,10 @@ class SpeechRowTest {
         )) {
             rule.runOnIdle { ways = SpeechWays("", server) }
             option("Hermes").assert(hasText(why)).assertIsNotEnabled()
-            if (command != null) rule.onNode(hasText(command) and inSheet).performScrollTo()
-            else rule.onNode(hasText("hermes plugins", substring = true) and inSheet).assertDoesNotExist()
+            if (command != null) {
+                rule.onNode(hasText(command) and inSheet).performScrollTo()
+                rule.onNode(hasText("hermes gateway restart", substring = true) and inSheet).assertExists() // without it nothing changes
+            } else rule.onNode(hasText("hermes plugins", substring = true) and inSheet).assertDoesNotExist()
         }
         rule.runOnIdle { ways = SpeechWays(null, ServerSpeech.READY) }
         option("This phone").assert(hasText("No speech service on this phone")).assertIsNotEnabled()

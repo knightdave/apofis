@@ -112,6 +112,8 @@ import pl.rycerz.apofis.chat.UnsentText
 import pl.rycerz.apofis.chat.UserMessage
 import java.time.LocalDate
 import java.time.ZoneId
+import pl.rycerz.apofis.speech.SpeechPhase
+import pl.rycerz.apofis.speech.SpeechState
 import pl.rycerz.apofis.ui.settings.SpeechSheet
 import pl.rycerz.apofis.ui.theme.wash
 import pl.rycerz.apofis.ui.image.ImageViewer
@@ -428,7 +430,11 @@ private fun ChatBottom(
     val runId = state.live?.runId
     val model = remember(state.choice, state.models) { modelLabel(state.choice, state.models) }
     val scanned = remember(state.draft) { scanPalette(state.draft) } // once per draft, never per streamed update
-    val matches = if (expanded || state.sending || loadFailed || state.speech != null) emptyList() else scanned
+    // The bar stays until a spoken message is stored, so its words do not flash up in the field on their way out.
+    val held = remember { arrayOfNulls<Pair<SpeechState, String>>(1) } // not state: the bar drawn last
+    if (state.speech != null) held[0] = state.speech to state.draft else if (!state.sending) held[0] = null
+    val spoken = held[0]
+    val matches = if (expanded || state.sending || loadFailed || spoken != null) emptyList() else scanned
     val fieldFocus = remember { FocusRequester() } // a row run or filled from a keyboard leaves; the field takes focus
     val speak = rememberSpeak(actions)
     var toField by remember { mutableStateOf(false) } // the spoken words are to be typed on: the field gets the focus once they are there
@@ -439,7 +445,7 @@ private fun ChatBottom(
     }
     // Stop takes the place of Send or the microphone, and Answer comes with its question: they count from when they appeared.
     val asked = state.answer?.takeIf { mode == ComposerMode.ANSWER }?.question
-    val settled = rememberSettled(mode == ComposerMode.STOP, runId, asked, state.speech == null)
+    val settled = rememberSettled(mode == ComposerMode.STOP, runId, asked, spoken == null)
     var focused by remember { mutableStateOf(false) }
     val status = WindowInsets.statusBars
     // In a short band the palette gives way first, then what the composer can spare, then the transcript's 64 dp: those
@@ -552,10 +558,10 @@ private fun ChatBottom(
                     speak()
                 }
             },
-            bar = state.speech?.let { speech ->
+            bar = spoken?.let { (speech, draft) ->
                 {
                     SpeechBar(
-                        speech, state.draft, actions.speechWave,
+                        speech, draft, actions.speechWave,
                         onDrop = {
                             toField = false
                             actions.onSpeechDrop()
@@ -566,7 +572,8 @@ private fun ChatBottom(
                             actions.onSpeechDone(send, runId)
                         },
                         onRetry = actions::onSpeechRetry,
-                        modifier = Modifier.keepScreenOn(),
+                        // Not while it waits for the user.
+                        modifier = if (speech.phase == SpeechPhase.LISTENING || speech.phase == SpeechPhase.WORKING) Modifier.keepScreenOn() else Modifier,
                     )
                 }
             },

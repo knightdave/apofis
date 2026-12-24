@@ -319,14 +319,14 @@
     <string name="pictures_about">Obrazy tworzone przez agenta zostają na Twoim serwerze. Mały dodatek do Hermesa pozwala Apofisowi pobrać je Twoim kluczem API i pokazać w czacie. Pokazuje tylko obrazy zapisane w folderach cache/generated/images lub cache/images Twojego profilu Hermesa. Bez dodatku obrazy widać jako kafelki plików. Obrazy już zapisane na tym telefonie zostają dostępne.</string>
     <string name="pictures_ready">Dodatek zgłasza gotowość.</string>
     <string name="pictures_install">Uruchom to polecenie na serwerze. Potem zrestartuj gateway Hermesa, na przykład poleceniem: hermes gateway restart</string>
-    <string name="pictures_key_warning">Po instalacji każdy, kto ma ten klucz API, może pobrać obrazy z tych dwóch folderów, także odebrane obrazy i te, których nie pokazano w czacie. Najpierw przeczytaj README dodatku.</string>
+    <string name="pictures_key_warning">Po instalacji każdy, kto ma ten klucz API, może pobrać obrazy z folderów cache/generated/images i cache/images Twojego profilu Hermesa, także odebrane obrazy i te, których nie pokazano w czacie. Najpierw przeczytaj README dodatku.</string>
     <string name="pictures_not_working">Dodatek jest zainstalowany, ale nie działa z tą wersją Hermesa. Zajrzyj do README dodatku.</string>
     <string name="pictures_app_old">Dodatek na serwerze jest nowszy niż ta aplikacja. Zaktualizuj Apofisa.</string>
     <string name="pictures_error">Serwer nie odpowiedział, odrzucił klucz albo dał odpowiedź, której Apofis nie rozumie. Sprawdź połączenie i spróbuj ponownie.</string>
     <string name="pictures_no_commit">Ta wersja nie wskazuje opublikowanego commita, więc nie pokazuje polecenia instalacji. Użyj wersji z wydania albo zajrzyj do README dodatku.</string>
     <string name="pictures_check_again">Sprawdź ponownie</string>
 
-    <string name="chat_speak">Powiedz wiadomość</string>
+    <string name="chat_speak">Podyktuj wiadomość</string>
     <string name="speech_drop">Odrzuć nagranie</string>
     <string name="speech_check">Wstaw słowa do pola</string>
     <string name="speech_listening">Nagrywanie</string>
@@ -336,6 +336,7 @@
     <string name="speech_no_connection">Brak połączenia</string>
     <string name="speech_not_offered">Niedostępne na Twoim serwerze</string>
     <string name="speech_not_read">Nie udało się zamienić na tekst</string>
+    <string name="speech_again">Ponów</string>
     <string name="speech_nothing">Nic nie usłyszano</string>
     <string name="speech_failed">Usługa mowy w telefonie przestała działać</string>
     <string name="speech_not_set_up">Usługa mowy w telefonie nie jest gotowa. Otwórz ją i sprawdź jej ustawienia.</string>
