@@ -15,12 +15,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -39,6 +43,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import pl.rycerz.apofis.api.PendingControl
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.ChatItem
 import pl.rycerz.apofis.chat.ToolStep
@@ -104,10 +109,10 @@ class StreamingUiTest {
         useUnmergedTree = true,
     ).fetchSemanticsNodes().sortedBy { it.positionInRoot.y }.joinToString("") { it.allText() }
 
-    private fun dots() = rule.onAllNodes(hasContentDescription("Hermes is replying"), useUnmergedTree = true).fetchSemanticsNodes().size
+    private fun cards() = rule.onAllNodesWithTag("step:live").fetchSemanticsNodes().size
 
     @Test
-    fun streamedTextFollowsTheDotsInSlicesAndEndsWhole() {
+    fun streamedTextFollowsTheCardInSlicesAndEndsWhole() {
         var items by mutableStateOf<Pair<List<ChatItem>, AssistantReply?>>(liveItems(""))
         var live by mutableStateOf<LiveReply?>(run("A", ""))
         rule.setContent { Themed { Messages(items, live) } }
@@ -117,11 +122,11 @@ class StreamingUiTest {
         live = run("A", long)
         frame()
         assertEquals("", shown("live"))
-        assertEquals(1, dots())
+        assertEquals(1, cards())
         frame(4)
         val first = shown("live")
         assertTrue("one slice: ${first.length}", first.isNotEmpty() && first.length < long.length && long.startsWith(first))
-        assertEquals(0, dots())
+        assertEquals(0, cards())
         items = stored(AssistantReply("live", emptyList(), long, FIXED_NOW))
         live = null
         frame()
@@ -231,14 +236,37 @@ class StreamingUiTest {
     }
 
     @Test
+    fun theDotsGoOneTwoThreeOnlyWhileHermesWorks() {
+        var live by mutableStateOf<LiveReply?>(run("A", ""))
+        rule.setContent { Themed { Messages(liveItems(""), live) } }
+        frame(2)
+        /** How many pixels of the card are not its plain fill, at [n] moments 500 ms apart. */
+        fun ink(n: Int) = List(n) {
+            val card = rule.onNodeWithTag("step:live").captureToImage().toPixelMap()
+            val fill = card[card.width - 1, card.height / 2]
+            rule.mainClock.advanceTimeBy(500)
+            (0 until card.width).sumOf { x -> (0 until card.height).count { y -> card[x, y] != fill } }
+        }
+        val (one, two, three, again) = ink(4)
+        assertTrue("$one, $two, $three", one < two && two < three)
+        assertEquals(one, again)
+        live = live!!.copy(pending = PendingControl("approval", "ctl_1", 1, "ls", null))
+        frame(2)
+        assertEquals("waiting, nothing moves", 1, ink(2).toSet().size)
+    }
+
+    @Test
     fun aStoredUnfinishedToolCallIsStill() {
         val stuck = AssistantReply("r1", listOf(ToolStep("c1", "terminal", "ls", null, false, false, running = true)), "partial", FIXED_NOW)
         var live by mutableStateOf<LiveReply?>(null)
         var items by mutableStateOf(stored(stuck))
         rule.setContent { Themed { Messages(items, live) } }
+        frame()
+        rule.onNodeWithTag("step:r1").performClick()
         frame(12)
+        rule.onNodeWithTag("step:r1:0:terminal").assertExists()
         assertEquals("an idle chat animates nothing", 0L, PulseProbe.frames)
-        // Another run going on (with text, so no reply dots) does not wake the old call either.
+        // Another run going on (with text and no steps, so no card) does not wake the old call either.
         live = run("B", "working")
         items = liveItems("working", listOf(stuck))
         frame(12)

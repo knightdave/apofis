@@ -63,6 +63,7 @@ class ToolSheetTest {
                 ChatScreen(ui, object : ChatActions {}, onOpenConnection = {}, zone = ZoneOffset.UTC, today = FIXED_TODAY)
             }
         }
+        rule.onNodeWithTag("step:r2").performClick()
         rule.onNodeWithTag("step:r2:0:terminal").performClick()
         rule.waitForIdle()
         assertEquals(1, sheetShown())

@@ -178,12 +178,6 @@ class ScreenshotTest {
     )
 
     @Test
-    fun chat_tool_error() = chatShot(
-        "chat_tool_error",
-        chat(listOf(question, answer.copy(steps = listOf(listing.copy(result = "du: cannot read directory", error = true)), text = "I could not read some folders, so the sizes may be too small."))),
-    )
-
-    @Test
     fun chat_queued_and_failed() = chatShot(
         "chat_queued_and_failed",
         chat(

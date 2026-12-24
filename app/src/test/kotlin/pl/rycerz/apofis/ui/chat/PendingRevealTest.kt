@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -88,9 +89,9 @@ class PendingRevealTest {
             }
         }
         frames()
-        rule.onNodeWithText("Show 3 more steps").assertIsDisplayed() // the timeline is collapsed
+        rule.onNodeWithTag("step:live-run_1").assertIsDisplayed()
         scrollAway()
-        rule.onNodeWithText("Show 3 more steps").assertIsNotDisplayed()
+        rule.onNodeWithTag("step:live-run_1").assertIsNotDisplayed()
 
         ui = state(approval(1))
         frames()

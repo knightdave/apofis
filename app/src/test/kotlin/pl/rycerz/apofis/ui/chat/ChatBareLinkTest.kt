@@ -143,7 +143,7 @@ class ChatBareLinkTest {
     fun liveBareAddressIsNotClickable() {
         val text = "[e](https://example.org/e) and https://example.org/x now"
         show(streaming(text))
-        val row = "reply:live/b0/c0"
+        val row = "reply:live-run/b0/c0"
         assertEquals("one click node, the explicit link", 1, clickables(hasTestTag(row)).fetchSemanticsNodes().size)
         tap(row, "https://example.org/x")
         assertEquals(emptyList<String>(), handler.opened)

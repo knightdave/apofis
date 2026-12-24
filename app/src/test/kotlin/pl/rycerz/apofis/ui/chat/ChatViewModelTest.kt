@@ -154,7 +154,7 @@ class ChatViewModelTest {
 
         val done = vm.await { it.live == null && it.items.any { i -> i.key == "r11" } }
         assertEquals("r11", done.items.last().key)
-        assertTrue(done.items.none { it.key == "live" })
+        assertTrue(done.items.none { it.key.startsWith("live") })
     }
 
     @Test
@@ -443,7 +443,20 @@ class ChatViewModelTest {
         // Without a turn of this run, an older answer is never taken over.
         val other = listOf(turn("u1", run = "older"), reply("r2", "old answer"), user("pq"))
         val (kept, added) = LiveMerger().merge(other, liveReply("new"))
-        assertEquals(listOf("u1", "r2", "pq", "live"), kept.map { it.key } + added!!.key)
+        assertEquals(listOf("u1", "r2", "pq", "live-run"), kept.map { it.key } + added!!.key)
+    }
+
+    @Test
+    fun aRunKeepsItsKeyAndNeverSharesOne() {
+        val merger = LiveMerger()
+        assertEquals("live-run", merger.merge(listOf(turn("u1")), liveReply("new")).second!!.key)
+        // A part stored meanwhile (the list is refreshed, the app comes back) closes no opened card.
+        assertEquals("live-run", merger.merge(listOf(turn("u1"), reply("r2", "stored part")), liveReply("new")).second!!.key)
+        // A run first seen with a stored part has that part's key, until its final rows are here before the run is gone.
+        val joined = LiveMerger()
+        assertEquals("r2", joined.merge(listOf(turn("u1"), reply("r2", "stored part")), liveReply("new")).second!!.key)
+        val (items, live) = joined.merge(listOf(user("u1"), reply("r2", "whole")), liveReply("new"))
+        assertEquals(listOf("u1", "r2", "live-run"), items.map { it.key } + live!!.key)
     }
 
     @Test

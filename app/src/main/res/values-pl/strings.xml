@@ -51,9 +51,8 @@
     <string name="chat_scroll_to_bottom">Przewiń do najnowszej wiadomości</string>
     <string name="chat_today">Dzisiaj</string>
     <string name="chat_yesterday">Wczoraj</string>
-    <string name="chat_replying">Hermes odpowiada</string>
     <string name="chat_reply_ended">Odpowiedź zakończona</string>
-    <string name="chat_catching_up">Wczytywanie odpowiedzi</string>
+    <string name="chat_catching_up">Wczytuje</string>
     <string name="chat_reconnecting">Ponowne łączenie</string>
     <string name="chat_queued">Czeka na wysłanie</string>
     <string name="chat_sending">Wysyłanie</string>
@@ -100,19 +99,14 @@
     <string name="chat_clarify_title">Hermes pyta</string>
     <string name="chat_clarify_hint">Twoja odpowiedź</string>
     <string name="chat_reasoning">Rozumowanie</string>
-    <plurals name="steps_more">
-        <item quantity="one">Pokaż jeszcze %d krok</item>
-        <item quantity="few">Pokaż jeszcze %d kroki</item>
-        <item quantity="many">Pokaż jeszcze %d kroków</item>
-        <item quantity="other">Pokaż jeszcze %d kroku</item>
-    </plurals>
-    <string name="steps_fewer">Pokaż mniej kroków</string>
+    <string name="steps_title">Kroki</string>
+    <string name="steps_waiting">Czeka</string>
     <string name="state_expanded">Rozwinięte</string>
     <string name="state_collapsed">Zwinięte</string>
     <string name="sheet_handle">Uchwyt przeciągania</string>
     <string name="sheet_close">Zamknij</string>
-    <string name="steps_earlier">Wcześniejsze kroki (%d)</string>
-    <string name="steps_later">Późniejsze kroki (%d)</string>
+    <string name="steps_earlier">Wcześniejsze kroki</string>
+    <string name="steps_later">Późniejsze kroki</string>
     <string name="page_previous">Poprzednia część</string>
     <string name="page_next">Następna część</string>
     <string name="page_part">Część %1$d</string>

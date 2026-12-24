@@ -77,7 +77,7 @@ class BareLinkRowsTest {
         val live = LiveReply("run", "running", address, emptyList(), null, Connection.LIVE)
         val (shown, reply) = merger.merge(history, live)
         assertEquals(listOf(addressLink), links(textRows(shown)))
-        assertEquals(emptyList<MdSpan>(), links(rows.liveRows(reply!!, reply.text).filterIsInstance<TextRow>()))
+        assertEquals(emptyList<MdSpan>(), links(rows.liveRows(reply!!, reply.text, CardWord.WORKING).filterIsInstance<TextRow>()))
     }
 
     @Test

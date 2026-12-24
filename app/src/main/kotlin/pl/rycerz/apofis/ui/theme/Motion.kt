@@ -20,6 +20,7 @@ object Motion {
     const val COMPOSER_TYPING = 240
     const val SCROLL_BUTTON_HIDE = 2000
     const val DOTS_PERIOD = 1100
+    const val WORKING_PERIOD = 1500
     const val PULSE_PERIOD = 1800
     const val SPINNER_PERIOD = 1000
     const val SMOOTH_TICK = 50

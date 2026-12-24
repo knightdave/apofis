@@ -5,7 +5,6 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -27,15 +25,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import android.os.SystemClock
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.luminance
@@ -61,10 +56,6 @@ import pl.rycerz.apofis.ui.markdown.styled
 import pl.rycerz.apofis.ui.markdown.syntaxColors
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 import pl.rycerz.apofis.ui.theme.ChatText
-import pl.rycerz.apofis.ui.theme.Motion
-import pl.rycerz.apofis.ui.theme.dotWave
-import pl.rycerz.apofis.ui.theme.rememberTimeMs
-import pl.rycerz.apofis.ui.theme.waveDot
 import pl.rycerz.apofis.ui.theme.scaled
 
 /**
@@ -138,9 +129,10 @@ internal fun CodeSurface(modifier: Modifier = Modifier, content: @Composable () 
 }
 
 /**
- * Under a reply: the live indicators, the pending request, the outcome notice and whole-message Copy ([MessageActionRow]),
- * offered with [copy]: while the chat has no live or unsettled run (see [unsettled]). A CHANGED note shows inside the
- * block of the request that replaced the answered one, and only while that request is drawn (GONE notes: [GoneRow]).
+ * Under a reply: that a live one is reconnecting, the pending request, the outcome notice and whole-message Copy
+ * ([MessageActionRow]), offered with [copy]: while the chat has no live or unsettled run (see [unsettled]). A CHANGED
+ * note shows inside the block of the request that replaced the answered one, and only while that request is drawn
+ * (GONE notes: [GoneRow]).
  */
 @Composable
 internal fun ReplyFooter(
@@ -150,13 +142,10 @@ internal fun ReplyFooter(
     answering: Boolean,
     actions: ChatActions,
     copy: Boolean = false,
-    shownText: String = reply.text, // the live text as revealed (see [rememberSmoothedText]): the dots stay until it shows
 ) {
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         if (live != null) {
-            val polling = live.connection == Connection.POLLING
             val pending = live.pending
-            if ((shownText.isEmpty() && pending == null) || polling) Dots(if (polling) R.string.chat_catching_up else null)
             if (live.connection == Connection.RECONNECTING) Label(R.string.chat_reconnecting)
             if (pending != null) {
                 val run = live.runId // the run this block is drawn for: its answers, gate, menu and note belong to it
@@ -198,33 +187,6 @@ internal val LocalAnswerClock = staticCompositionLocalOf<() -> Long> { SystemClo
 internal fun showsChanged(notes: Map<RequestRef, AnswerNote>, pending: PendingControl, run: String): Boolean {
     val shown = RequestRef(pending.requestId, pending.executionGeneration)
     return notes.any { (answered, note) -> note.run == run && note.result == AnswerResult.CHANGED && note.successor == shown && answered != shown }
-}
-
-/** The three-dot wave ([dotWave]; static under reduced motion); [label] is shown beside it. Not a live region. */
-@Composable
-internal fun Dots(@StringRes label: Int?) {
-    val description = stringResource(label ?: R.string.chat_replying)
-    Row(
-        Modifier.padding(horizontal = 20.dp, vertical = 12.dp).semantics(mergeDescendants = true) { contentDescription = description },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        val primary = MaterialTheme.colorScheme.primary
-        val reduce = ApofisTheme.reduceMotion
-        val time = rememberTimeMs(Motion.DOTS_PERIOD)
-        listOf(0.45f, 0.68f, 0.9f).forEachIndexed { i, alpha ->
-            val dot = if (reduce) {
-                Modifier.alpha(alpha).background(primary, CircleShape)
-            } else {
-                Modifier.drawBehind { waveDot(primary, dotWave(time.value, i)) } // read in the draw phase only: no layout, no recomposition
-            }
-            Box(Modifier.size(9.dp).then(dot))
-        }
-        if (label != null) {
-            Box(Modifier.width(2.dp))
-            Text(stringResource(label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
 }
 
 @Composable

@@ -24,10 +24,10 @@ data class UiNode(
 )
 
 /**
- * One chat item as the app tags it (`user:<key>`, `reply:<replyKey>/<row>`, `step:<replyKey>:<index>:<tool>`
- * (a reasoning step has no tool part), `attachment:<replyKey>/a<index>` (a picture or file row of a stored reply),
- * `notice:<key>`; item keys never contain a colon): [kind] is user, reply or notice; a reply's steps, text rows and
- * attachment rows share the reply's [key].
+ * One chat item as the app tags it (`user:<key>`, `reply:<replyKey>/<row>`, `step:<replyKey>` (a reply's card),
+ * `step:<replyKey>:<index>:<tool>` (a step it shows; a reasoning step has no tool part), `attachment:<replyKey>/a<index>`
+ * (a picture or file row of a stored reply), `notice:<key>`; item keys never contain a colon): [kind] is user, reply or
+ * notice; a reply's card, steps, text rows and attachment rows share the reply's [key].
  */
 data class Item(val kind: String, val key: String, val node: UiNode)
 
@@ -51,8 +51,9 @@ class UiTree(val nodes: List<UiNode>) {
 
     /**
      * The tagged chat items in list order. The order of the list is the only use of position: items are sorted by
-     * their top edge, which in a vertical list is the order of the items themselves. A reply key is `r<row id>` and
-     * holds no slash, so a row tag (`reply:<key>/<row>`, `attachment:<key>/a<index>`) is cut at its first slash.
+     * their top edge, which in a vertical list is the order of the items themselves. A reply key is `r<row id>`, or
+     * `live-<run id>` while it runs, and holds no slash, so a row tag (`reply:<key>/<row>`, `attachment:<key>/a<index>`)
+     * is cut at its first slash.
      */
     fun items(): List<Item> = nodes.mapNotNull { n ->
         val id = n.resId ?: return@mapNotNull null
@@ -88,7 +89,7 @@ class UiTree(val nodes: List<UiNode>) {
     /** The reply right after the user message [text], when its text contains [marker]. */
     fun replyWith(text: String, marker: String): String? = replyAfter(text)?.takeIf { marker in replyText(it) }
 
-    /** The terminal tool steps of reply [key] (tag `step:<key>:<i>:terminal`) in [state] showing exactly [command] as one of their own texts. */
+    /** The terminal tool steps the open card of reply [key] shows (tag `step:<key>:<i>:terminal`) in [state] showing exactly [command] as one of their own texts. */
     fun steps(key: String, state: String, command: String): List<UiNode> = nodes.filter { n ->
         val id = n.resId ?: return@filter false
         Regex("step:${Regex.escape(key)}:\\d+:terminal").matches(id) && n.state == state && command in texts(n)
