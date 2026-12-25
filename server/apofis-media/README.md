@@ -73,11 +73,13 @@ To remove it for good, run the same command and then `hermes gateway restart`. T
 
 ## The voice
 
-The voice is the one of `tts` in `config.yaml`, for every reply, whatever its language. The default, `en-US-AriaNeural` of Microsoft's online service, speaks only English. A voice for several languages:
+The voice is the one of `tts` in `config.yaml`, for every reply, whatever its language. The default, `en-US-AriaNeural` of Microsoft's online service, speaks only English. A voice for several languages, tried with Polish and English:
 
 ```sh
-hermes config set tts.edge.voice en-US-AvaMultilingualNeural
+hermes config set tts.edge.voice en-US-EmmaMultilingualNeural
 ```
+
+Not every "Multilingual" voice knows Polish, and some need as long to make the speech as to say it, so a reply stops between its parts.
 
 Hermes before 1.1.0 can come with a library this service no longer answers; then the app says "Your server could not read it aloud", and Hermes logs a `403`.
 

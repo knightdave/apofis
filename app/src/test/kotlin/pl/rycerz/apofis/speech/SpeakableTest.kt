@@ -45,6 +45,7 @@ class SpeakableTest {
         val sentence = "This is one sentence of a rather long paragraph about nothing. "
         val pieces = speakable(sentence.repeat(30) + "\n\nKrótko.\n\nTo jest drugi akapit, w innym języku.")
         assertTrue("$pieces", pieces.first().length <= 120 && pieces.all { it.length <= 500 && it.last() == '.' })
+        assertTrue("$pieces", pieces.zipWithNext().all { (one, next) -> next.length <= maxOf(120, 2 * one.length) })
         assertEquals("Krótko. To jest drugi akapit, w innym języku.", pieces.last()) // never in one piece with the long one before
         assertEquals(30, pieces.dropLast(1).sumOf { it.split("nothing.").size - 1 })
         val cell = "https://a/" + "!".repeat(20_000) + "x " + "a".repeat(20_000)

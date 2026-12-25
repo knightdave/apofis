@@ -8,7 +8,7 @@ import pl.rycerz.apofis.ui.markdown.MdBlock
 import pl.rycerz.apofis.ui.markdown.MdText
 import pl.rycerz.apofis.ui.markdown.replyBlocks
 
-private const val FIRST = 120 // characters of the first piece, about eight seconds; each further one may have twice as many
+private const val FIRST = 120 // characters of the first piece, about eight seconds
 private const val PIECE = 500
 private const val ALONE = 100 // a paragraph this long is not read in one piece with the next: that one may be in another language
 private const val LONGEST = 1500 // of a line; a longer one is a cell of a table
@@ -29,10 +29,12 @@ internal fun speakable(reply: String): List<String> {
         if (piece.isNotBlank()) pieces += piece.trim().toString()
         piece.clear()
     }
+    // Twice as long as the one before at most: a voice that needs half the time it speaks has it ready when that one ends.
+    fun most() = (2 * (pieces.lastOrNull()?.length ?: 0)).coerceIn(FIRST, PIECE)
     val lines = replyBlocks(lf(reply), done = true).flatMap { block -> block.chunks.flatMap { linesOf(block.kind, it) } }
     for (line in lines.flatMap { it.chunked(LONGEST) }.mapNotNull(::spoken)) {
         for (sentence in sentences(line)) {
-            if (piece.length + sentence.length > minOf(PIECE, FIRST shl minOf(pieces.size, 8))) end()
+            if (piece.length + sentence.length > most()) end()
             piece.append(sentence)
         }
         piece.append(' ')

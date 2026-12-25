@@ -40,7 +40,8 @@ import pl.rycerz.apofis.settings.Preferences
 
 private const val A = "The first paragraph is long enough to be a piece of its own, because it has more than one hundred characters."
 private const val B = "The second paragraph is long enough as well, so that the server is asked for it while the first one is heard."
-private const val C = "The third paragraph ends the reply."
+private const val C = "The third paragraph is made as well, so that a voice that is slow for once does not leave a gap between them."
+private const val D = "The fourth ends the reply."
 
 /** From the tap on the speaker to silence, by the server and by the phone's voice. */
 @RunWith(RobolectricTestRunner::class)
@@ -89,17 +90,19 @@ class ReadAloudTest {
     private fun next() = end.also { end = CompletableDeferred() }.complete(Unit)
 
     @Test
-    fun theNextPieceIsMadeWhileOneIsHeard() {
+    fun theNextTwoPiecesAreMadeWhileOneIsHeard() {
         server = { if (it == B) "" else it } // the server found nothing to say in it
-        reader.start("chat", "r1", "$A\n\n$B\n\n$C", SpeechWay.HERMES)
+        reader.start("chat", "r1", "$A\n\n$B\n\n$C\n\n$D", SpeechWay.HERMES)
         assertEquals(Reading("chat", "r1", SpeechWay.HERMES), reader.now.value)
-        until("the first piece") { heard == listOf(A) && asked == listOf(A, B) }
+        until("the first piece") { heard == listOf(A) && asked == listOf(A, B, C) }
         assertEquals(ReadingPhase.SOUNDING, phase)
         next()
-        until("the last piece") { heard == listOf(A, C) }
+        until("the third") { heard == listOf(A, C) && asked.last() == D }
+        next()
+        until("the last") { heard.last() == D }
         next()
         until("the end") { reader.now.value == null }
-        assertEquals(listOf(A, B, C), asked)
+        assertEquals(listOf(A, B, C, D), asked)
         assertEquals(emptyList<String>(), files)
     }
 
