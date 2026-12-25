@@ -20,11 +20,13 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.produce
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -147,9 +149,9 @@ class ReadAloud(
     /** Other sound pauses during [block]. A call, another app that starts to play or a headset that is pulled out ends the reading. */
     private suspend fun undisturbed(block: suspend () -> Unit) {
         val audio = context.getSystemService(AudioManager::class.java)
-        val mine = job // the next reading takes the sound from this one: that must not end the next
+        val mine = currentCoroutineContext().job // the next reading takes the sound from this one: that must not end the next
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(VOICE).setOnAudioFocusChangeListener { change ->
-            if (job === mine && (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)) stop()
+            if (mine.isActive && (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)) stop()
         }.build()
         val unplugged = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) = stop()
