@@ -27,10 +27,11 @@ Then write `Candidate passed: <SHA>` into the ledger, the file that `scripts/tag
 
 For a release that carries the picture add-on, the owner also checks the candidate on the phone:
 
-1. Settings, Pictures says "Add-on needed" and shows a command that names the candidate's SHA.
-2. Install the add-on with that command, restart the gateway and run the two `curl` checks, as in [server/apofis-media/README.md](server/apofis-media/README.md). Settings, Pictures, Check again then says "Ready".
+1. Without an add-on, Settings, Pictures says "Add-on needed". With one that is too old, the row in Settings, Speech that needs a newer one says so. Either shows a command that names the candidate's SHA.
+2. Install the add-on with that command, restart the gateway and run the `curl` checks, as in [server/apofis-media/README.md](server/apofis-media/README.md). Settings, Pictures, Check again then says "Ready".
 3. With one paid model turn that the owner grants, make a picture. It shows under its reply, and still opens offline after airplane mode on, a force stop and a restart of the app.
-4. Remove the test picture and the test chat.
+4. With "Hermes" chosen in both rows of Settings, Speech: speak a message, and have a reply read aloud.
+5. Remove the test picture and the test chat.
 
 A step that was declined or not run is recorded "unverified", never "passed".
 

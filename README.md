@@ -15,7 +15,8 @@ Apofis is an unofficial project. It is not affiliated with, endorsed by or conne
 - All chats of the agent are in one list. Chats of the API server can be continued on the phone, whichever program started them. Other chats (for example from Telegram, the command line or a scheduled job) are marked "Read only": you can read and archive them, but there is no message field, because the server does not take a message there.
 - An open chat shows what another program writes into it.
 - Temporary chats.
-- Notifications when a reply finishes or fails, or when a program posts a new chat.
+- When Hermes wants your approval for a command or asks a question, you answer in the chat.
+- Notifications when a reply finishes or fails, when Hermes needs your answer, or when a program posts a new chat.
 - Pictures that the agent saves and names in a reply show under that reply (needs the add-on).
 
 ## Requirements

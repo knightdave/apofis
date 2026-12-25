@@ -15,7 +15,7 @@ HERMES_DIR=~/hermes-agent nix develop .#emulator -c tools/emulator/run.sh Surviv
 ```
 
 `HERMES_PYTHON` names the environment's interpreter when it is not `$HERMES_DIR/venv/bin/python`. The script uses the
-loopback ports 18750 to 18752, emulator port 5640 and adb server port 5041 (`HERMES_PORT`, `MODEL_PORT`, `NTFY_PORT`,
+loopback ports 18750 to 18752, emulator ports 5640 and 5641 and adb server port 5041 (`HERMES_PORT`, `MODEL_PORT`, `NTFY_PORT`,
 `EMU_PORT`, `ANDROID_ADB_SERVER_PORT`) and refuses to start when one is in use. Logs, screenshots and the server's home
 stay in `build/emulator/`. It exits 0 only when every test it started passed and the app neither crashed nor stopped
 responding.

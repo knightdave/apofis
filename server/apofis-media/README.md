@@ -31,7 +31,7 @@ A text to read aloud goes through Hermes's own text to speech, with the provider
 
 On the gateway host, as the account the gateway runs as and with the gateway's `HERMES_HOME`:
 
-1. In the app, open Settings, Pictures. When it says "Add-on needed", copy the command it shows (Speech to text shows it too, also for an update). It has this form, with the commit of the app's release:
+1. In the app, open Settings, Pictures. When it says "Add-on needed", copy the command it shows (Speech to text and Read aloud show it too, when they need the add-on or a newer one). It has this form, with the commit of the app's release:
 
    ```sh
    hermes plugins install knightdave/apofis/server/apofis-media --ref <commit> --enable
@@ -49,7 +49,7 @@ On the gateway host, as the account the gateway runs as and with the gateway's `
 
 ## Check
 
-In the app, Settings, Pictures, tap Check again: it says Ready. In Speech to text and in Read aloud, Hermes can be chosen. Then check that the routes refuse a request without the key (use your API server's port):
+In the app, Settings, Pictures, tap Check again: it says Ready. In Speech to text and in Read aloud, Hermes can be chosen. If Speech to text says "Speech to text is off on your server", turn on `stt` in `config.yaml`. Then check that the routes refuse a request without the key (use your API server's port):
 
 ```sh
 B=http://127.0.0.1:8642/apofis-media/v1
@@ -63,13 +63,16 @@ Each prints `401`. A `404` means the route is not there: the plugin is not insta
 
 ## Update and remove
 
-An installed add-on keeps working with newer releases of the app while the app says Ready. To update it, remove it and install again as above, then restart the gateway:
+An installed add-on keeps working with newer releases of the app while the app says Ready. To update it, run the command that Speech to text or Read aloud shows: it removes the old version and installs the new one. Then restart the gateway. No command there means that no update is needed.
+
+To remove it for good:
 
 ```sh
 hermes plugins remove apofis-media
+hermes gateway restart
 ```
 
-To remove it for good, run the same command and then `hermes gateway restart`. The app then shows pictures that are not on the phone yet as file tiles again; fetched pictures stay on the phone. Version 1.1.0 added speech to text, version 1.2.0 reading aloud.
+The app then shows pictures that are not on the phone yet as file tiles again; fetched pictures stay on the phone. Version 1.1.0 added speech to text, version 1.2.0 reading aloud.
 
 ## The voice
 
@@ -79,16 +82,26 @@ The voice is the one of `tts` in `config.yaml`, for every reply, whatever its la
 hermes config set tts.edge.voice en-US-EmmaMultilingualNeural
 ```
 
-Not every "Multilingual" voice knows Polish, and some need as long to make the speech as to say it, so a reply stops between its parts.
+Not every "Multilingual" voice can speak Polish. Some are slow: then there are pauses while a reply is read.
 
-Hermes before 1.1.0 can come with a library this service no longer answers; then the app says "Your server could not read it aloud", and Hermes logs a `403`.
+Hermes installs the library for this service when it first needs it, and a gateway that is already running may not be able to load it. Install it first, then restart the gateway:
+
+```sh
+hermes pm install --extra edge-tts
+hermes gateway restart
+```
+
+When the app says "Your server could not read it aloud":
+
+- If the library was installed after the gateway started, for example by a first try, restart the gateway once more.
+- If Hermes logs a `403`, its library is too old for this service: update Hermes. 1.0.8 and 1.1.1 have one that works.
 
 ## Limits
 
 - PNG, JPEG, GIF and WebP, by name and by signature, at most 10 MiB each.
-- A request body of at most 8 KiB and a path of at most 1024 characters.
+- A picture request of at most 8 KiB, with a path of at most 1024 characters.
 - Two files are read at a time; further requests wait.
-- A recording of at most 2 MiB (the app stops at three minutes, about 0.5 MB) and a text of at most 2000 characters (the app sends a reply in pieces), one of either at a time: a local speech model can take gigabytes of memory.
+- A recording of at most 2 MiB (the app stops at three minutes, about 0.5 MB) and a text of at most 2000 characters (the app sends a reply in pieces; request at most 16 KiB, sound at most 10 MiB), one of either at a time: a local speech model can take gigabytes of memory.
 - The plugin logs only `apofis-media: ready` or `apofis-media: not ready (<reason>)`, never a path, a key or a word that was spoken or read. Hermes itself may log a requested path, for example with a Docker terminal, and that it transcribed a file or made a sound file.
 - No answer repeats anything from the request.
 
