@@ -20,9 +20,8 @@ X-UnifiedPush: 1
 
 - Linux, `python3` 3.9 or newer on the gateway's `PATH`. Standard library only.
 - The ntfy app on the phone, chosen in Apofis under Settings, Notifications.
-- Checked against Hermes Agent `44dba15bf2` (all three events through Hermes' hook runner). `posted`
-  needs a Hermes whose scheduler can deliver a result as a new API chat; elsewhere that entry does
-  nothing.
+- The hook was checked with the hook runner of Hermes Agent 1.0.8 and 1.1.1. `posted` needs a Hermes whose
+  scheduler can deliver a result as a new API chat. These two releases cannot; there that entry does nothing.
 
 ## Install
 

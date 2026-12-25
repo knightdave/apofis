@@ -1,8 +1,8 @@
 # Hermes API notes
 
 What the app depends on in the API of Hermes Agent. Unless a sentence says otherwise, it was read from the source of
-v0.22.5 (commit `a8fed44bbe`) and watched against that version on 2026-11-19; file and function names refer to it.
-Later releases differ; some statements name a newer one, 1.0.6 (commit `44dba15bf2`, 2026-12-21).
+v0.22.5 and watched against that version on 2026-11-19; file and function names refer to it.
+Later releases differ; some statements name a newer one, 1.0.8 (2026-12-20).
 
 Test fixtures are in `app/src/test/resources/fixtures/`. The capabilities fixture is a synthetic example. In the
 recorded ones, numbers under `usage` and token counts are placeholders, and model and provider names are `example-*`.
@@ -42,7 +42,7 @@ fits an effort to the model; the app offers all but minimal, ultra and persisten
 
 `authenticated` can be true without a sign-in: a guest account that Hermes keeps for connectors
 (`auth_method: anonymous`) lists Nous Portal with its whole catalog, although such a guest runs no
-model, and no key of the row says so (read in `44dba15b` and in the main branch of 2026-12-23). The
+model, and no key of the row says so (read in 1.0.8 and in the main branch of 2026-12-23). The
 server hides a provider with `model_catalog.excluded_providers`, effective without a restart.
 
 ### POST /api/sessions
@@ -299,7 +299,7 @@ so the boundaries between steers cannot be recovered: show the inner text as one
 `pending_controls` was `[]` in every recorded status. When it is not, it lists the prompts below, and the status turns
 `waiting_for_approval` when one has `kind: "approval"`. Shapes from `gateway/session_pending_controls.py`.
 
-A clarify request could not be provoked: in `a8fed44bbe` the `hermes-api-server` toolset leaves the clarify tool out
+A clarify request could not be provoked: in v0.22.5 the `hermes-api-server` toolset leaves the clarify tool out
 (`toolsets.py`), and the model answered in text.
 
 `approval.request` event on `/v1/runs/{id}/events` in canonical mode (envelope from
@@ -353,7 +353,7 @@ From source; not provoked (it needs a long chat).
 
 The script is `server/apofis-push/apofis_push.py`; what it sends and its limits are in
 [its README](../server/apofis-push/README.md). Read from source; `finished` and `posted` were also watched live on a
-private server running 1.0.6.
+private server running 1.0.8.
 
 - **Runner.** `hooks: <event>: [{command, timeout}]`. Hermes applies `os.path.expanduser` to the
   whole command string and splits it without a shell, so only a leading `~` expands; the hook runs
