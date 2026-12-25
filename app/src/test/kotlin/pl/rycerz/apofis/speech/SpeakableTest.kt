@@ -48,6 +48,8 @@ class SpeakableTest {
         assertTrue("$pieces", pieces.zipWithNext().all { (one, next) -> next.length <= maxOf(120, 2 * one.length) })
         assertEquals("Krótko. To jest drugi akapit, w innym języku.", pieces.last()) // never in one piece with the long one before
         assertEquals(30, pieces.dropLast(1).sumOf { it.split("nothing.").size - 1 })
+        val list = speakable("Oto wynik sprawdzenia dysku, które uruchomiłem dziś rano na serwerze.\n\n1. Kopia zapasowa jest aktualna i ma wszystkie pliki.")
+        assertEquals("1. Kopia zapasowa jest aktualna i ma wszystkie pliki.", list.last()) // the number is not left behind
         val cell = "https://a/" + "!".repeat(20_000) + "x " + "a".repeat(20_000)
         assertTrue(speakable("| A |\n|---|\n| $cell |").all { it.length <= 1_502 }) // no end of a sentence in sight
     }

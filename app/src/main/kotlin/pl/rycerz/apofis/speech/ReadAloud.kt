@@ -40,9 +40,9 @@ enum class ReadingPhase { PREPARING, SOUNDING, FAILED }
 
 /**
  * Reads replies aloud, one at a time and in pieces ([speakable]): the next two are made while one is heard, so the first
- * words do not wait for the rest and a slow answer leaves no gap. The phone's voice and the server ([speak]) both make sound files, and Apofis plays them itself
- * ([play]): it ends the same way for both, and Android 17 silences a voice whose own app is not on the screen. One per app,
- * like [Speech], and only on the main thread.
+ * words do not wait for the rest and a slow answer leaves no gap. The phone's voice and the server ([speak]) both make sound
+ * files, and Apofis plays them itself ([play]): so it ends the same way for both, and it does not matter whether Android 17
+ * lets the voice's own app, which is not on the screen, be heard. One per app, like [Speech], and only on the main thread.
  */
 class ReadAloud(
     private val context: Context,

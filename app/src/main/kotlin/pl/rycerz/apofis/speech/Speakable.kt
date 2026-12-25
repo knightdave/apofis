@@ -82,7 +82,8 @@ private fun sentences(line: String): List<String> {
     var from = ends.first()
     var to = ends.next()
     while (to != BreakIterator.DONE) {
-        out += line.substring(from, to)
+        val sentence = line.substring(from, to)
+        if (out.lastOrNull()?.none(Char::isLetter) == true) out[out.lastIndex] += sentence else out += sentence // "1." stays with its words
         from = to
         to = ends.next()
     }
