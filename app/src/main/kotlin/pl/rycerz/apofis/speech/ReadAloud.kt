@@ -133,13 +133,16 @@ class ReadAloud(
                 }
             }
             undisturbed {
+                var heard = false
                 for (made in sounds) {
                     val sound = made.getOrThrow()
-                    if (sound.length() == 0L) continue // nothing in it to say
+                    if (sound.length() <= EMPTY_WAV) continue // nothing in it to say
+                    heard = true
                     sounding()
                     play(sound)
                     sound.delete()
                 }
+                if (!heard) throw IOException("not a word was made") // the voice has no data for the language, or there are only names of files
             }
         } finally {
             voice?.close()
@@ -166,6 +169,8 @@ class ReadAloud(
         }
     }
 }
+
+private const val EMPTY_WAV = 44L // bytes: only a header
 
 internal class NoSound : IOException("Android lets the app play nothing now")
 

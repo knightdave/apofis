@@ -57,10 +57,11 @@ class ReadAloudTest {
         app, Preferences(app), scope,
         speak = { text, sound ->
             asked += text
-            sound.writeText(server(text))
+            val said = server(text)
+            sound.writeText(if (said.isEmpty()) " ".repeat(44) else said.padEnd(60)) // as long as an empty WAV file, or longer
         },
         play = { sound ->
-            heard += sound.readText()
+            heard += sound.readText().trim()
             try {
                 end.await()
             } finally {
@@ -91,7 +92,7 @@ class ReadAloudTest {
 
     @Test
     fun theNextTwoPiecesAreMadeWhileOneIsHeard() {
-        server = { if (it == B) "" else it } // the server found nothing to say in it
+        server = { if (it == B) "" else it } // nothing to say in it
         reader.start("chat", "r1", "$A\n\n$B\n\n$C\n\n$D", SpeechWay.HERMES)
         assertEquals(Reading("chat", "r1", SpeechWay.HERMES), reader.now.value)
         until("the first piece") { heard == listOf(A) && asked == listOf(A, B, C) }
@@ -118,6 +119,10 @@ class ReadAloudTest {
         assertEquals(listOf(A, B), asked)
         reader.start("chat", "r1", C, SpeechWay.HERMES)
         until("another try") { heard == listOf(A, C) }
+        server = { "" }
+        reader.start("chat", "r1", "$A\n\n$B", SpeechWay.HERMES)
+        until("not a word") { phase == ReadingPhase.FAILED }
+        assertEquals(SpeechProblem.NOT_READ to listOf(A, C), reader.now.value?.problem to heard)
         audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED) // during a call
         reader.start("chat", "r1", A, SpeechWay.HERMES)
         until("the refusal") { phase == ReadingPhase.FAILED }
@@ -158,12 +163,13 @@ class ReadAloudTest {
             }
         })
         ShadowTextToSpeech.addLanguageAvailability(Locale.forLanguageTag("pl"))
-        reader.start("chat", "r1", "Dysk jest prawie pełny.", SpeechWay.PHONE)
+        val text = "Dysk jest prawie pełny, ale można usunąć stare obrazy."
+        reader.start("chat", "r1", text, SpeechWay.PHONE)
         until("the voice") { ShadowTextToSpeech.getLastTextToSpeechInstance() != null }
         val voice = shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance())
         voice.simulateSynthesizeToFileResult(TextToSpeech.SUCCESS) // from now on: it writes the text into the file and says so
         voice.onInitListener.onInit(TextToSpeech.SUCCESS)
-        until("the sound") { heard == listOf("Dysk jest prawie pełny.\n") }
+        until("the sound") { heard == listOf(text) }
         assertEquals("pl", voice.currentLanguage.language)
         next()
         until("the end") { reader.now.value == null && voice.isShutdown }

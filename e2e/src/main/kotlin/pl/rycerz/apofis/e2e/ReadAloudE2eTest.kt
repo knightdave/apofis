@@ -26,7 +26,7 @@ class ReadAloudE2eTest {
     fun start() {
         app.shell("settings put secure $VOICE pl.rycerz.apofis.e2e")
         app.freshStart()
-        app.send(app.connect(app.directUrl), "Test 9. Reply with exactly: apofis-e2e-9")
+        app.send(app.connect(app.directUrl), "Test 9. Reply with one short sentence that includes apofis-e2e-9")
         app.waitFor("the reply and its speaker", 60_000) { app.hasDesc(read) }
         app.click(read)
         // The voice is named as Android names it; the test's app has no name of its own.

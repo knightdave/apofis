@@ -51,7 +51,7 @@ class ReadAloudUiTest {
         speak = { text, sound: File ->
             asked += text
             failure?.let { throw it }
-            sound.writeText(text)
+            sound.writeText(text.padEnd(60)) // longer than an empty sound
         },
         play = { awaitCancellation() },
     )
