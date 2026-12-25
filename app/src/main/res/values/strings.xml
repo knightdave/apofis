@@ -367,7 +367,7 @@
     <string name="speech_addon_needed">Needs the add-on on your server</string>
     <string name="read_aloud">Read aloud</string>
     <string name="read_stop">Stop reading</string>
-    <string name="read_failed_phone">The phone\'s voice stopped working</string>
+    <string name="read_failed_phone">Your phone could not read it aloud</string>
     <string name="read_failed_server">Your server could not read it aloud</string>
     <string name="read_hermes_note">Your server reads it, with its own voice</string>
     <string name="read_phone_note">Your phone reads it, also without a connection</string>
