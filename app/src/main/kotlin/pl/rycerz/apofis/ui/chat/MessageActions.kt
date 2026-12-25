@@ -3,6 +3,7 @@ package pl.rycerz.apofis.ui.chat
 import androidx.annotation.StringRes
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,6 +29,10 @@ import pl.rycerz.apofis.R
 import pl.rycerz.apofis.ui.markdown.rememberCopier
 import pl.rycerz.apofis.chat.ChatItem
 import pl.rycerz.apofis.chat.UserMessage
+import pl.rycerz.apofis.speech.Reading
+import pl.rycerz.apofis.speech.ReadingPhase
+import pl.rycerz.apofis.speech.SpeechProblem
+import pl.rycerz.apofis.speech.SpeechWay
 import pl.rycerz.apofis.ui.theme.ApofisIconButton
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 import pl.rycerz.apofis.ui.theme.wash
@@ -44,17 +49,23 @@ internal const val PAGE_CHARS = 8000
  */
 internal fun unsettled(items: List<ChatItem>): Boolean = items.any { it is UserMessage && it.runId != null }
 
-/** Copy of a message's stored [text], line endings LF. The result shows below the button, never taking its room. */
+/**
+ * Copy of a message's stored [text], line endings LF, and [more] beside it. The result, or [note], shows below the
+ * buttons, never taking their room.
+ */
 @Composable
-internal fun MessageActionRow(text: String, modifier: Modifier = Modifier, alignEnd: Boolean = false) {
+internal fun MessageActionRow(text: String, modifier: Modifier = Modifier, alignEnd: Boolean = false, @StringRes note: Int? = null, more: @Composable () -> Unit = {}) {
     val copier = rememberCopier()
     Column(modifier, horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start) {
-        ApofisIconButton(onClick = { copier.copy(lf(text)) }, contentDescription = stringResource(R.string.chat_copy), visualSize = 28.dp) {
-            Icon(painterResource(R.drawable.lucide_copy), null, Modifier.size(16.dp), tint = ApofisTheme.colors.actionIcon)
+        Row {
+            ApofisIconButton(onClick = { copier.copy(lf(text)) }, contentDescription = stringResource(R.string.chat_copy), visualSize = 28.dp) {
+                Icon(painterResource(R.drawable.lucide_copy), null, Modifier.size(16.dp), tint = ApofisTheme.colors.actionIcon)
+            }
+            more()
         }
-        copier.note?.let {
+        (copier.note?.note ?: note)?.let {
             Text(
-                stringResource(it.note),
+                stringResource(it),
                 Modifier.padding(horizontal = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.labelMedium,
                 color = ApofisTheme.colors.muted,
@@ -63,6 +74,28 @@ internal fun MessageActionRow(text: String, modifier: Modifier = Modifier, align
             )
         }
     }
+}
+
+/** The speaker beside Copy: [onRead] has the reply read aloud; while [reading] is, it is crossed and [onStop] ends it. A ring turns until the first words. */
+@Composable
+internal fun ReadButton(reading: Reading?, onRead: () -> Unit, onStop: () -> Unit) {
+    val on = reading?.active == true
+    ApofisIconButton(onClick = if (on) onStop else onRead, contentDescription = stringResource(if (on) R.string.read_stop else R.string.read_aloud), visualSize = 28.dp) {
+        if (reading?.phase == ReadingPhase.PREPARING) Spinner(28.dp, MaterialTheme.colorScheme.primary)
+        val tint = if (on) MaterialTheme.colorScheme.primary else ApofisTheme.colors.actionIcon
+        Icon(painterResource(if (on) R.drawable.lucide_volume_x else R.drawable.lucide_volume_2), null, Modifier.size(16.dp), tint = tint)
+    }
+}
+
+/** Why it was not read, for the line below the buttons. */
+@get:StringRes
+internal val Reading.note: Int? get() = when {
+    active -> null
+    way == SpeechWay.PHONE -> R.string.read_failed_phone
+    problem == SpeechProblem.NO_CONNECTION -> R.string.speech_no_connection
+    problem == SpeechProblem.KEY_REJECTED -> R.string.chat_status_key_rejected
+    problem == SpeechProblem.NOT_OFFERED -> R.string.speech_not_offered
+    else -> R.string.read_failed_server
 }
 
 /** A 13 sp primary text button with a 48 dp touch height and the theme's wash (notice actions, Show more). */

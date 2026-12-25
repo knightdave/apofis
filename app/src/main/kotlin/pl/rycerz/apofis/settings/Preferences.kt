@@ -29,7 +29,8 @@ class Preferences(context: Context) {
     private val vibrate = MutableStateFlow(prefs.getBoolean(HAPTICS, true))
     private val enter = MutableStateFlow(prefs.getBoolean(ENTER_TO_SEND, false))
     private val frosted = MutableStateFlow(prefs.getBoolean(BLUR, false))
-    private val speech = MutableStateFlow(prefs.getString(SPEECH_WAY, null)?.let { s -> SpeechWay.entries.firstOrNull { it.name == s } })
+    private val speech = MutableStateFlow(way(SPEECH_WAY))
+    private val voice = MutableStateFlow(way(VOICE_WAY))
     private val fontScale = MutableStateFlow(chatFontScaleStep(prefs.getFloat(CHAT_FONT_SCALE, 1f)))
 
     // StateFlows so the first frame already has the stored theme.
@@ -41,6 +42,7 @@ class Preferences(context: Context) {
     val blur: StateFlow<Boolean> = frosted // frosted glass behind the composer and the scroll button
     val chatFontScale: StateFlow<Float> = fontScale // the message list's text size
     val speechWay: StateFlow<SpeechWay?> = speech // who turns speech into text; null until the user chose
+    val voiceWay: StateFlow<SpeechWay?> = voice // who reads a reply aloud; null until the user chose
 
     fun setThemeMode(value: ThemeMode) = write(mode, value) { putString(THEME_MODE, value.name) }
     fun setDynamicColor(value: Boolean) = write(dynamic, value) { putBoolean(DYNAMIC_COLOR, value) }
@@ -48,6 +50,7 @@ class Preferences(context: Context) {
     fun setHaptics(value: Boolean) = write(vibrate, value) { putBoolean(HAPTICS, value) }
     fun setEnterToSend(value: Boolean) = write(enter, value) { putBoolean(ENTER_TO_SEND, value) }
     fun setSpeechWay(value: SpeechWay) = write(speech, value) { putString(SPEECH_WAY, value.name) }
+    fun setVoiceWay(value: SpeechWay) = write(voice, value) { putString(VOICE_WAY, value.name) }
     fun setBlur(value: Boolean) = write(frosted, value) { putBoolean(BLUR, value) }
     fun setChatFontScale(value: Float) = chatFontScaleStep(value).let { write(fontScale, it) { putFloat(CHAT_FONT_SCALE, it) } }
 
@@ -55,6 +58,8 @@ class Preferences(context: Context) {
     var lastChat: String?
         get() = prefs.getString(LAST_CHAT, null)
         set(value) = prefs.edit { putString(LAST_CHAT, value) }
+
+    private fun way(key: String) = prefs.getString(key, null)?.let { s -> SpeechWay.entries.firstOrNull { it.name == s } }
 
     /** Shown at once and stored in the background: the shown value and the memory cache are always the same. */
     private fun <T> write(flow: MutableStateFlow<T>, value: T, put: SharedPreferences.Editor.() -> Unit) {
@@ -71,6 +76,7 @@ class Preferences(context: Context) {
         const val BLUR = "blur"
         const val CHAT_FONT_SCALE = "chat_font_scale"
         const val SPEECH_WAY = "speech_way"
+        const val VOICE_WAY = "voice_way"
         const val LAST_CHAT = "last_chat"
     }
 }

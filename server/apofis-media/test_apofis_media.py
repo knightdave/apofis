@@ -24,6 +24,7 @@ NAME = "hermes_plugins.apofis_media"
 PING = "/apofis-media/v1/ping"
 FILE = "/apofis-media/v1/file"
 SPEECH = "/apofis-media/v1/transcribe"
+VOICE = "/apofis-media/v1/speak"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
 KEY = "k" * 40
 
@@ -247,7 +248,7 @@ class RoutesTest(Base):
     def test_no_key_or_a_wrong_one_reads_nothing(self):
         self.wire(media=Media())
         for key in (None, "w" * 40):
-            for route in (PING, FILE, SPEECH):
+            for route in (PING, FILE, SPEECH, VOICE):
                 with self.subTest(key=key, route=route):
                     request = Request(self.put("cache/images/a.png"), key=key)
                     r = self.ask(route, request)
@@ -264,9 +265,9 @@ class RoutesTest(Base):
         factory(self.app, types.SimpleNamespace(_check_auth=lambda request: None))  # as Hermes calls it
         self.assertEqual(platform, "api_server")
         self.assertEqual({path: method for path, (method, _) in self.app.routes.items()},
-                         {PING: "GET", FILE: "POST", SPEECH: "POST"})
+                         {PING: "GET", FILE: "POST", SPEECH: "POST", VOICE: "POST"})
         self.assertEqual(self.ask(PING, Request()).body, b'{"name":"apofis-media","protocol":1,"ready":true,'
-                         b'"max_bytes":10485760,"types":["png","jpeg","gif","webp"],"speech":true}')
+                         b'"max_bytes":10485760,"types":["png","jpeg","gif","webp"],"speech":true,"voice":true}')
 
     def test_not_ready(self):
         with self.assertLogs(NAME, logging.WARNING) as logs:
@@ -358,7 +359,8 @@ class SpeechTest(Base):
         for media, on in ((Media(), True), (Media(enabled=False), False), (Media(provider="none"), False), (Broken(), False), (None, False)):
             self.wire(media=media)
             self.assertIs(json.loads(self.ask(PING, Request()).body)["speech"], on)
-        self.assertNotIn(SPEECH, self.app.routes)  # a Hermes without the service
+            self.assertIs(json.loads(self.ask(PING, Request()).body)["voice"], media is not None)
+        self.assertEqual([r for r in self.app.routes if r in (SPEECH, VOICE)], [])  # a Hermes without the service
 
         class Changed:
             @property
@@ -386,6 +388,46 @@ class SpeechTest(Base):
             return await asyncio.gather(*(self.app.routes[SPEECH][1](Request(body=self.OGG)) for _ in range(3)))
         self.assertEqual([r.status for r in asyncio.run(main())], [200] * 3)
         self.assertEqual((most[0], len(media.heard)), (1, 3))
+
+
+class VoiceTest(Base):
+    MP3 = b"\xff\xf3" + b"\x01" * 300
+
+    def read(self, text="Cześć.", sound=MP3, files=1, body=None):
+        """The answer to a text for which Hermes makes so many files of sound, or raises it."""
+        def synthesize(said):
+            self.said = said
+            if isinstance(sound, Exception):
+                raise sound
+            return types.SimpleNamespace(paths=tuple(self.put("%d.mp3" % i, sound, self.top) for i in range(files)))
+        self.said = None
+        self.wire(media=types.SimpleNamespace(settings=Media().settings, synthesize=synthesize))
+        return self.ask(VOICE, Request(body=json.dumps({"text": text}).encode() if body is None else body))
+
+    def test_a_text_gives_its_sound(self):
+        for sound, kind in ((self.MP3, "audio/mpeg"), (b"ID3\x04", "audio/mpeg"), (b"OggS\x00", "audio/ogg"),
+                            (b"RIFF\x00\x00\x00\x00WAVE", "audio/wav"), (b"fLaC", "audio/flac"), (b"\x00\x00\x00\x18ftypM4A ", "audio/mp4")):
+            r = self.read(sound=sound)
+            self.assertEqual((r.status, r.content_type, r.body, r.headers), (200, kind, sound, {"Cache-Control": "no-store"}))
+            self.assertEqual(self.said, "Cześć.")
+
+    def test_nothing_to_say_is_no_failure(self):
+        r = self.read(sound=ValueError("Text is empty after TTS cleanup"))
+        self.assertEqual((r.status, r.body), (200, b""))
+
+    def test_what_is_refused(self):
+        for asked, status, code in (({"text": "a" * (self.core.MAX_TEXT + 1)}, 400, "bad_request"), ({"body": b'{"text": 1}'}, 400, "bad_request"),
+                                    ({"body": b'{"text": "a", "voice": "b"}'}, 400, "bad_request"),
+                                    ({"body": b" " * self.core.TEXT_LIMIT + b'{"text": "a"}'}, 400, "bad_request"),
+                                    ({"sound": ValueError("edge refused /srv/secret")}, 502, "voice_failed"), ({"sound": b"<html>"}, 502, "voice_failed"),
+                                    ({"files": 2}, 502, "voice_failed"), ({"files": 0}, 502, "voice_failed"),
+                                    ({"sound": self.MP3.ljust(self.core.MAX_SOUND + 1, b"0")}, 502, "voice_failed"),
+                                    ({"sound": RuntimeError("no such host")}, 500, "internal")):
+            with self.subTest(code=code, asked=str(asked)[:60]):
+                r = self.read(**asked)
+                self.assertRefused(r, status, code)
+                self.assertNotIn(b"secret", r.body)
+                self.assertEqual(self.said is None, status == 400)
 
 
 if __name__ == "__main__":

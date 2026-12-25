@@ -1,5 +1,5 @@
 """Pure logic of the apofis-media plugin: the request body, the fence and the bounded read, a recording and
-its words, and the fixed error bodies. Standard library only. It never logs and never puts input or exception
+its words, a text and its sound, and the fixed error bodies. Standard library only. It never logs and never puts input or exception
 text into an answer.
 """
 import json
@@ -11,14 +11,19 @@ import tempfile
 PROTOCOL = 1
 MAX_BYTES = 10485760
 MAX_AUDIO = 2097152  # the app stops at three minutes, about 0.5 MB
+MAX_TEXT = 2000  # characters; the app has a reply read in pieces of at most 1500
+MAX_SOUND = 10485760  # of such a piece
 TYPES = ("png", "jpeg", "gif", "webp")
 
 BODY_LIMIT = 8192
+TEXT_LIMIT = 16384
 PATH_MAX = 1024
 SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 ROOTS = (("cache", "generated", "images"), ("cache", "images"))
 # How Hermes tells of a recording without words: an online provider, a command without output, a command that says so.
 SILENCE = re.compile(r"empty transcript|produced no stdout|no speech (was )?(recogni[sz]ed|detected|found)", re.IGNORECASE)
+NOTHING_TO_SAY = re.compile(r"empty after TTS cleanup", re.IGNORECASE)  # Hermes leaves out addresses, file names and the like
+SOUNDS = (("audio/ogg", 0, b"OggS"), ("audio/flac", 0, b"fLaC"), ("audio/mpeg", 0, b"ID3"), ("audio/wav", 8, b"WAVE"), ("audio/mp4", 4, b"ftyp"))
 SIGNATURES = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"),
               (b"GIF87a", "image/gif"), (b"GIF89a", "image/gif"))
 
@@ -30,6 +35,7 @@ _ERRORS = {
     "not_a_recording": (415, "The body is not an Ogg recording."),
     "speech_off": (501, "Speech to text is off on this server."),
     "speech_failed": (502, "The recording could not be turned into text."),
+    "voice_failed": (502, "The text could not be read aloud."),
     "internal": (500, "The plugin hit an internal error."),
     "hermes_incompatible": (503, "This Hermes version does not fit the plugin."),
 }
@@ -56,15 +62,31 @@ async def read_body(read, limit):
     return bytes(raw)
 
 
-async def parse_body(read):
-    """The path of a file request {"path": "<absolute path>"}. Reads at most BODY_LIMIT + 1 bytes."""
-    raw = await read_body(read, BODY_LIMIT)
+async def _only_field(read, limit, name):
+    """The string of a request {name: "<string>"}. Reads at most limit + 1 bytes."""
+    raw = await read_body(read, limit)
     try:
-        obj = json.loads(raw.decode("utf-8")) if len(raw) <= BODY_LIMIT else None
+        obj = json.loads(raw.decode("utf-8")) if len(raw) <= limit else None
     except (ValueError, RecursionError):
         obj = None
-    path = obj.get("path") if isinstance(obj, dict) and len(obj) == 1 else None
-    if not isinstance(path, str) or len(path) > PATH_MAX or not path.startswith("/"):
+    value = obj.get(name) if isinstance(obj, dict) and len(obj) == 1 else None
+    if not isinstance(value, str):
+        raise Refused("bad_request")
+    return value
+
+
+async def parse_text(read):
+    """The text of a request {"text": "<what to read aloud>"}."""
+    text = await _only_field(read, TEXT_LIMIT, "text")
+    if len(text) > MAX_TEXT:
+        raise Refused("bad_request")
+    return text
+
+
+async def parse_body(read):
+    """The path of a file request {"path": "<absolute path>"}."""
+    path = await _only_field(read, BODY_LIMIT, "path")
+    if len(path) > PATH_MAX or not path.startswith("/"):
         raise Refused("bad_request")
     if not path.lower().endswith(SUFFIXES):
         raise Refused("not_a_picture")
@@ -130,3 +152,29 @@ def transcribe(data, media):
             if SILENCE.search(str(e)):
                 return ""
             raise Refused("speech_failed" if speech_on(media) else "speech_off") from None
+
+
+def speak(text, media):
+    """(content type, bytes) of text read by Hermes's own voice; no bytes when there is nothing in it to say. Hermes
+    keeps the file for a day in its audio cache, like that of any voice message."""
+    try:
+        paths = media.synthesize(text).paths
+    except ValueError as e:
+        if NOTHING_TO_SAY.search(str(e)):
+            return "application/octet-stream", b""
+        raise Refused("voice_failed") from None
+    if len(paths) != 1:  # only a long text becomes several
+        raise Refused("voice_failed")
+    try:
+        with open(paths[0], "rb") as f:
+            data = f.read(MAX_SOUND + 1)
+    except OSError:
+        raise Refused("voice_failed") from None
+    if len(data) > MAX_SOUND:
+        raise Refused("voice_failed")
+    for content_type, at, signature in SOUNDS:
+        if data[at:].startswith(signature):
+            return content_type, data
+    if data[:1] == b"\xff" and data[1:2] >= b"\xe0":  # MP3 without a tag
+        return "audio/mpeg", data
+    raise Refused("voice_failed")

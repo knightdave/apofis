@@ -79,6 +79,7 @@ import pl.rycerz.apofis.share.Share
 import pl.rycerz.apofis.share.SHARE_NOTE_ORDER
 import pl.rycerz.apofis.share.ShareIntent
 import pl.rycerz.apofis.share.readShare
+import pl.rycerz.apofis.speech.ReadAloud
 import pl.rycerz.apofis.speech.Speech
 import pl.rycerz.apofis.sync.ChatRepository
 import pl.rycerz.apofis.sync.News
@@ -118,8 +119,9 @@ class Connected internal constructor(
     @Volatile internal var fresh: Boolean = false,
     /** Tells what other programs did in this server's chats ([look]). */
     private val news: News? = null,
-    /** The microphone: the container's one, shared by its connections. */
+    /** The microphone and the voice: the container's ones, shared by its connections. */
     val speech: Speech? = null,
+    val readAloud: ReadAloud? = null,
 ) {
     private val liveApi = api
 
@@ -427,17 +429,25 @@ class AppContainer(
     /** Speech for the cached chats' drafts, asked of the connection current when the recording is ready. */
     internal val speech = Speech(
         app, composer, preferences, CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.Main.immediate + logOnly),
-        transcribe = { recording ->
-            val conn = load() ?: throw ApiError.Network(IOException("not connected"))
-            try {
-                conn.api.transcribe(recording)
-            } catch (e: ApiError.NotFound) {
-                conn.agentFiles?.check() // the add-on may be gone: the settings then say so
-                throw e
-            }
-        },
+        transcribe = { recording -> askAddon { it.transcribe(recording) } },
         send = ::sendDraft,
     )
+
+    /** Reads the replies of the cached chats aloud. */
+    internal val readAloud = ReadAloud(
+        app, preferences, CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.Main.immediate + logOnly),
+        speak = { text, sound -> askAddon { it.speak(text, sound) } },
+    )
+
+    private suspend fun <T> askAddon(ask: suspend (HermesApi) -> T): T {
+        val conn = load() ?: throw ApiError.Network(IOException("not connected"))
+        try {
+            return ask(conn.api)
+        } catch (e: ApiError.NotFound) {
+            conn.agentFiles?.check() // the add-on may be gone: the settings then say so
+            throw e
+        }
+    }
 
     /** Sends the draft of a chat that is not on the screen, as a tap on Send there would. A command, or a draft that waits behind a question, stays. */
     private fun sendDraft(key: String, run: String?) {
@@ -451,6 +461,7 @@ class AppContainer(
     internal val startup: Job = scope.launch {
         clearDecodeTemps(app.cacheDir)
         speech.clearFiles()
+        readAloud.clearFiles()
         collectImages()
     }
 
@@ -600,7 +611,10 @@ class AppContainer(
     /** App is visible: follow active runs, then send what is queued. Failures are logged, never thrown. */
     fun onStart(): Job {
         visible++
-        scope.launch { speech.look() }
+        scope.launch {
+            speech.look()
+            readAloud.look()
+        }
         return resumeSoon()
     }
 
@@ -727,7 +741,7 @@ class AppContainer(
         return Connected(c, api, db, repo, queue, follower, open, runScope, composer, generation, imageStore, {
             startup.join() // the start-up sweep of decode temps finishes before the first conversion makes one
             convertImage(it)
-        }, fresh = fresh, news = News(api, db, notifier, generation, active = open::get), speech = speech).also { connected = it }
+        }, fresh = fresh, news = News(api, db, notifier, generation, active = open::get), speech = speech, readAloud = readAloud).also { connected = it }
     }
 }
 

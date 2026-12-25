@@ -29,6 +29,9 @@ import org.robolectric.annotation.GraphicsMode
 import pl.rycerz.apofis.chat.AssistantReply
 import pl.rycerz.apofis.chat.UserMessage
 import pl.rycerz.apofis.settings.ThemeMode
+import pl.rycerz.apofis.speech.Reading
+import pl.rycerz.apofis.speech.ReadingPhase
+import pl.rycerz.apofis.speech.SpeechWay
 import pl.rycerz.apofis.ui.FIXED_NOW
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 
@@ -65,7 +68,12 @@ class MessagesScreenshotTest {
             for (row in rows) when (row) {
                 is UserRow -> UserBubble(row.message, onRetry = {}, onCancel = {})
                 is TextRow -> TextBlock(row)
-                is FooterRow -> ReplyFooter(row.reply, null, emptyMap(), answering = false, actions = object : ChatActions {}, copy = true)
+                is FooterRow -> for (reading in listOf(null, ReadingPhase.PREPARING, ReadingPhase.SOUNDING, ReadingPhase.FAILED)) {
+                    ReplyFooter(
+                        row.reply, null, emptyMap(), answering = false, actions = object : ChatActions {}, copy = true, readable = row.readable,
+                        reading = reading?.let { Reading("k", row.reply.key, SpeechWay.PHONE, it) },
+                    )
+                }
                 else -> error("unexpected $row")
             }
         }

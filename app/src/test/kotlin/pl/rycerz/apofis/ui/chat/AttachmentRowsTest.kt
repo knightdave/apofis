@@ -60,7 +60,7 @@ class AttachmentRowsTest {
         val r = reply("r1", text, steps = listOf(step))
         val got = local(listOf(r))
         val expected = listOf(StepsRow(r)) + replyRows("r1", text, done = true, links = true) +
-            listOf(AttachmentRow(r, 0, Attachment(chart, PICTURE)), AttachmentRow(r, 1, Attachment(pdf, FILE)), FooterRow(r))
+            listOf(AttachmentRow(r, 0, Attachment(chart, PICTURE)), AttachmentRow(r, 1, Attachment(pdf, FILE)), FooterRow(r, readable = true))
         assertEquals(expected, got)
         assertEquals("duplicate keys crash the list", got.size, got.map { it.key }.toSet().size)
     }

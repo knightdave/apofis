@@ -357,5 +357,14 @@
     <string name="speech_server_off">Zamiana mowy na tekst jest wyłączona na Twoim serwerze</string>
     <string name="speech_addon_old">Potrzebny nowszy dodatek na Twoim serwerze</string>
     <string name="speech_addon_needed">Potrzebny dodatek na Twoim serwerze</string>
+    <string name="read_aloud">Czytaj na głos</string>
+    <string name="read_stop">Przestań czytać</string>
+    <string name="read_failed_phone">Głos w telefonie przestał działać</string>
+    <string name="read_failed_server">Twój serwer nie mógł tego przeczytać</string>
+    <string name="read_hermes_note">Czyta Twój serwer, swoim głosem</string>
+    <string name="read_phone_note">Czyta Twój telefon, także bez połączenia</string>
+    <string name="read_phone_note_named">Czyta %1$s, także bez połączenia</string>
+    <string name="read_phone_none">Brak głosu w tym telefonie</string>
+    <string name="read_about">Ten telefon używa głosu wybranego w Androidzie.</string>
     <string name="speech_addon_not_working">Dodatek nie działa z tym Hermesem lub z tą aplikacją</string>
 </resources>

@@ -43,7 +43,7 @@ class SpeechRowTest {
         val picked = mutableListOf<SpeechWay>()
         rule.setContent {
             ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) {
-                SpeechSetting(ways, onPick = {
+                SpeechSetting(SpeechUse.WRITE, ways, onPick = {
                     picked += it
                     ways = ways.copy(chosen = it)
                 }, onOpen = {})
@@ -65,10 +65,25 @@ class SpeechRowTest {
     }
 
     @Test
+    fun readingAloudHasItsOwnWords() {
+        rule.setContent {
+            ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) { SpeechSetting(SpeechUse.READ, ways, {}, {}) }
+        }
+        rule.runOnIdle { ways = SpeechWays("Supertonic TTS", ServerSpeech.READY, SpeechWay.PHONE) }
+        rule.onNode(hasText("Read aloud") and hasClickAction() and !inSheet).assert(hasText("This phone, Supertonic TTS")).performClick()
+        option("This phone").assert(hasText("Supertonic TTS reads it, also without a connection"))
+        option("Hermes").assert(hasText("Your server reads it, with its own voice"))
+        rule.runOnIdle { ways = SpeechWays(null, ServerSpeech.OFF) }
+        option("This phone").assert(hasText("No voice on this phone")).assertIsNotEnabled()
+        option("Hermes").assert(hasText("Not available on your server")).assertIsNotEnabled()
+    }
+
+    @Test
     fun aWayThatIsNotThereSaysWhyAndHowToGetIt() {
+        val use = SpeechUse.WRITE
         val commit = "0123456789abcdef0123456789abcdef01234567"
         rule.setContent {
-            ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) { SpeechSheet(ways, {}, {}, commit) }
+            ApofisTheme(ThemeMode.LIGHT, dynamicColor = false, pureBlack = false, reduceMotion = true, blur = false) { SpeechSheet(use, ways, {}, {}, commit) }
         }
         val install = "hermes plugins install knightdave/apofis/server/apofis-media --ref $commit --enable"
         for ((server, why, command) in listOf(

@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.stateDescription
 import kotlinx.coroutines.delay
 import pl.rycerz.apofis.api.TERMINAL_STATUSES
 import pl.rycerz.apofis.run.Connection
+import pl.rycerz.apofis.speech.Reading
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -131,7 +132,8 @@ internal data class TextRow(
 internal data class AttachmentRow(val reply: AssistantReply, val index: Int, val attachment: Attachment) : Row {
     override val key get() = "${reply.key}/a$index"
 }
-internal data class FooterRow(val reply: AssistantReply) : Row {
+/** [readable]: the reply has more than code, so it can be read aloud. */
+internal data class FooterRow(val reply: AssistantReply, val readable: Boolean = false) : Row {
     override val key get() = reply.key + "/end"
 }
 internal data class NoticeRow(val notice: Notice) : Row {
@@ -202,7 +204,7 @@ internal class ChatRows(private val zone: ZoneId) {
             val scan = scanAttachments(item.text)
             if (!scan.tagOnly) addAll(replyRows(item.key, item.text, done = true, links = !item.shortened && item.outcome == null))
             scan.attachments.forEachIndexed { i, a -> add(AttachmentRow(item, i, a)) }
-            add(FooterRow(item)) // every reply: live indicators, notices and whole-message Copy
+            add(FooterRow(item, readable = any { it is TextRow && it.kind != BlockKind.CODE })) // every reply: live indicators, notices and whole-message Copy
         }
     }
 }
@@ -225,6 +227,8 @@ internal fun MessageList(
     onLink: (String) -> Unit = {},
     liveItem: AssistantReply? = null, // the live reply, under [items]
     onApplied: () -> Unit = {}, // after a change of the rows is applied, before the list measures it
+    canRead: Boolean = false, // there is a voice to read a reply aloud
+    reading: Reading? = null, // the reply it reads
 ) {
     val builder = remember(zone) { ChatRows(zone) }
     // One sideways scroll per table, shared by its slices (separate list items), by "<reply>/b<index>".
@@ -272,7 +276,10 @@ internal fun MessageList(
                         }
                     }
                     is AttachmentRow -> AttachmentView(row.reply, row.attachment)
-                    is FooterRow -> ReplyFooter(row.reply, live.takeIf { row.reply.live }, notes, answering, actions, copy = !active)
+                    is FooterRow -> ReplyFooter(
+                        row.reply, live.takeIf { row.reply.live }, notes, answering, actions, copy = !active,
+                        readable = canRead && row.readable, reading = reading?.takeIf { it.reply == row.reply.key },
+                    )
                     is NoticeRow -> NoticeLine(row.notice.text)
                     GoneRow -> Notice(R.string.chat_answer_gone)
                 }

@@ -25,7 +25,7 @@ responding.
 The script starts its own Hermes with a new home and a random key, and no server address or key can be passed in. The
 model is `stub_model.py`: it answers the tests' own prompts and runs only their listed `sleep` commands, so a run costs
 nothing. The push hook (`server/apofis-push`) is installed in that server and posts to `fake_ntfy.py`; so is the add-on
-(`server/apofis-media`), with a stand-in for a speech model. Outside connections of the server go to a closed port.
+(`server/apofis-media`), with stand-ins for a speech model and a voice. Outside connections of the server go to a closed port.
 
 ## What the set covers
 
@@ -39,9 +39,10 @@ nothing. The push hook (`server/apofis-push`) is installed in that server and po
 | `M4E2eTest` | temporary chats, the model choice |
 | `ImageE2eTest` | a shared image reaches the server and shows in the bubble |
 | `SpeechE2eTest` | a spoken message, turned into text by a stand-in speech service on the phone and by the server |
+| `ReadAloudE2eTest` | a reply read aloud by a stand-in voice on the phone and by the server |
 
 ## Known limits
 
-Not covered: a real ntfy distributor, a real speech service or model, maker-specific battery killers, mobile network handovers, biometrics, pictures in
+Not covered: a real ntfy distributor, a real speech service, voice or model, maker-specific battery killers, mobile network handovers, biometrics, pictures in
 replies. Airplane mode and screen off are simulated, which is close to a phone in a pocket but not the same: the screen
 going off does not put the emulator into Doze within 40 s. The Connect screen cannot be captured (`FLAG_SECURE`).

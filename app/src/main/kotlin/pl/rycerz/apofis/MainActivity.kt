@@ -42,7 +42,10 @@ class MainActivity : ComponentActivity() {
                 when (event) {
                     Lifecycle.Event.ON_START -> container.onStart()
                     Lifecycle.Event.ON_STOP -> {
-                        if (!isChangingConfigurations) container.speech.stopListening() // no recording unseen; a turned phone goes on
+                        if (!isChangingConfigurations) { // no recording and no reading unseen; a turned phone goes on
+                            container.speech.stopListening()
+                            container.readAloud.stop()
+                        }
                         container.onStop()
                     }
                     else -> Unit

@@ -1,5 +1,6 @@
 package pl.rycerz.apofis.ui.chat
 
+import pl.rycerz.apofis.speech.Reading
 import pl.rycerz.apofis.ui.theme.sidewaysScroll
 import androidx.annotation.StringRes
 import androidx.compose.foundation.ScrollState
@@ -130,7 +131,8 @@ internal fun CodeSurface(modifier: Modifier = Modifier, content: @Composable () 
 
 /**
  * Under a reply: that a live one is reconnecting, the pending request, the outcome notice and whole-message Copy
- * ([MessageActionRow]), offered with [copy]: while the chat has no live or unsettled run (see [unsettled]). A CHANGED
+ * ([MessageActionRow]), offered with [copy]: while the chat has no live or unsettled run (see [unsettled]); with
+ * [readable] also the speaker, [reading] being this reply while it is read aloud or when it could not be. A CHANGED
  * note shows inside the block of the request that replaced the answered one, and only while that request is drawn
  * (GONE notes: [GoneRow]).
  */
@@ -142,6 +144,8 @@ internal fun ReplyFooter(
     answering: Boolean,
     actions: ChatActions,
     copy: Boolean = false,
+    readable: Boolean = false,
+    reading: Reading? = null,
 ) {
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         if (live != null) {
@@ -172,7 +176,9 @@ internal fun ReplyFooter(
         if (reply.shortened) Notice(R.string.chat_reply_shortened)
         // The first icon lines up with the 20 dp text inset (a 16 dp icon centred in its 48 dp target).
         if (copy && !reply.live && reply.text.isNotBlank()) {
-            MessageActionRow(reply.text, Modifier.padding(start = 4.dp))
+            MessageActionRow(reply.text, Modifier.padding(start = 4.dp), note = reading?.note) {
+                if (readable) ReadButton(reading, onRead = { actions.onRead(reply) }, onStop = actions::onReadStop)
+            }
         }
     }
 }

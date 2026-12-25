@@ -87,18 +87,19 @@ class HermesApiMediaTest {
     }
 
     @Test
-    fun thePingTellsWhetherTheServerTurnsSpeechIntoText() = runTest {
-        val with = { on: Boolean -> pingBody().dropLast(1) + ""","speech":$on}""" }
+    fun thePingTellsWhatTheServerDoesWithSpeech() = runTest {
+        val with = { more: String -> pingBody().dropLast(1) + ",$more}" }
         for ((code, body, expected) in listOf(
-            Triple(200, with(true), ServerSpeech.READY),
-            Triple(200, with(false), ServerSpeech.OFF),
-            Triple(200, pingBody(), ServerSpeech.ADDON_OLD),
-            Triple(200, pingBody(ready = false), ServerSpeech.NOT_WORKING),
-            Triple(404, "404: Not Found", ServerSpeech.ADDON_NEEDED),
-            Triple(500, "", null), // no answer about it
+            Triple(200, with(""""speech":true,"voice":false"""), ServerSpeech.READY to ServerSpeech.OFF),
+            Triple(200, with(""""speech":false,"voice":true"""), ServerSpeech.OFF to ServerSpeech.READY),
+            Triple(200, with(""""speech":true"""), ServerSpeech.READY to ServerSpeech.ADDON_OLD), // from before it read aloud
+            Triple(200, pingBody(), ServerSpeech.ADDON_OLD to ServerSpeech.ADDON_OLD),
+            Triple(200, pingBody(ready = false), ServerSpeech.NOT_WORKING to ServerSpeech.NOT_WORKING),
+            Triple(404, "404: Not Found", ServerSpeech.ADDON_NEEDED to ServerSpeech.ADDON_NEEDED),
+            Triple(500, "", null to null), // no answer about it
         )) {
             respond(code, body)
-            assertEquals("$code $body", expected, api.mediaPing().speech)
+            assertEquals("$code $body", expected, api.mediaPing().let { it.speech to it.voice })
         }
     }
 
@@ -120,6 +121,20 @@ class HermesApiMediaTest {
             respond(code, body)
             assertEquals(expected, runCatching { api.transcribe(recording) }.exceptionOrNull())
         }
+    }
+
+    @Test
+    fun aTextIsAnsweredWithItsSound() = runTest {
+        val sound = File.createTempFile("voice", "").apply { deleteOnExit() }
+        respond(200, "ID3 sound")
+        api.speak("Usuń \"to\".", sound)
+        assertEquals("ID3 sound", sound.readText())
+        val request = taken()
+        assertEquals("""POST /apofis-media/v1/speak {"text":"Usuń \"to\"."}""", "${request.method} ${request.target} ${request.body!!.utf8()}")
+        respond(502, """{"error":{"code":"voice_failed"}}""")
+        assertEquals(ApiError.Http(502, "voice_failed"), runCatching { api.speak("a", sound) }.exceptionOrNull())
+        respond(404, "404: Not Found")
+        assertEquals(ApiError.NotFound, runCatching { api.speak("a", sound) }.exceptionOrNull())
     }
 
     @Test

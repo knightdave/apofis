@@ -27,6 +27,16 @@
                 <action android:name="android.speech.RecognitionService" />
             </intent-filter>
         </service>
+        <!-- A voice (FakeVoice.kt), chosen in Android's settings only by the test that listens. -->
+        <service
+            android:name=".FakeVoice"
+            android:exported="true"
+            android:permission="android.permission.BIND_TEXT_TO_SPEECH_SERVICE">
+            <intent-filter>
+                <action android:name="android.intent.action.TTS_SERVICE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
         <!-- The share fixtures (FixtureImageProvider.kt): not exported, read by the app only through the URI grant of
              the share intent. Only this test APK has it; no app manifest names it. -->
         <provider

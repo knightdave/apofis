@@ -46,6 +46,7 @@ import pl.rycerz.apofis.images.ImageStore
 import pl.rycerz.apofis.run.RunFollower
 import pl.rycerz.apofis.settings.Credentials
 import pl.rycerz.apofis.settings.ThemeMode
+import pl.rycerz.apofis.speech.ReadAloud
 import pl.rycerz.apofis.speech.Speech
 import pl.rycerz.apofis.sync.ChatRepository
 import pl.rycerz.apofis.sync.SendQueue
@@ -80,6 +81,7 @@ fun ComposeContentTestRule.hostChat(vm: ChatViewModel) = setContent {
 class LocalChat(
     private val images: ImageStore? = null,
     private val speech: ((Composer) -> Speech)? = null,
+    private val readAloud: (() -> ReadAloud)? = null,
     private val convert: suspend (Uri) -> Encoded = { error("no converter") },
 ) : ExternalResource() {
     lateinit var server: MockWebServer
@@ -131,7 +133,7 @@ class LocalChat(
         follower = RunFollower(api, db, repo, scope, delayMs = { delay(minOf(it, 20L)) })
         // The composer has a scope of its own under this one: settle() waits for every job of its scope.
         val composer = Composer(CoroutineScope(SupervisorJob(scope.coroutineContext.job) + Dispatchers.IO))
-        connected = Connected(Credentials(url, "secret-key"), api, db, repo, queue, follower, open, scope, composer, 0, images, convert, speech = speech?.invoke(composer))
+        connected = Connected(Credentials(url, "secret-key"), api, db, repo, queue, follower, open, scope, composer, 0, images, convert, speech = speech?.invoke(composer), readAloud = readAloud?.invoke())
     }
 
     override fun after() {

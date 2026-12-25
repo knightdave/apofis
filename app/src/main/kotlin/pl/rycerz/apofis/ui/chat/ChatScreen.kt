@@ -17,9 +17,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Scaffold
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import pl.rycerz.apofis.ui.drawer.chatTitle
 import androidx.compose.foundation.lazy.LazyListState
@@ -61,6 +64,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import pl.rycerz.apofis.ui.theme.ApofisIconButton
 import pl.rycerz.apofis.ui.theme.backdropSource
 import pl.rycerz.apofis.ui.theme.rememberBackdropState
 import pl.rycerz.apofis.ui.theme.transparent
@@ -115,6 +119,7 @@ import java.time.ZoneId
 import pl.rycerz.apofis.speech.SpeechPhase
 import pl.rycerz.apofis.speech.SpeechState
 import pl.rycerz.apofis.ui.settings.SpeechSheet
+import pl.rycerz.apofis.ui.settings.SpeechUse
 import pl.rycerz.apofis.ui.theme.wash
 import pl.rycerz.apofis.ui.image.ImageViewer
 import pl.rycerz.apofis.ui.image.LocalImageOpen
@@ -182,7 +187,7 @@ fun ChatScreen(
         LocalConversationSelection provides selection, LocalImageOpen provides openImage, LocalAttachments provides actions.attachments,
     ) {
         BoxWithConstraints(
-            modifier.dismissSelectionOnTap(selected.takeUnless { covered }).fillMaxSize().background(MaterialTheme.colorScheme.surface).testTag("chat.key:${state.sessionKey}").semantics { isTraversalGroup = true }, // the end-to-end tests read the open chat's key here
+            modifier.dismissSelectionOnTap(selected.takeUnless { covered }).then(if (state.reading?.active == true) Modifier.keepScreenOn() else Modifier).fillMaxSize().background(MaterialTheme.colorScheme.surface).testTag("chat.key:${state.sessionKey}").semantics { isTraversalGroup = true }, // the end-to-end tests read the open chat's key here
         ) {
             val density = LocalDensity.current
             // The status inset is the system's: reserved at the top whether the bar is shown or not. The band is what it
@@ -196,8 +201,17 @@ fun ChatScreen(
                     if (barShown) {
                         ChatTopBar(
                             chatTitle(state.sessionKey, state.title, state.readOnly), state.status, state.host, state.readOnly,
-                            onOpenConnection, onRetryLoad, navigationIcon, appBarActions,
-                            Modifier.onSizeChanged { barHeight = it.height }.then(dragArea).blockTouchesBelow().coverForAccessibility(order = -1f),
+                            onOpenConnection, onRetryLoad, navigationIcon,
+                            actions = {
+                                // The reply's own button may be scrolled away, or gone while the next message is answered.
+                                if (state.reading?.active == true) {
+                                    ApofisIconButton(actions::onReadStop, stringResource(R.string.read_stop), visualSize = 24.dp) {
+                                        Icon(painterResource(R.drawable.lucide_volume_x), null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                                appBarActions()
+                            },
+                            modifier = Modifier.onSizeChanged { barHeight = it.height }.then(dragArea).blockTouchesBelow().coverForAccessibility(order = -1f),
                         )
                     }
                 },
@@ -294,6 +308,8 @@ fun ChatScreen(
                                     onLink = { url -> linkFailed = runCatching { uriHandler.openUri(url) }.isFailure },
                                     liveItem = state.liveItem,
                                     onApplied = follow::pin,
+                                    canRead = state.voices.any,
+                                    reading = state.reading,
                                 )
                             }
                             // The first fetch of a chat with no stored rows, over the still empty list (shown without a delay).
@@ -402,7 +418,8 @@ fun ChatScreen(
     }
     when (val sheet = state.sheet) {
         is ChoiceSheet.Model -> ModelSheet(sheet, state.choice, actions::pickModel, { actions.pickReasoning(it, close = false) }, actions::openModelSheet, actions::closeSheet)
-        ChoiceSheet.Speech -> SpeechSheet(state.ways, actions::pickSpeechWay, actions::closeSheet)
+        ChoiceSheet.Speech -> SpeechSheet(SpeechUse.WRITE, state.ways, actions::pickSpeechWay, actions::closeSheet)
+        is ChoiceSheet.Voice -> SpeechSheet(SpeechUse.READ, state.voices, { actions.pickVoiceWay(it, sheet.reply) }, actions::closeSheet)
         ChoiceSheet.Reasoning -> ReasoningSheet(state.choice, state.models, { actions.pickReasoning(it) }, actions::closeSheet)
         null -> {}
     }

@@ -393,7 +393,7 @@ private server running 1.0.6.
 
 ## Picture and speech add-on
 
-`server/apofis-media` adds `GET /apofis-media/v1/ping`, `POST /apofis-media/v1/file` and `POST /apofis-media/v1/transcribe`
+`server/apofis-media` adds `GET /apofis-media/v1/ping` and `POST /apofis-media/v1/file`, `.../transcribe` and `.../speak`
 to the API server, under the same key. What it serves and its limits are in [its README](../server/apofis-media/README.md), the request checks and the
 error codes in `media_core.py` there. Read from source; a live server has also loaded it and reported ready. The routes exist only
 after it is installed and enabled and the gateway was restarted once. They are top-level routes with no `/p/<profile>`
@@ -414,3 +414,10 @@ has `settings().transcription_enabled` and `transcribe(path)`, which use the `st
 `ValueError` for every failure, and often for silence too: "empty transcript" from an online provider, "produced no stdout"
 or the command's own words from a `type: command` one; only the built-in local one gives an empty text. The add-on takes
 them all for an empty text. The ping's `speech` is `true` or `false`; an add-on without that field cannot do it yet.
+
+Reading aloud: no route either (`/api/audio/speak` is the dashboard's). `ctx.media.synthesize(text)` uses the `tts` settings
+of the profile, whole texts only, and gives the paths of the files it made in the profile's audio cache, which the gateway
+clears after a day. It cleans the text first (Markdown, addresses, file names, emoji) and raises `ValueError`
+"Text is empty after TTS cleanup" when nothing is left, which the add-on answers with no bytes. The app sends a reply in
+pieces and asks for the next one while one is heard. The ping's `voice` tells whether the add-on can do it, not whether the
+provider works: that shows only when a text is read.
