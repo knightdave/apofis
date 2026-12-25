@@ -142,7 +142,9 @@ class ReadAloudTest {
         }
         reader.start("chat", "r", A, SpeechWay.HERMES)
         until("one") { heard.size == ends.size + 1 }
+        val before = focus
         reader.start("chat", "r9", C, SpeechWay.HERMES)
+        before.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) // the new one has the sound now
         until("the other in its place") { heard.last() == C && silenced == ends.size + 1 }
         assertEquals("r9", reader.now.value?.reply)
     }

@@ -34,7 +34,7 @@ class SpeakableTest {
             MEDIA:/srv/cache/images/chart.png
         """.trimIndent()
         assertEquals(
-            "Disk space. See the guide or example.com, saved in notes.txt. 3. Check df. 4. Clean up. Folder, Size. Downloads, 94 GB. Mind the backups!",
+            "Disk space. See the guide or example.com, saved in notes.txt. 3: Check df. 4: Clean up. Folder, Size. Downloads, 94 GB. Mind the backups!",
             speakable(reply).joinToString(" "),
         )
         for (nothing in listOf("", "```\ncode\n```", "👍", "---", "MEDIA:/srv/a.png")) assertEquals(nothing, emptyList<String>(), speakable(nothing))
@@ -49,7 +49,8 @@ class SpeakableTest {
         assertEquals("Krótko. To jest drugi akapit, w innym języku.", pieces.last()) // never in one piece with the long one before
         assertEquals(30, pieces.dropLast(1).sumOf { it.split("nothing.").size - 1 })
         val list = speakable("Oto wynik sprawdzenia dysku, które uruchomiłem dziś rano na serwerze.\n\n1. Kopia zapasowa jest aktualna i ma wszystkie pliki.")
-        assertEquals("1. Kopia zapasowa jest aktualna i ma wszystkie pliki.", list.last()) // the number is not left behind
+        assertEquals("1: Kopia zapasowa jest aktualna i ma wszystkie pliki.", list.last()) // the number is not left behind
+        assertTrue(speakable("- " + "letters ".repeat(300)).all { it.endsWith("letters.") }) // no word is cut
         val cell = "https://a/" + "!".repeat(20_000) + "x " + "a".repeat(20_000)
         assertTrue(speakable("| A |\n|---|\n| $cell |").all { it.length <= 1_502 }) // no end of a sentence in sight
     }

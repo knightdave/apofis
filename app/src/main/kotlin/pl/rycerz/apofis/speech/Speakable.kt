@@ -7,12 +7,13 @@ import pl.rycerz.apofis.ui.markdown.DisplayChunk
 import pl.rycerz.apofis.ui.markdown.MdBlock
 import pl.rycerz.apofis.ui.markdown.MdText
 import pl.rycerz.apofis.ui.markdown.replyBlocks
+import pl.rycerz.apofis.ui.markdown.sliceText
 
 private const val FIRST = 120 // characters of the first piece, about eight seconds
 private const val PIECE = 500
 private const val ALONE = 100 // a paragraph this long is not read in one piece with the next: that one may be in another language
-private const val LONGEST = 1500 // of a line; a longer one is a cell of a table
 
+private val NUMBER = Regex("^(\\d+)[.)] ")
 private val ADDRESS = Regex("https?://(?:www\\.)?([^\\s/?#]+)\\S*?(?=[.,;:!?)\\]\"']*(?:\\s|$))")
 private val PATH = Regex("(?<![^\\s(\"'])(?:~|\\.{1,2})?/(?:[^\\s/]+/)+([^\\s/]+)/?")
 private val EMOJI = Regex("[\\x{1F000}-\\x{1FAFF}\\u2600-\\u27BF\\uFE0F\\u200D]+")
@@ -32,7 +33,7 @@ internal fun speakable(reply: String): List<String> {
     // Twice as long as the one before at most: a voice that needs half the time it speaks has it ready when that one ends.
     fun most() = (2 * (pieces.lastOrNull()?.length ?: 0)).coerceIn(FIRST, PIECE)
     val lines = replyBlocks(lf(reply), done = true).flatMap { block -> block.chunks.flatMap { linesOf(block.kind, it) } }
-    for (line in lines.flatMap { it.chunked(LONGEST) }.mapNotNull(::spoken)) {
+    for (line in lines.flatMap(::cut).mapNotNull(::spoken)) {
         for (sentence in sentences(line)) {
             if (piece.length + sentence.length > most()) end()
             piece.append(sentence)
@@ -45,7 +46,7 @@ internal fun speakable(reply: String): List<String> {
 }
 
 /** Whether [speakable] reads anything of this [chunk] of a reply. */
-internal fun hasWords(kind: BlockKind, chunk: DisplayChunk): Boolean = linesOf(kind, chunk).any { spoken(it.take(LONGEST)) != null }
+internal fun hasWords(kind: BlockKind, chunk: DisplayChunk): Boolean = linesOf(kind, chunk).any { line -> cut(line).any { spoken(it) != null } }
 
 private fun linesOf(kind: BlockKind, chunk: DisplayChunk): List<String> = when (chunk) {
     is DisplayChunk.Blocks -> chunk.blocks.flatMap(::linesOf)
@@ -69,9 +70,13 @@ private fun linesOf(block: MdBlock): List<String> = when (block) {
 private fun rowsOf(header: List<MdText>?, rows: List<List<MdText>>) =
     (listOfNotNull(header) + rows).map { row -> row.map { it.text }.filter(String::isNotBlank).joinToString(", ") }
 
+/** A long list item or cell in parts that a voice takes and the patterns below are quick on. */
+private fun cut(line: String): List<String> = sliceText(MdText(line, emptyList())).map { it.text }
+
 /** [line] as it is said, ended so that the voice pauses after it; null when nothing is left to say. */
 private fun spoken(line: String): String? {
     val said = line.replace(ADDRESS, "$1").replace(PATH, "$1").replace(EMOJI, "").replace(SPACE, " ").trim()
+        .replace(NUMBER, "$1: ") // "1." would end a sentence of its own, and Hermes leaves it out
     if (said.none(Char::isLetterOrDigit)) return null
     return if (said.last().isLetterOrDigit() || said.last() in ")]\"'%") "$said." else said
 }
@@ -82,8 +87,7 @@ private fun sentences(line: String): List<String> {
     var from = ends.first()
     var to = ends.next()
     while (to != BreakIterator.DONE) {
-        val sentence = line.substring(from, to)
-        if (out.lastOrNull()?.none(Char::isLetter) == true) out[out.lastIndex] += sentence else out += sentence // "1." stays with its words
+        out += line.substring(from, to)
         from = to
         to = ends.next()
     }
