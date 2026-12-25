@@ -91,7 +91,7 @@ internal fun ReadButton(reading: Reading?, onRead: () -> Unit, onStop: () -> Uni
 @get:StringRes
 internal val Reading.note: Int? get() = when {
     active -> null
-    way == SpeechWay.PHONE -> R.string.read_failed_phone
+    way == SpeechWay.PHONE || problem == SpeechProblem.NO_SOUND -> R.string.read_failed_phone
     problem == SpeechProblem.NO_CONNECTION -> R.string.speech_no_connection
     problem == SpeechProblem.KEY_REJECTED -> R.string.chat_status_key_rejected
     problem == SpeechProblem.NOT_OFFERED -> R.string.speech_not_offered

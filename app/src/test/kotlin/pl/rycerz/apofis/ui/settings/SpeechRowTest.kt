@@ -71,7 +71,7 @@ class SpeechRowTest {
         }
         rule.runOnIdle { ways = SpeechWays("Supertonic TTS", ServerSpeech.READY, SpeechWay.PHONE) }
         rule.onNode(hasText("Read aloud") and hasClickAction() and !inSheet).assert(hasText("This phone, Supertonic TTS")).performClick()
-        option("This phone").assert(hasText("Supertonic TTS reads it, also without a connection"))
+        option("This phone").assert(hasText("Supertonic TTS reads it"))
         option("Hermes").assert(hasText("Your server reads it, with its own voice"))
         rule.runOnIdle { ways = SpeechWays(null, ServerSpeech.OFF) }
         option("This phone").assert(hasText("No voice on this phone")).assertIsNotEnabled()

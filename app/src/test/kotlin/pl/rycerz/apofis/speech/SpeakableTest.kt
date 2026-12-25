@@ -47,6 +47,7 @@ class SpeakableTest {
         assertTrue("$pieces", pieces.first().length <= 120 && pieces.all { it.length <= 500 && it.last() == '.' })
         assertEquals("Krótko. To jest drugi akapit, w innym języku.", pieces.last()) // never in one piece with the long one before
         assertEquals(30, pieces.dropLast(1).sumOf { it.split("nothing.").size - 1 })
-        assertTrue(speakable("a".repeat(5_000)).all { it.length <= 1_501 }) // no end of a sentence in sight
+        val cell = "https://a/" + "!".repeat(20_000) + "x " + "a".repeat(20_000)
+        assertTrue(speakable("| A |\n|---|\n| $cell |").all { it.length <= 1_502 }) // no end of a sentence in sight
     }
 }

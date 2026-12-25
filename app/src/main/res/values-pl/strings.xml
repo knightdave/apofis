@@ -362,8 +362,8 @@
     <string name="read_failed_phone">Twój telefon nie mógł tego przeczytać</string>
     <string name="read_failed_server">Twój serwer nie mógł tego przeczytać</string>
     <string name="read_hermes_note">Czyta Twój serwer, swoim głosem</string>
-    <string name="read_phone_note">Czyta Twój telefon, także bez połączenia</string>
-    <string name="read_phone_note_named">Czyta %1$s, także bez połączenia</string>
+    <string name="read_phone_note">Czyta Twój telefon</string>
+    <string name="read_phone_note_named">Czyta %1$s</string>
     <string name="read_phone_none">Brak głosu w tym telefonie</string>
     <string name="read_about">Ten telefon używa głosu wybranego w Androidzie.</string>
     <string name="speech_addon_not_working">Dodatek nie działa z tym Hermesem lub z tą aplikacją</string>

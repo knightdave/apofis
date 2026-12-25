@@ -73,8 +73,9 @@ class ReadAloudTest {
 
     private val phase get() = reader.now.value?.phase
     private val files get() = File(app.cacheDir, "voice").list().orEmpty().toList()
+    private val audio get() = shadowOf(app.getSystemService(AudioManager::class.java))
     private val focus: AudioManager.OnAudioFocusChangeListener
-        get() = ReflectionHelpers.callInstanceMethod(shadowOf(app.getSystemService(AudioManager::class.java)).lastAudioFocusRequest.audioFocusRequest, "getOnAudioFocusChangeListener")
+        get() = ReflectionHelpers.callInstanceMethod(audio.lastAudioFocusRequest.audioFocusRequest, "getOnAudioFocusChangeListener")
 
     private fun until(what: String, seen: () -> Boolean) {
         val limit = System.nanoTime() + 10_000_000_000
@@ -114,6 +115,10 @@ class ReadAloudTest {
         assertEquals(listOf(A, B), asked)
         reader.start("chat", "r1", C, SpeechWay.HERMES)
         until("another try") { heard == listOf(A, C) }
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED) // during a call
+        reader.start("chat", "r1", A, SpeechWay.HERMES)
+        until("the refusal") { phase == ReadingPhase.FAILED }
+        assertEquals(SpeechProblem.NO_SOUND to listOf(A, C), reader.now.value?.problem to heard)
     }
 
     @Test
@@ -151,12 +156,10 @@ class ReadAloudTest {
         reader.start("chat", "r1", "Dysk jest prawie pełny.", SpeechWay.PHONE)
         until("the voice") { ShadowTextToSpeech.getLastTextToSpeechInstance() != null }
         val voice = shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance())
+        voice.simulateSynthesizeToFileResult(TextToSpeech.SUCCESS) // from now on: it writes the text into the file and says so
         voice.onInitListener.onInit(TextToSpeech.SUCCESS)
-        until("the text") { voice.lastSynthesizeToFileText == "Dysk jest prawie pełny." }
+        until("the sound") { heard == listOf("Dysk jest prawie pełny.\n") }
         assertEquals("pl", voice.currentLanguage.language)
-        voice.lastSynthesizeToFile.writeText("sound")
-        voice.simulateSynthesizeToFileResult(TextToSpeech.SUCCESS)
-        until("the sound") { heard == listOf("sound") }
         next()
         until("the end") { reader.now.value == null && voice.isShutdown }
 

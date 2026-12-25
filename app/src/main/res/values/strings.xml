@@ -370,8 +370,8 @@
     <string name="read_failed_phone">Your phone could not read it aloud</string>
     <string name="read_failed_server">Your server could not read it aloud</string>
     <string name="read_hermes_note">Your server reads it, with its own voice</string>
-    <string name="read_phone_note">Your phone reads it, also without a connection</string>
-    <string name="read_phone_note_named">%1$s reads it, also without a connection</string>
+    <string name="read_phone_note">Your phone reads it</string>
+    <string name="read_phone_note_named">%1$s reads it</string>
     <string name="read_phone_none">No voice on this phone</string>
     <string name="read_about">This phone uses the voice you chose in Android.</string>
     <string name="speech_addon_not_working">The add-on does not work with this Hermes or this app</string>

@@ -22,7 +22,6 @@ SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 ROOTS = (("cache", "generated", "images"), ("cache", "images"))
 # How Hermes tells of a recording without words: an online provider, a command without output, a command that says so.
 SILENCE = re.compile(r"empty transcript|produced no stdout|no speech (was )?(recogni[sz]ed|detected|found)", re.IGNORECASE)
-NOTHING_TO_SAY = re.compile(r"empty after TTS cleanup", re.IGNORECASE)  # Hermes leaves out addresses, file names and the like
 SOUNDS = (("audio/ogg", 0, b"OggS"), ("audio/flac", 0, b"fLaC"), ("audio/mpeg", 0, b"ID3"), ("audio/wav", 8, b"WAVE"), ("audio/mp4", 4, b"ftyp"))
 SIGNATURES = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"),
               (b"GIF87a", "image/gif"), (b"GIF89a", "image/gif"))
@@ -154,14 +153,25 @@ def transcribe(data, media):
             raise Refused("speech_failed" if speech_on(media) else "speech_off") from None
 
 
+def _has_words(text):
+    """Whether Hermes finds words in text. It leaves out addresses, file names and the like, and an online voice
+    refuses the commas between them, so a list of files would end the reading."""
+    try:
+        from speech.synthesis.text_normalize import prepare_spoken_text
+        text = prepare_spoken_text(text, max_chars=None)
+    except Exception:
+        pass  # another Hermes: as it is
+    return any(c.isalnum() for c in text)
+
+
 def speak(text, media):
     """(content type, bytes) of text read by Hermes's own voice; no bytes when there is nothing in it to say. Hermes
     keeps the file for a day in its audio cache, like that of any voice message."""
+    if not _has_words(text):
+        return "application/octet-stream", b""
     try:
         paths = media.synthesize(text).paths
-    except ValueError as e:
-        if NOTHING_TO_SAY.search(str(e)):
-            return "application/octet-stream", b""
+    except ValueError:
         raise Refused("voice_failed") from None
     if len(paths) != 1:  # only a long text becomes several
         raise Refused("voice_failed")

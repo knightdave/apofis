@@ -25,6 +25,7 @@ import kotlinx.coroutines.delay
 import pl.rycerz.apofis.api.TERMINAL_STATUSES
 import pl.rycerz.apofis.run.Connection
 import pl.rycerz.apofis.speech.Reading
+import pl.rycerz.apofis.speech.hasWords
 import pl.rycerz.apofis.ui.theme.ApofisTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -132,7 +133,7 @@ internal data class TextRow(
 internal data class AttachmentRow(val reply: AssistantReply, val index: Int, val attachment: Attachment) : Row {
     override val key get() = "${reply.key}/a$index"
 }
-/** [readable]: the reply has more than code, so it can be read aloud. */
+/** [readable]: the reply has words to be read aloud, not only code or pictures. */
 internal data class FooterRow(val reply: AssistantReply, val readable: Boolean = false) : Row {
     override val key get() = reply.key + "/end"
 }
@@ -204,7 +205,7 @@ internal class ChatRows(private val zone: ZoneId) {
             val scan = scanAttachments(item.text)
             if (!scan.tagOnly) addAll(replyRows(item.key, item.text, done = true, links = !item.shortened && item.outcome == null))
             scan.attachments.forEachIndexed { i, a -> add(AttachmentRow(item, i, a)) }
-            add(FooterRow(item, readable = any { it is TextRow && it.kind != BlockKind.CODE })) // every reply: live indicators, notices and whole-message Copy
+            add(FooterRow(item, readable = any { it is TextRow && hasWords(it.kind, it.chunk) })) // every reply: live indicators, notices and whole-message Copy
         }
     }
 }

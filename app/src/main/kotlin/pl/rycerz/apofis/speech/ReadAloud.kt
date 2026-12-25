@@ -152,8 +152,8 @@ class ReadAloud(
             override fun onReceive(context: Context, intent: Intent) = stop()
         }
         ContextCompat.registerReceiver(context, unplugged, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED)
-        audio.requestAudioFocus(focus)
         try {
+            if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) throw NoSound()
             block()
         } finally {
             audio.abandonAudioFocusRequest(focus)
@@ -161,6 +161,8 @@ class ReadAloud(
         }
     }
 }
+
+internal class NoSound : IOException("Android lets the app play nothing now")
 
 private val VOICE = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
 

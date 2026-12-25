@@ -72,7 +72,7 @@ class ReadAloudUiTest {
         runBlocking {
             chat.db.sessionDao().upsert(plansChat("apofis-a"))
             chat.db.messageDao().insertAll(listOf(
-                row(0, "user", "What fills my disk?"), row(1, "assistant", "Downloads takes **94 GB**."), row(2, "user", "How did you see that?"), row(3, "assistant", "```\ndu -sh\n```"),
+                row(0, "user", "What fills my disk?"), row(1, "assistant", "Downloads takes **94 GB**."), row(2, "user", "How did you see that?"), row(3, "assistant", "👍\n\n```\ndu -sh\n```"),
             ))
         }
         val vm = chat.model(ChatViewModel::class) { ChatViewModel("apofis-a", chat.connected) }
@@ -86,7 +86,7 @@ class ReadAloudUiTest {
         val vm = open()
         assertEquals("nobody can read", 0, count(read))
         rule.runOnIdle { reader.choose(SpeechWay.HERMES) }
-        until("one speaker: the other reply is only code") { count(read) == 1 }
+        until("one speaker: the other reply has no words") { count(read) == 1 }
         val ends = listOf<() -> Unit>(
             { rule.onAllNodes(stop).onFirst().performClick() },
             { rule.onAllNodes(stop).onLast().performClick() },

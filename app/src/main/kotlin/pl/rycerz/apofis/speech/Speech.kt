@@ -46,8 +46,11 @@ data class SpeechState(
 /** STOPPED: the time was up, or the chat or the app was left; it waits for the user. WORKING: it is turned into text. */
 enum class SpeechPhase { LISTENING, STOPPED, WORKING, FAILED }
 
-/** NOT_OFFERED: the server cannot do it (now). NOT_READ: it tried, and could not turn the recording into text or read the text aloud. */
-enum class SpeechProblem { NO_CONNECTION, KEY_REJECTED, NOT_OFFERED, NOT_READ }
+/**
+ * NOT_OFFERED: the server cannot do it (now). NOT_READ: it tried, and could not turn the recording into text or read the
+ * text aloud. NO_SOUND: Android lets the app play nothing now, during a call.
+ */
+enum class SpeechProblem { NO_CONNECTION, KEY_REJECTED, NOT_OFFERED, NOT_READ, NO_SOUND }
 
 /**
  * The ways there are now, of turning speech into text or of reading aloud: [phone] is the name of the phone's service
@@ -250,6 +253,7 @@ internal fun problemOf(e: Exception): SpeechProblem = when {
     e is ApiError.Network -> SpeechProblem.NO_CONNECTION
     e is ApiError.Unauthorized -> SpeechProblem.KEY_REJECTED
     e is ApiError.NotFound || e is ApiError.Unavailable || e is ApiError.Http && e.code == "speech_off" -> SpeechProblem.NOT_OFFERED
+    e is NoSound -> SpeechProblem.NO_SOUND
     else -> SpeechProblem.NOT_READ
 }
 

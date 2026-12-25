@@ -393,8 +393,13 @@ class SpeechTest(Base):
 class VoiceTest(Base):
     MP3 = b"\xff\xf3" + b"\x01" * 300
 
-    def read(self, text="Cześć.", sound=MP3, files=1, body=None):
-        """The answer to a text for which Hermes makes so many files of sound, or raises it."""
+    def read(self, text="Cześć.", sound=MP3, files=1, body=None, cleaned=None):
+        """The answer to a text for which Hermes makes so many files of sound, or raises it; cleaned: what it leaves of it."""
+        if cleaned is not None:
+            for name in ("speech", "speech.synthesis", "speech.synthesis.text_normalize"):
+                sys.modules[name] = types.ModuleType(name)
+            sys.modules["speech.synthesis.text_normalize"].prepare_spoken_text = lambda said, max_chars: cleaned
+
         def synthesize(said):
             self.said = said
             if isinstance(sound, Exception):
@@ -411,9 +416,11 @@ class VoiceTest(Base):
             self.assertEqual((r.status, r.content_type, r.body, r.headers), (200, kind, sound, {"Cache-Control": "no-store"}))
             self.assertEqual(self.said, "Cześć.")
 
-    def test_nothing_to_say_is_no_failure(self):
-        r = self.read(sound=ValueError("Text is empty after TTS cleanup"))
-        self.assertEqual((r.status, r.body), (200, b""))
+    def test_a_text_without_words_is_no_failure_and_not_read(self):
+        for text, cleaned in (("...", None), ("main.py, utils.py.", ",,"), ("https://example.com", "")):
+            r = self.read(text, cleaned=cleaned)
+            self.assertEqual((r.status, r.body, self.said), (200, b"", None))
+        self.assertEqual(self.read("See main.py.", cleaned="See .").body, self.MP3)
 
     def test_what_is_refused(self):
         for asked, status, code in (({"text": "a" * (self.core.MAX_TEXT + 1)}, 400, "bad_request"), ({"body": b'{"text": 1}'}, 400, "bad_request"),

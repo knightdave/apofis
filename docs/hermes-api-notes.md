@@ -417,7 +417,7 @@ them all for an empty text. The ping's `speech` is `true` or `false`; an add-on 
 
 Reading aloud: no route either (`/api/audio/speak` is the dashboard's). `ctx.media.synthesize(text)` uses the `tts` settings
 of the profile, whole texts only, and gives the paths of the files it made in the profile's audio cache, which the gateway
-clears after a day. It cleans the text first (Markdown, addresses, file names, emoji) and raises `ValueError`
-"Text is empty after TTS cleanup" when nothing is left, which the add-on answers with no bytes. The app sends a reply in
-pieces and asks for the next one while one is heard. The ping's `voice` tells whether the add-on can do it, not whether the
+clears after a day. It cleans the text first (`speech.synthesis.text_normalize.prepare_spoken_text`: Markdown, addresses,
+file names, emoji); when no word is left, as of a list of files, the add-on answers with no bytes and does not ask the
+voice. The app sends a reply in pieces and asks for the next one while one is heard. The ping's `voice` tells whether the add-on can do it, not whether the
 provider works: that shows only when a text is read.

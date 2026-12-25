@@ -4,7 +4,6 @@ import java.text.BreakIterator
 import pl.rycerz.apofis.ui.chat.lf
 import pl.rycerz.apofis.ui.markdown.BlockKind
 import pl.rycerz.apofis.ui.markdown.DisplayChunk
-import pl.rycerz.apofis.ui.markdown.LogicalBlock
 import pl.rycerz.apofis.ui.markdown.MdBlock
 import pl.rycerz.apofis.ui.markdown.MdText
 import pl.rycerz.apofis.ui.markdown.replyBlocks
@@ -12,7 +11,7 @@ import pl.rycerz.apofis.ui.markdown.replyBlocks
 private const val FIRST = 120 // characters of the first piece, about eight seconds; each further one may have twice as many
 private const val PIECE = 500
 private const val ALONE = 100 // a paragraph this long is not read in one piece with the next: that one may be in another language
-private const val LONGEST = 1500 // of a text without an end of a sentence
+private const val LONGEST = 1500 // of a line; a longer one is a cell of a table
 
 private val ADDRESS = Regex("https?://(?:www\\.)?([^\\s/?#]+)\\S*?(?=[.,;:!?)\\]\"']*(?:\\s|$))")
 private val PATH = Regex("(?<![^\\s(\"'])(?:~|\\.{1,2})?/(?:[^\\s/]+/)+([^\\s/]+)/?")
@@ -30,7 +29,8 @@ internal fun speakable(reply: String): List<String> {
         if (piece.isNotBlank()) pieces += piece.trim().toString()
         piece.clear()
     }
-    for (line in replyBlocks(lf(reply), done = true).flatMap(::linesOf).mapNotNull(::spoken)) {
+    val lines = replyBlocks(lf(reply), done = true).flatMap { block -> block.chunks.flatMap { linesOf(block.kind, it) } }
+    for (line in lines.flatMap { it.chunked(LONGEST) }.mapNotNull(::spoken)) {
         for (sentence in sentences(line)) {
             if (piece.length + sentence.length > minOf(PIECE, FIRST shl minOf(pieces.size, 8))) end()
             piece.append(sentence)
@@ -42,13 +42,14 @@ internal fun speakable(reply: String): List<String> {
     return pieces
 }
 
-private fun linesOf(block: LogicalBlock): List<String> = block.chunks.flatMap { chunk ->
-    when (chunk) {
-        is DisplayChunk.Blocks -> chunk.blocks.flatMap(::linesOf)
-        is DisplayChunk.TableSlice -> rowsOf(chunk.table.header.takeIf { chunk.first }, chunk.table.rows.subList(chunk.from, chunk.to))
-        is DisplayChunk.Literal -> if (block.kind == BlockKind.TABLE) emptyList() else chunk.text.lines()
-        is DisplayChunk.Code -> emptyList()
-    }
+/** Whether [speakable] reads anything of this [chunk] of a reply. */
+internal fun hasWords(kind: BlockKind, chunk: DisplayChunk): Boolean = linesOf(kind, chunk).any { spoken(it.take(LONGEST)) != null }
+
+private fun linesOf(kind: BlockKind, chunk: DisplayChunk): List<String> = when (chunk) {
+    is DisplayChunk.Blocks -> chunk.blocks.flatMap(::linesOf)
+    is DisplayChunk.TableSlice -> rowsOf(chunk.table.header.takeIf { chunk.first }, chunk.table.rows.subList(chunk.from, chunk.to))
+    is DisplayChunk.Literal -> if (kind == BlockKind.TABLE) emptyList() else chunk.text.lines()
+    is DisplayChunk.Code -> emptyList()
 }
 
 private fun linesOf(block: MdBlock): List<String> = when (block) {
@@ -79,7 +80,7 @@ private fun sentences(line: String): List<String> {
     var from = ends.first()
     var to = ends.next()
     while (to != BreakIterator.DONE) {
-        out += line.substring(from, to).chunked(LONGEST)
+        out += line.substring(from, to)
         from = to
         to = ends.next()
     }
