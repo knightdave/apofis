@@ -69,6 +69,7 @@ import pl.rycerz.apofis.ui.settings.SettingsScreen
 import pl.rycerz.apofis.ui.settings.NotificationsSetting
 import pl.rycerz.apofis.ui.settings.PicturesSetting
 import pl.rycerz.apofis.ui.settings.SpeechSetting
+import pl.rycerz.apofis.ui.settings.SpeechUse
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.compose.runtime.mutableIntStateOf
 import pl.rycerz.apofis.notify.rememberAskNotificationsOnce
@@ -159,7 +160,9 @@ fun AppNav(container: AppContainer) {
                 speech = conn?.agentFiles?.let { files ->
                     {
                         val ways by remember(files) { container.speech.ways(files.speech) }.collectAsState(container.speech.waysNow(files.speech.value))
-                        SpeechSetting(ways, container.speech::choose, files::check)
+                        SpeechSetting(SpeechUse.WRITE, ways, container.speech::choose, files::check)
+                        val voices by remember(files) { container.readAloud.ways(files.voice) }.collectAsState(container.readAloud.waysNow(files.voice.value))
+                        SpeechSetting(SpeechUse.READ, voices, container.readAloud::choose, files::check)
                     }
                 },
                 onConnection = { chosen = Screen.RECONNECT },

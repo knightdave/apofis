@@ -23,6 +23,7 @@ import pl.rycerz.apofis.speech.SpeechState
 import pl.rycerz.apofis.speech.SpeechWay
 import pl.rycerz.apofis.speech.SpeechWays
 import pl.rycerz.apofis.ui.settings.SpeechSheet
+import pl.rycerz.apofis.ui.settings.SpeechUse
 import pl.rycerz.apofis.ui.shot
 import pl.rycerz.apofis.ui.windowShot
 
@@ -58,6 +59,6 @@ class SpeechScreenshotTest {
 
     @Test
     fun speech_sheet() = rule.windowShot("speech_sheet", hasText("Speech to text")) {
-        SpeechSheet(SpeechWays("Dictation", ServerSpeech.READY, SpeechWay.PHONE), {}, {})
+        SpeechSheet(SpeechUse.WRITE, SpeechWays("Dictation", ServerSpeech.READY, SpeechWay.PHONE), {}, {})
     }
 }

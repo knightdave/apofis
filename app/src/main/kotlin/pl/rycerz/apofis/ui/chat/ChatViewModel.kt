@@ -60,6 +60,7 @@ import pl.rycerz.apofis.sync.CancelResult
 import pl.rycerz.apofis.sync.RetryResult
 import pl.rycerz.apofis.sync.cleanTitle
 import pl.rycerz.apofis.media.ServerSpeech
+import pl.rycerz.apofis.speech.Reading
 import pl.rycerz.apofis.speech.Speech
 import pl.rycerz.apofis.speech.SpeechState
 import pl.rycerz.apofis.speech.SpeechWay
@@ -95,6 +96,8 @@ data class ChatUiState(
     val readOnly: Boolean = false, // the server takes no message here: there is no message field
     val speech: SpeechState? = null, // what the user speaks for the draft, in the field's place
     val ways: SpeechWays = SpeechWays(), // who can turn speech into text; no microphone without any
+    val voices: SpeechWays = SpeechWays(), // who can read a reply aloud; no speaker without any
+    val reading: Reading? = null, // the reply of this chat that is read aloud, or could not be
 )
 
 /** The thinking levels offered: null is the server's default, "none" is Off; the ones every kind of model knows. */
@@ -110,6 +113,9 @@ sealed interface ChoiceSheet {
     data class Model(val options: ModelOptions? = null, val failed: Boolean = false, val used: List<ChatModel> = emptyList(), val id: Any = Any()) : ChoiceSheet
     data object Reasoning : ChoiceSheet
     data object Speech : ChoiceSheet
+
+    /** [reply] is read once a voice is picked. */
+    data class Voice(val reply: AssistantReply) : ChoiceSheet
 }
 
 /** A request Hermes waits on, by id and execution generation: a new generation is a different request. */
@@ -202,6 +208,11 @@ interface ChatActions {
     fun onSpeechRetry() {}
     fun onSpeechDrop() {}
 
+    /** The speaker under [reply]: has it read aloud, or asks who is to read. */
+    fun onRead(reply: AssistantReply) {}
+    fun onReadStop() {}
+    fun pickVoiceWay(way: SpeechWay, reply: AssistantReply) {}
+
     /** The voice heard now, see [Speech.wave]. */
     val speechWave: StateFlow<List<Float>>? get() = null
 
@@ -221,8 +232,10 @@ private data class Local(
 )
 
 private data class Env(
-    val title: String, val online: Boolean, val rejected: Boolean, val choice: ChatModel, val models: ModelOptions?, val readOnly: Boolean, val ways: SpeechWays = SpeechWays(),
+    val title: String, val online: Boolean, val rejected: Boolean, val choice: ChatModel, val models: ModelOptions?, val readOnly: Boolean, val sound: Sound,
 )
+
+private data class Sound(val ways: SpeechWays = SpeechWays(), val voices: SpeechWays = SpeechWays(), val reading: Reading? = null)
 
 /** One chat. [online] is the device's connectivity (see [onlineFlow]); it defaults to always online for tests. [readOnly]: what is known before the row is read. */
 class ChatViewModel(
@@ -247,14 +260,17 @@ class ChatViewModel(
     private val host = connected.credentials.baseUrl.toHttpUrlOrNull()?.host.orEmpty()
     private val merger = LiveMerger()
     private val speech = connected.speech
+    private val readAloud = connected.readAloud
     private val spoken: (String?) -> Unit = { run -> onSendClick(run, asked = null) } // the words are in the draft: a question that came meanwhile gets no answer of them
 
     private val content = combine(repo.transcript(sessionKey), follower.live(sessionKey)) { t, l -> merger.merge(t, l) to l }
 
     private val ways = speech?.ways(connected.agentFiles?.speech ?: flowOf(ServerSpeech.UNKNOWN)) ?: flowOf(SpeechWays())
+    private val voices = readAloud?.ways(connected.agentFiles?.voice ?: flowOf(ServerSpeech.UNKNOWN)) ?: flowOf(SpeechWays())
+    private val sound = combine(ways, voices, readAloud?.now ?: flowOf(null)) { w, v, r -> Sound(w, v, r?.takeIf { it.chat == sessionKey }) }.distinctUntilChanged()
 
-    private val env = combine(repo.session(sessionKey), online.distinctUntilChanged(), follower.credentialsRejected, connected.models, ways) { s, o, r, m, w ->
-        Env(s?.title.orEmpty(), o, r, s?.choice() ?: ChatModel(), m, s?.readOnly ?: readOnly, w)
+    private val env = combine(repo.session(sessionKey), online.distinctUntilChanged(), follower.credentialsRejected, connected.models, sound) { s, o, r, m, a ->
+        Env(s?.title.orEmpty(), o, r, s?.choice() ?: ChatModel(), m, s?.readOnly ?: readOnly, a)
     }
 
     val state: StateFlow<ChatUiState> = combine(content, composer.state(sessionKey), env, local, ::chatState).stateIn(
@@ -262,7 +278,14 @@ class ChatViewModel(
         SharingStarted.Eagerly,
         chatState(
             null, composer.current(sessionKey),
-            Env("", online = true, rejected = false, ChatModel(), models = null, readOnly, speech?.waysNow(connected.agentFiles?.speech?.value ?: ServerSpeech.UNKNOWN) ?: SpeechWays()), Local(),
+            Env(
+                "", online = true, rejected = false, ChatModel(), models = null, readOnly,
+                Sound(
+                    speech?.waysNow(connected.agentFiles?.speech?.value ?: ServerSpeech.UNKNOWN) ?: SpeechWays(),
+                    readAloud?.waysNow(connected.agentFiles?.voice?.value ?: ServerSpeech.UNKNOWN) ?: SpeechWays(),
+                ),
+            ),
+            Local(),
         ),
     )
 
@@ -318,7 +341,9 @@ class ChatViewModel(
             answer = a,
             readOnly = e.readOnly,
             speech = c.speech,
-            ways = e.ways,
+            ways = e.sound.ways,
+            voices = e.sound.voices,
+            reading = e.sound.reading,
         )
     }
 
@@ -350,6 +375,7 @@ class ChatViewModel(
 
     override fun onCleared() {
         speech?.left(sessionKey, spoken)
+        readAloud?.left(sessionKey)
     }
 
     override val speechWave get() = speech?.wave
@@ -357,7 +383,7 @@ class ChatViewModel(
     override fun onSpeak() {
         val way = state.value.ways.next
         if (way != null) {
-            speech?.start(sessionKey, way)
+            listen(way)
         } else {
             connected.agentFiles?.check() // the add-on may have been installed since
             local.update { it.copy(sheet = ChoiceSheet.Speech) }
@@ -369,7 +395,37 @@ class ChatViewModel(
     override fun pickSpeechWay(way: SpeechWay) {
         closeSheet()
         speech?.choose(way)
+        listen(way)
+    }
+
+    private fun listen(way: SpeechWay) {
+        readAloud?.stop() // the microphone would hear it
         speech?.start(sessionKey, way)
+    }
+
+    override fun onRead(reply: AssistantReply) {
+        val way = state.value.voices.next
+        if (way != null) {
+            read(reply, way)
+        } else {
+            connected.agentFiles?.check() // the add-on may have been installed since
+            local.update { it.copy(sheet = ChoiceSheet.Voice(reply)) }
+        }
+    }
+
+    override fun pickVoiceWay(way: SpeechWay, reply: AssistantReply) {
+        closeSheet()
+        readAloud?.choose(way)
+        read(reply, way)
+    }
+
+    private fun read(reply: AssistantReply, way: SpeechWay) {
+        speech?.stopListening()
+        readAloud?.start(sessionKey, reply.key, reply.text, way)
+    }
+
+    override fun onReadStop() {
+        readAloud?.stop()
     }
 
     override fun onSpeechDone(send: Boolean, steerRun: String?) {

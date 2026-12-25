@@ -27,7 +27,7 @@ import pl.rycerz.apofis.chat.NoteKind
 import pl.rycerz.apofis.media.ServerSpeech
 import pl.rycerz.apofis.settings.Preferences
 
-/** Who turns speech into text: the user's Hermes server, or the speech service chosen in Android. */
+/** Who turns speech into text, or reads a reply aloud: the user's Hermes server, or the service chosen in Android. */
 enum class SpeechWay { HERMES, PHONE }
 
 /**
@@ -46,12 +46,15 @@ data class SpeechState(
 /** STOPPED: the time was up, or the chat or the app was left; it waits for the user. WORKING: it is turned into text. */
 enum class SpeechPhase { LISTENING, STOPPED, WORKING, FAILED }
 
-/** NOT_OFFERED: the server has no speech to text (now). NOT_READ: it could not turn the recording into text. */
-enum class SpeechProblem { NO_CONNECTION, KEY_REJECTED, NOT_OFFERED, NOT_READ }
+/**
+ * NOT_OFFERED: the server cannot do it (now). NOT_READ: it tried, and could not turn the recording into text or read the
+ * text aloud. NO_SOUND: Android lets the app play nothing now, during a call.
+ */
+enum class SpeechProblem { NO_CONNECTION, KEY_REJECTED, NOT_OFFERED, NOT_READ, NO_SOUND }
 
 /**
- * The ways there are now: [phone] is the name of the phone's speech service (empty when Android does not tell it, null
- * when there is none), [server] what the add-on said, [chosen] the setting.
+ * The ways there are now, of turning speech into text or of reading aloud: [phone] is the name of the phone's service
+ * (empty when Android does not tell it, null when there is none), [server] what the add-on said, [chosen] the setting.
  */
 data class SpeechWays(val phone: String? = null, val server: ServerSpeech = ServerSpeech.UNKNOWN, val chosen: SpeechWay? = null) {
     /** A server that has not answered yet counts only for the user who chose it: a recording can wait for the connection. */
@@ -62,7 +65,7 @@ data class SpeechWays(val phone: String? = null, val server: ServerSpeech = Serv
 
     val any: Boolean get() = SpeechWay.entries.any(::has)
 
-    /** The one the next recording takes; null when the user has to choose. A chosen one that is gone is never replaced. */
+    /** The one taken next; null when the user has to choose. A chosen one that is gone is never replaced. */
     val next: SpeechWay? get() = if (chosen != null) chosen.takeIf(::has) else SpeechWay.entries.singleOrNull(::has)
 }
 
@@ -246,19 +249,23 @@ class Speech(
     }
 }
 
-private fun problemOf(e: Exception): SpeechProblem = when {
+internal fun problemOf(e: Exception): SpeechProblem = when {
     e is ApiError.Network -> SpeechProblem.NO_CONNECTION
     e is ApiError.Unauthorized -> SpeechProblem.KEY_REJECTED
     e is ApiError.NotFound || e is ApiError.Unavailable || e is ApiError.Http && e.code == "speech_off" -> SpeechProblem.NOT_OFFERED
+    e is NoSound -> SpeechProblem.NO_SOUND
     else -> SpeechProblem.NOT_READ
 }
 
 /** The app behind the speech service chosen in Android (Settings.Secure.VOICE_RECOGNITION_SERVICE, a hidden name). */
 private fun speechService(context: Context): String? {
     if (!SpeechRecognizer.isRecognitionAvailable(context)) return null
-    return runCatching {
-        val chosen = ComponentName.unflattenFromString(Settings.Secure.getString(context.contentResolver, "voice_recognition_service"))
-        val packages = context.packageManager
-        packages.getApplicationLabel(packages.getApplicationInfo(checkNotNull(chosen).packageName, 0)).toString()
-    }.getOrDefault("")
+    val chosen = Settings.Secure.getString(context.contentResolver, "voice_recognition_service")
+    return appName(context, chosen?.let(ComponentName::unflattenFromString)?.packageName)
 }
+
+/** The name of the app [chosen] for something in Android; empty when Android does not tell it. */
+internal fun appName(context: Context, chosen: String?): String = runCatching {
+    val packages = context.packageManager
+    packages.getApplicationLabel(packages.getApplicationInfo(checkNotNull(chosen), 0)).toString()
+}.getOrDefault("")

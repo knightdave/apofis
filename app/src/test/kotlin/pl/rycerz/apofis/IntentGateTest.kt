@@ -108,9 +108,10 @@ class IntentGateTest {
     }
 
     @Test
-    fun leavingTheAppEndsARecordingAndTurningThePhoneDoesNot() {
+    fun leavingTheAppEndsARecordingAndAReadingAndTurningThePhoneDoesNot() {
         activity = Robolectric.buildActivity(MainActivity::class.java).setup()
         val idle = { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1)) }
+        app.container.readAloud.start(CHAT, "r1", "A reply.", SpeechWay.PHONE)
         app.container.speech.start(CHAT, SpeechWay.PHONE)
         idle()
         val service = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
@@ -120,8 +121,10 @@ class IntentGateTest {
         service.triggerOnEndOfSegmentedSession() // the service ends by itself: listening goes on
         idle()
         assertEquals(SpeechPhase.LISTENING, app.container.composer.current(CHAT).speech?.phase)
+        assertEquals("r1", app.container.readAloud.now.value?.reply)
         activity!!.pause().stop()
         idle()
+        assertNull(app.container.readAloud.now.value)
         service.triggerOnEndOfSegmentedSession()
         idle()
         assertEquals(SpeechPhase.STOPPED, app.container.composer.current(CHAT).speech?.phase)

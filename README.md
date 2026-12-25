@@ -9,6 +9,7 @@ Apofis is an unofficial project. It is not affiliated with, endorsed by or conne
 - Replies appear as they are written. While a reply runs, you can steer it with a new message or queue messages.
 - You can send photos, and share text and images from other apps into Apofis. It asks before it sends.
 - You can speak a message. The speech service of your phone turns it into text while you speak, or your Hermes server does (needs the add-on); you choose in the settings.
+- You can have a reply read aloud, with the voice of your phone or of your Hermes server (needs the add-on).
 - Slash commands.
 - For each chat you choose the model and how much it thinks.
 - All chats of the agent are in one list. Chats of the API server can be continued on the phone, whichever program started them. Other chats (for example from Telegram, the command line or a scheduled job) are marked "Read only": you can read and archive them, but there is no message field, because the server does not take a message there.
@@ -40,7 +41,7 @@ Early builds had the app id `xyz.rycerz.apofis`. Android sees them as a differen
 Both are optional and run on your Hermes server.
 
 - [Push hook](server/apofis-push/README.md): notifications arrive at once, through the ntfy app on the phone. ntfy.sh sees when an event happened and its kind, but no text. Without the hook the app checks every 15 minutes at best, and Android can delay a check up to about an hour while the app is closed.
-- [Picture and speech add-on](server/apofis-media/README.md): turns the messages you speak into text with the speech to text set up in Hermes, and shows pictures from the Hermes profile's `cache/generated/images/` and `cache/images/` folders. Without it, you see a file tile with the name and "Copy file path". **With it, anyone who has your server's API key can fetch pictures from these two folders, also pictures that no chat ever showed.** Read its README before you install it.
+- [Picture and speech add-on](server/apofis-media/README.md): turns the messages you speak into text with the speech to text set up in Hermes, reads replies aloud with its text to speech, and shows pictures from the Hermes profile's `cache/generated/images/` and `cache/images/` folders. Without it, you see a file tile with the name and "Copy file path". **With it, anyone who has your server's API key can fetch pictures from these two folders, also pictures that no chat ever showed.** Read its README before you install it.
 
 ## Check a download
 

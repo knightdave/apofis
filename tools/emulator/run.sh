@@ -52,6 +52,11 @@ cat >"$W/stt.sh" <<'EOF'
 [ "$(head -c 4 "$1")" = OggS ] && [ "$(wc -c <"$1")" -gt 1000 ] && printf 'Reply with exactly: apofis-e2e-9' >"$2"
 EOF
 chmod +x "$W/stt.sh"
+# What it reads aloud, whatever the text: five seconds of a tone.
+"$PY" -I -c 'import math, sys, wave
+with wave.open(sys.argv[1], "wb") as w:
+    w.setparams((1, 2, 16000, 0, "NONE", ""))
+    w.writeframes(b"".join(int(9000 * math.sin(i / 6)).to_bytes(2, "little", signed=True) for i in range(80000)))' "$W/tone.wav"
 hook="$PY -I $W/hermes/agent-hooks/apofis_push.py hook --allow-http-origin http://127.0.0.1:$NTFY_PORT"
 cat >"$W/hermes/config.yaml" <<EOF
 model: {default: stand-in-a, provider: standin}
@@ -76,6 +81,10 @@ stt:
   provider: standin
   providers:
     standin: {type: command, command: "$W/stt.sh {input_path} {output_path}", format: txt}
+tts:
+  provider: standin
+  providers:
+    standin: {type: command, command: "cp $W/tone.wav {output_path}", format: wav}
 hooks:
 EOF
 approvals=()

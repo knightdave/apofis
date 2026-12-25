@@ -191,7 +191,7 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
     suspend fun mediaPing(): MediaPing = try {
         exchange(request(url("apofis-media/v1/ping")).build(), checked = false) { response ->
             when {
-                response.code == 404 || response.code == 405 -> MediaPing(AddonStatus.NEEDED, null, ServerSpeech.ADDON_NEEDED)
+                response.code == 404 || response.code == 405 -> MediaPing(AddonStatus.NEEDED, null, ServerSpeech.ADDON_NEEDED, ServerSpeech.ADDON_NEEDED)
                 response.code != 200 -> MediaPing(AddonStatus.ERROR, null)
                 else -> pingOf(response.bytesAtMost(BODY_MAX))
             }
@@ -235,6 +235,16 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
         return exchange(request, seconds = SPEECH_SECONDS) { decode<Spoken>(it) }.text
     }
 
+    /**
+     * The sound of [text], read with the voice set up on the server, into [sound]; no bytes when there was nothing to say.
+     * A missing route is [ApiError.NotFound].
+     */
+    suspend fun speak(text: String, sound: File) {
+        val bytes = exchange(post(url("apofis-media/v1/speak"), jsonBody { put("text", text) }), seconds = SPEECH_SECONDS) { it.bytesAtMost(MAX_SOUND) }
+        if (bytes.size > MAX_SOUND) throw ApiError.Protocol
+        withContext(Dispatchers.IO) { sound.writeBytes(bytes) }
+    }
+
     private suspend fun control(url: HttpUrl, body: JsonObjectBuilder.() -> Unit) {
         exchange(post(url, jsonBody(body))) { }
     }
@@ -275,17 +285,17 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
         val text = body.decodeToString()
         val head = json.decodeFromString<PingHead>(text)
         if (head.name != "apofis-media") return MediaPing(AddonStatus.ERROR, null)
-        if (head.protocol > APP_PROTOCOL) return MediaPing(AddonStatus.APP_OLD, null, ServerSpeech.NOT_WORKING)
+        if (head.protocol > APP_PROTOCOL) return MediaPing(AddonStatus.APP_OLD, null, ServerSpeech.NOT_WORKING, ServerSpeech.NOT_WORKING)
         val offer = json.decodeFromString<PingOffer>(text)
-        val speech = when (offer.speech) {
+        fun able(said: Boolean?) = when (said) {
             null -> ServerSpeech.ADDON_OLD
             true -> ServerSpeech.READY
             false -> ServerSpeech.OFF
         }
         return when {
-            head.protocol != APP_PROTOCOL.toLong() || !offer.ready -> MediaPing(AddonStatus.NOT_READY, null, ServerSpeech.NOT_WORKING)
+            head.protocol != APP_PROTOCOL.toLong() || !offer.ready -> MediaPing(AddonStatus.NOT_READY, null, ServerSpeech.NOT_WORKING, ServerSpeech.NOT_WORKING)
             offer.maxBytes <= 0 -> MediaPing(AddonStatus.ERROR, null)
-            else -> MediaPing(AddonStatus.READY, AddonLimits(minOf(offer.maxBytes, MAX_PICTURE).toInt(), offer.types.mapNotNull(PICTURE_SUFFIXES::get).toSet()), speech)
+            else -> MediaPing(AddonStatus.READY, AddonLimits(minOf(offer.maxBytes, MAX_PICTURE).toInt(), offer.types.mapNotNull(PICTURE_SUFFIXES::get).toSet()), able(offer.speech), able(offer.voice))
         }
     }
 
@@ -360,7 +370,7 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
         private val JSON = "application/json".toMediaType()
         private val OGG = "audio/ogg".toMediaType()
 
-        /** Three minutes of speech on a slow server, behind another recording. */
+        /** Three minutes of speech on a slow server, behind another recording; also a piece of a reply read there. */
         private const val SPEECH_SECONDS = 300L
         private val codeFormat = Regex("[a-z0-9_]{1,64}")
 
@@ -368,6 +378,7 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
         private const val BODY_MAX = 4096L
 
         private const val MAX_PICTURE = 10L * 1024 * 1024
+        private const val MAX_SOUND = 10L * 1024 * 1024 // a piece of a reply: 100 KB of MP3, a few MB uncompressed
         internal val json = Json {
             ignoreUnknownKeys = true
             explicitNulls = false
@@ -384,7 +395,7 @@ class HermesApi(baseUrl: String, private val apiKey: String, client: OkHttpClien
     }
 }
 
-/** [speech]: null when there was no answer that tells it. */
-data class MediaPing(val status: AddonStatus, val limits: AddonLimits?, val speech: ServerSpeech? = null)
+/** [speech] and [voice]: null when there was no answer that tells it. */
+data class MediaPing(val status: AddonStatus, val limits: AddonLimits?, val speech: ServerSpeech? = null, val voice: ServerSpeech? = null)
 
 class MediaFile(val bytes: ByteArray, val format: ImageFormat)
